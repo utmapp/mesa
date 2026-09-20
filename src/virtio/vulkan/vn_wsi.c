@@ -171,8 +171,13 @@ VkResult
 vn_wsi_init(struct vn_physical_device *physical_dev)
 {
    const bool use_sw_device =
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+      !physical_dev->base.vk.supported_extensions.KHR_win32_keyed_mutex ||
+      !physical_dev->base.vk.supported_extensions.KHR_external_memory_win32 ||
+#else
       !physical_dev->base.vk.supported_extensions
           .EXT_external_memory_dma_buf ||
+#endif
       (physical_dev->renderer_driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
        physical_dev->renderer_driver_version <
           VN_MAKE_NVIDIA_VERSION(590, 48, 1, 0));
@@ -978,6 +983,13 @@ vn_AcquireNextImage2KHR(VkDevice device,
 
    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
       return vn_error(dev->instance, result);
+
+   /* FIXME: we shouldn't need scrubbing semaphore/fence for HW WSI
+    * because it'll be signalled by wsi_win32_acquire_next_image_d3d11,
+    * but this might also be SW WSI...
+    */
+   if (!dev->physical_device->wsi_device.sw)
+      return vn_result(dev->instance, result);
 
    int sync_fd = -1;
    if (!dev->renderer->info.has_implicit_fencing) {
