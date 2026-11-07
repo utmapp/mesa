@@ -125,6 +125,12 @@ struct vn_renderer_ops {
    VkResult (*submit)(struct vn_renderer *renderer,
                       const struct vn_renderer_submit_batch *batch);
 
+#if DETECT_OS_WINDOWS
+   /*
+    * Returns VK_SUCCESS or VK_ERROR_DEVICE_LOST
+    */
+   VkResult (*get_device_state)(struct vn_renderer *renderer);
+#endif
    /*
     * On success, returns VK_SUCCESS or VK_TIMEOUT.  On failure, returns
     * VK_ERROR_DEVICE_LOST or out of device/host memory.
@@ -309,6 +315,14 @@ vn_renderer_submit(struct vn_renderer *renderer,
 {
    return renderer->ops.submit(renderer, submit);
 }
+
+#if DETECT_OS_WINDOWS
+static inline VkResult
+vn_renderer_get_device_state(struct vn_renderer *renderer)
+{
+   return renderer->ops.get_device_state(renderer);
+}
+#endif
 
 static inline VkResult
 vn_renderer_wait(struct vn_renderer *renderer,

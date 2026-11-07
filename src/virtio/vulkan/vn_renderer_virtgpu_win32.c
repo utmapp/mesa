@@ -1077,6 +1077,23 @@ virtgpu_submit(struct vn_renderer *renderer,
    return ret;
 }
 
+static VkResult
+virtgpu_get_device_state(struct vn_renderer *renderer)
+{
+   struct virtgpu *gpu = (struct virtgpu *)renderer;
+
+   NTSTATUS status = wddm_get_device_state(gpu->wddm);
+   switch (status) {
+   case STATUS_SUCCESS:
+      return VK_SUCCESS;
+   case STATUS_DEVICE_REMOVED:
+      return VK_ERROR_DEVICE_LOST;
+   default:
+      vn_log(gpu->instance, "Unexpected device state: 0x%08lx", status);
+      return VK_ERROR_DEVICE_LOST;
+   }
+}
+
 static void
 virtgpu_init_shmem_blob_mem(ASSERTED struct virtgpu *gpu)
 {
@@ -1380,6 +1397,7 @@ virtgpu_init(struct virtgpu *gpu)
    gpu->base.ops.destroy = virtgpu_destroy;
    gpu->base.ops.submit = virtgpu_submit;
    gpu->base.ops.wait = virtgpu_wait;
+   gpu->base.ops.get_device_state = virtgpu_get_device_state;
 
    gpu->base.shmem_ops.create = virtgpu_shmem_create;
    gpu->base.shmem_ops.destroy = virtgpu_shmem_destroy;
