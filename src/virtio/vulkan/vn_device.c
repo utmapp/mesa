@@ -400,6 +400,11 @@ vn_device_fix_create_info(const struct vn_device *dev,
       /* see vn_physical_device_get_native_extensions */
       block_exts[block_count++] = VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME;
    }
+
+   if (app_exts->EXT_frame_boundary) {
+      /* see vn_physical_device_get_native_extensions */
+      block_exts[block_count++] = VK_EXT_FRAME_BOUNDARY_EXTENSION_NAME;
+   }
 #endif
 
    assert(extra_count <= ARRAY_SIZE(extra_exts));

@@ -996,13 +996,20 @@ virtgpu_submit_batch(struct virtgpu *gpu,
    NTSTATUS status = STATUS_SUCCESS;
 
    STACK_ARRAY(uint32_t, sync_objects, batch->sync_count);
-   if (!sync_objects)
+   STACK_ARRAY(uint32_t, written_primaries, batch->bo_count);
+   if (!written_primaries || !sync_objects) {
       return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
 
    for (uint32_t i = 0; i < batch->sync_count; i++) {
       assert(batch->sync_values[i] != 0);
       struct virtgpu_sync *sync = (struct virtgpu_sync *)batch->syncs[i];
       sync_objects[i] = sync->sync.handle;
+   }
+
+   for (uint32_t i = 0; i < batch->bo_count; i++) {
+      struct virtgpu_bo *bo = (struct virtgpu_bo *)batch->bos[i];
+      written_primaries[i] = bo->bo.allocation;
    }
 
    if (syncobj_wait && batch->sync_count > 0) {
@@ -1037,7 +1044,7 @@ virtgpu_submit_batch(struct virtgpu *gpu,
          sizeof(submit_priv.submit) + sizeof(submit_priv.hdr) + batch->cs_size;
       status = wddm_submit_command_to_hw_queue(gpu->wddm, hw_queue,
          ++gpu->hw_queue_progress_value, 0, batch->cs_size,
-         &submit_priv, submit_priv_size, 0, NULL);
+         &submit_priv, submit_priv_size, batch->bo_count, written_primaries);
       if (!NT_SUCCESS(status)) {
          vn_log(gpu->instance, "failed to submit command: 0x%lx", status);
          ret = VK_ERROR_DEVICE_LOST;
@@ -1060,6 +1067,7 @@ virtgpu_submit_batch(struct virtgpu *gpu,
 
 end:
    STACK_ARRAY_FINISH(sync_objects);
+   STACK_ARRAY_FINISH(written_primaries);
    return ret;
 }
 

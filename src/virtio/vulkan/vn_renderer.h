@@ -88,6 +88,12 @@ struct vn_renderer_info {
 };
 
 struct vn_renderer_submit_batch {
+#if DETECT_OS_WINDOWS
+   /* Primary BOs to fence implicitly */
+   struct vn_renderer_bo *const *bos;
+   uint32_t bo_count;
+#endif
+
    const void *cs_data;
    size_t cs_size;
 

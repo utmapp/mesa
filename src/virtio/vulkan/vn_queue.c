@@ -26,6 +26,7 @@ struct vn_queue_submission_pnext {
    VkDeviceGroupSubmitInfo group;
    VkTimelineSemaphoreSubmitInfo timeline;
    VkWin32KeyedMutexAcquireReleaseInfoKHR keyed_mutex;
+   VkFrameBoundaryEXT frame_boundary;
 
    /* forwarded structs */
    VkDeviceGroupBindSparseInfo sparse;
@@ -339,6 +340,26 @@ vn_get_keyed_mutex(struct vn_queue_submission *submit)
    }
 }
 
+#if DETECT_OS_WINDOWS
+static const VkFrameBoundaryEXT *
+vn_get_frame_boundary(struct vn_queue_submission *submit)
+{
+   switch (submit->batch_type) {
+   case VK_STRUCTURE_TYPE_SUBMIT_INFO: {
+      return vk_find_struct_const(submit->submit_batch, FRAME_BOUNDARY_EXT);
+   }
+   case VK_STRUCTURE_TYPE_SUBMIT_INFO_2:
+      return vk_find_struct_const(submit->submit2_batch, FRAME_BOUNDARY_EXT);
+   case VK_STRUCTURE_TYPE_BIND_SPARSE_INFO: {
+      /* don't expect to see it here */
+      return NULL;
+   }
+   default:
+      UNREACHABLE("unexpected batch type");
+   }
+}
+#endif
+
 static bool
 vn_is_batch_empty(struct vn_queue_submission *submit)
 {
@@ -504,6 +525,10 @@ vn_queue_submission_init_pnext(struct vn_queue_submission *submit)
          memcpy(&pnext->keyed_mutex, src, sizeof(pnext->keyed_mutex));
          /* handled by venus inside guest */
          break;
+      case VK_STRUCTURE_TYPE_FRAME_BOUNDARY_EXT:
+         memcpy(&pnext->frame_boundary, src, sizeof(pnext->frame_boundary));
+         /* handled by venus inside guest */
+         break;
       case VK_STRUCTURE_TYPE_DEVICE_GROUP_BIND_SPARSE_INFO:
          memcpy(&pnext->sparse, src, sizeof(pnext->sparse));
          next = &pnext->sparse;
@@ -515,7 +540,7 @@ vn_queue_submission_init_pnext(struct vn_queue_submission *submit)
       default:
          /* The following structs are not supported by venus so are not
           * handled here. VkAmigoProfilingSubmitInfoSEC,
-          * VkD3D12FenceSubmitInfoKHR, VkFrameBoundaryEXT,
+          * VkD3D12FenceSubmitInfoKHR,
           * VkLatencySubmissionPresentIdNV, VkPerformanceQuerySubmitInfoKHR,
           * VkWin32KeyedMutexAcquireReleaseInfoNV
           */
@@ -1332,7 +1357,25 @@ vn_queue_submit(struct vn_queue_submission *submit)
       roundtrip = true;
    }
 
-   if (roundtrip)
+   const VkFrameBoundaryEXT *frame_boundary = vn_get_frame_boundary(submit);
+   if (frame_boundary && frame_boundary->imageCount > 0) {
+      uint32_t bo_count = frame_boundary->imageCount;
+      STACK_ARRAY(struct vn_renderer_bo *, bos, bo_count);
+      for (uint32_t i = 0; i < bo_count; i++) {
+         struct vn_image *img =
+            vn_image_from_handle(frame_boundary->pImages[i]);
+         struct vn_device_memory *mem = img ? img->mem : NULL;
+         struct vn_renderer_bo *bo = mem ? mem->base_bo : NULL;
+         bos[i] = bo;
+
+         if (!bo)
+            vn_log(dev->instance,
+                   "WARN: no image %p, mem %p or bo %p", img, mem, bo);
+      }
+
+      vn_ring_roundtrip2(dev->primary_ring, bo_count, bos);
+      STACK_ARRAY_FINISH(bos);
+   } else if (roundtrip)
       vn_ring_roundtrip(dev->primary_ring);
 #endif
 
@@ -1421,6 +1464,7 @@ vn_queue_submit_2_to_1(struct vn_device *dev,
    VkDeviceGroupSubmitInfo _group;
    VkTimelineSemaphoreSubmitInfo _timeline;
    VkWin32KeyedMutexAcquireReleaseInfoKHR _keyed_mutex;
+   VkFrameBoundaryEXT _frame_boundary;
 
    const VkWin32KeyedMutexAcquireReleaseInfoKHR *keyed_mutex =
       vk_find_struct_const(submit->pNext,
@@ -1430,6 +1474,15 @@ vn_queue_submit_2_to_1(struct vn_device *dev,
       _keyed_mutex = *keyed_mutex;
       _keyed_mutex.pNext = pnext;
       pnext = &_keyed_mutex;
+   }
+
+   const VkFrameBoundaryEXT *frame_boundary =
+      vk_find_struct_const(submit->pNext, FRAME_BOUNDARY_EXT);
+
+   if (frame_boundary) {
+      _frame_boundary = *frame_boundary;
+      _frame_boundary.pNext = pnext;
+      pnext = &_frame_boundary;
    }
 
    STACK_ARRAY(VkSemaphore, _wait_sem_handles,
