@@ -135,10 +135,12 @@ virtgpu_allocate_blob(struct virtgpu *gpu,
                       struct vn_renderer_submit_batch *batch,
                       struct wddm_bo *out_bo)
 {
-   struct {
+   /* Kernel does not yet support buffers bigger than
+    * PAGE_SIZE - sizeof(struct virtio_gpu_cmd_submit) */
+   struct res_priv {
       VIRTIO_WDDM_CreateResource resource;
       VIRTIO_WDDM_CommandHeader hdr;
-      uint8_t body[batch ? batch->cs_size : 0];
+      uint8_t body[MAX_COMMAND_SIZE];
    } res_priv;
    res_priv.resource.tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG;
 
@@ -146,9 +148,10 @@ virtgpu_allocate_blob(struct virtgpu *gpu,
 
    if (batch != NULL && batch->cs_size > 0) {
       assert(batch->sync_count == 0);
-      assert(batch->cs_size <= MAX_COMMAND_SIZE);
+      if (batch->cs_size > sizeof(res_priv.body))
+         return STATUS_INVALID_PARAMETER;
 
-      res_priv_size = sizeof(res_priv);
+      res_priv_size = offsetof(struct res_priv, body) + batch->cs_size;
 
       res_priv.hdr.id = VIRTIO_WDDM_COMMAND_ID_SUBMIT;
       res_priv.hdr.flags = VIRTIO_WDDM_COMMAND_FLAG_RING_IDX;
