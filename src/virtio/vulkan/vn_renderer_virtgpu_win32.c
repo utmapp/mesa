@@ -1191,7 +1191,7 @@ virtgpu_init_context(struct virtgpu *gpu)
       .debug_name = "venus-win32",
    };
 
-   char full_path[PATH_MAX] = {};
+   char full_path[MAX_PATH] = {};
    GetModuleFileNameA(NULL, full_path, sizeof(full_path) - 1);
    char *proc = strrchr(full_path, '\\');
    if (proc != NULL)
