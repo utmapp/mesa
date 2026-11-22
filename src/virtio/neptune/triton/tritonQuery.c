@@ -507,6 +507,10 @@ tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOu
          * device finalization is a transport/host failure worth seeing. */
         TR_LOG_HOT("CheckFormatSupport fmt=%u: host CFS failed 0x%08lx",
                (UINT)Format, (unsigned long)cfsHr);
+        /* The host's "unsupported" is an answer like any other, and the
+         * runtime asks for such a format again and again. */
+        if (tritonHostAnswered(cfsHr) && (UINT)Format < 256u)
+            InterlockedExchange64(&s_fmtCache[Format], TRITON_CACHE_VALID);
         return;
     }
     /* FORMAT_SUPPORT2 carries the typed UAV load/store and OM logic-op
