@@ -2,7 +2,7 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * DXIL vertex-shader input-signature reader.
+ * DXIL signature reader.
  *
  * The D3D12 runtime hands a DXIL-consuming driver the bare DXIL program
  * part, and the DDI's own input-element and signature records carry
@@ -14,7 +14,8 @@
  *   !E  = !{fn, !"name", !S, ...}          !S = !{!In, !Out, !PatchConst}
  *   !In = !{!e0, !e1, ...}
  *   !eN = !{i32 id, !"Name", i8 compType, i8 semanticKind, !{i32 idx...},
- *           i8 interp, i32 rows, i8 cols, i32 startRow, i8 startCol, ...}
+ *           i8 interp, i32 rows, i8 cols, i32 startRow, i8 startCol,
+ *           !{i32 tag, value, ...}}   tag 0: the output stream
  *
  * Only what that needs is decoded: the bitstream, BLOCKINFO abbreviations,
  * the module's value numbering (globals, functions and aliases in record
@@ -592,26 +593,32 @@ static int mdIntOperand(const Reader *r, const Md *node, size_t i,
 
 typedef struct ElemInfo {
     const Md *name, *indices;
-    int64_t kind, rows, startRow, startCol;
+    int64_t kind, rows, cols, startRow, startCol, stream;
 } ElemInfo;
 
-static TritonDxilInputSig *buildSig(const Reader *r)
+/* kDxilSignatureElementOutputStreamTag in the extended properties. */
+#define DXIL_SIG_TAG_OUTPUT_STREAM 0
+
+/* which: 0 the input signature, 1 the output signature. */
+static TritonDxilInputSig *buildSig(const Reader *r, size_t which)
 {
     if (!r->haveEntryPoints || !r->entryPoints.n)
         return NULL;
     const Md *entry = mdAt(r, ((const uint64_t *)r->entryPoints.p)[0]);
     if (!entry || entry->kind != MD_NODE || entry->n < 3)
         return NULL;
-    /* Both a null signature list and a null input list mean no inputs. */
+    /* Both a null signature list and a null element list mean none. */
     const Md *sigs = mdOperand(r, entry, 2);
-    const Md *inputs = sigs ? mdOperand(r, sigs, 0) : NULL;
+    const Md *inputs = sigs ? mdOperand(r, sigs, which) : NULL;
     if ((sigs && sigs->kind != MD_NODE) || (inputs && inputs->kind != MD_NODE))
         return NULL;
     const size_t count = inputs ? inputs->n : 0;
-    if (count > MAX_SIG_ROWS * 2)
+    /* Up to 32 rows per stream, and a geometry shader's output signature
+     * has four streams. */
+    if (count > MAX_SIG_ROWS * 4)
         return NULL;
 
-    ElemInfo info[MAX_SIG_ROWS * 2];
+    ElemInfo info[MAX_SIG_ROWS * 4];
     size_t rows = 0, nameBytes = 0;
     for (size_t i = 0; i < count; i++) {
         const Md *e = mdOperand(r, inputs, i);
@@ -624,9 +631,22 @@ static TritonDxilInputSig *buildSig(const Reader *r)
             !ei->indices || ei->indices->kind != MD_NODE ||
             !mdIntOperand(r, e, 3, 0, 255, &ei->kind) ||
             !mdIntOperand(r, e, 6, 1, MAX_SIG_ROWS, &ei->rows) ||
+            !mdIntOperand(r, e, 7, 1, 4, &ei->cols) ||
             !mdIntOperand(r, e, 8, -1, MAX_SIG_ROWS - 1, &ei->startRow) ||
             !mdIntOperand(r, e, 9, -1, 3, &ei->startCol))
             return NULL;
+        ei->stream = 0;
+        const Md *props = e->n > 10 ? mdOperand(r, e, 10) : NULL;
+        if (props && props->kind == MD_NODE) {
+            for (size_t k = 0; k + 1 < props->n; k += 2) {
+                int64_t tag = 0;
+                if (!mdIntOperand(r, props, k, 0, 0xFFFFFFFFll, &tag))
+                    break;
+                if (tag == DXIL_SIG_TAG_OUTPUT_STREAM &&
+                    !mdIntOperand(r, props, k + 1, 0, 3, &ei->stream))
+                    return NULL;
+            }
+        }
         /* A system value without an index carries an empty index vector,
          * read as index 0 (DxilMDHelper::LoadSignatureElement). */
         if (ei->indices->n != (size_t)ei->rows &&
@@ -676,6 +696,8 @@ static TritonDxilInputSig *buildSig(const Reader *r)
         el->Rows = (uint32_t)ei->rows;
         el->StartCol = ei->startCol < 0 ? 0 : (uint32_t)ei->startCol;
         el->SemanticKind = (uint32_t)ei->kind;
+        el->Cols = (uint32_t)ei->cols;
+        el->Stream = (uint32_t)ei->stream;
         idx += ei->rows;
         names += ei->name->n + 1;
     }
@@ -709,8 +731,8 @@ const void *tritonDxilFindProgram(const void *container, size_t cb,
     return NULL;
 }
 
-TritonDxilInputSig *tritonDxilReadInputSig(const void *program,
-                                           size_t cbProgram)
+static TritonDxilInputSig *readSig(const void *program, size_t cbProgram,
+                                   size_t which)
 {
     const unsigned char *p = (const unsigned char *)program;
     if (!p || cbProgram < 24)
@@ -739,7 +761,7 @@ TritonDxilInputSig *tritonDxilReadInputSig(const void *program,
         enterSubblock(&r, BLOCK_TOP, r.nbits, 0);
     }
 
-    TritonDxilInputSig *sig = r.err ? NULL : buildSig(&r);
+    TritonDxilInputSig *sig = r.err ? NULL : buildSig(&r, which);
 
     BlockInfo *bi = (BlockInfo *)r.blockInfo.p;
     for (size_t i = 0; i < r.blockInfo.n; i++)
@@ -752,6 +774,18 @@ TritonDxilInputSig *tritonDxilReadInputSig(const void *program,
     free(r.mdOps.p);
     free(r.entryPoints.p);
     return sig;
+}
+
+TritonDxilInputSig *tritonDxilReadInputSig(const void *program,
+                                           size_t cbProgram)
+{
+    return readSig(program, cbProgram, 0);
+}
+
+TritonDxilInputSig *tritonDxilReadOutputSig(const void *program,
+                                            size_t cbProgram)
+{
+    return readSig(program, cbProgram, 1);
 }
 
 void tritonDxilFreeInputSig(TritonDxilInputSig *sig)

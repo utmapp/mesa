@@ -2,7 +2,7 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * DXIL vertex-shader input-signature reader (tritonDxil.c).
+ * DXIL signature reader (tritonDxil.c).
  */
 
 #ifndef TRITON_DXIL_H_INCLUDED
@@ -22,6 +22,8 @@ typedef struct TritonDxilInput {
     uint32_t        Rows;
     uint32_t        StartCol;
     uint32_t        SemanticKind;   /* DXIL SemanticKind; 0 = arbitrary */
+    uint32_t        Cols;
+    uint32_t        Stream;         /* geometry-shader output stream */
 } TritonDxilInput;
 
 typedef struct TritonDxilInputSig {
@@ -38,6 +40,11 @@ const void *tritonDxilFindProgram(const void *container, size_t cbContainer,
  * carries no entry point; a shader without inputs yields Count == 0. */
 TritonDxilInputSig *tritonDxilReadInputSig(const void *program,
                                            size_t cbProgram);
+
+/* The same for the output signature, which stream output names its
+ * registers against. */
+TritonDxilInputSig *tritonDxilReadOutputSig(const void *program,
+                                            size_t cbProgram);
 
 void tritonDxilFreeInputSig(TritonDxilInputSig *sig);
 

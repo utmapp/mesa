@@ -63,6 +63,16 @@ typedef struct TritonDxbcSig {
 UINT tritonDxbcParseSig(const void *pBytecode, SIZE_T cbBytecode, BOOL fInput,
                         TritonDxbcSig *pOut, UINT maxEntries);
 
+/* Resolves one DDI stream-output declaration entry, which names an output
+ * register and a component mask of it, against an output signature: returns
+ * the element it writes (NULL when none covers it) and, in *pStart and
+ * *pCount, the components counted from the element's own first component, as
+ * the API's StartComponent and ComponentCount are.  Without an element,
+ * *pStart is register-relative. */
+const TritonDxbcSig *tritonSoResolve(const TritonDxbcSig *sigs, UINT cSigs,
+                                     UINT stream, UINT reg, BYTE regMask,
+                                     BYTE *pStart, BYTE *pCount);
+
 /* The semantic name of the input-signature entry for register reg, pointing
  * into the container (valid for its lifetime), or NULL.  *pSemIndex receives
  * its semantic index. */

@@ -409,24 +409,6 @@ TR_SET_SHADER_WITH_IFACES(Cs)
  *
  * The parser is bounds-checked and accepts only chunks we recognize. */
 
-/* Packing can place several elements in one register (e.g. ATTRIB0 in .xy,
- * ATTRIB1 in .zw), so prefer the element whose mask covers the requested
- * component; fall back to the first element of the register. */
-static const TritonDxbcSig *tritonDxbcFindSig(const TritonDxbcSig *p, UINT cnt,
-                                              UINT stream, UINT reg, UINT comp)
-{
-    const TritonDxbcSig *fallback = NULL;
-    for (UINT i = 0; i < cnt; ++i) {
-        if (p[i].Stream != stream || p[i].Register != reg)
-            continue;
-        if (comp < 4 && (p[i].Mask & (1u << comp)))
-            return &p[i];
-        if (!fallback)
-            fallback = &p[i];
-    }
-    return fallback;
-}
-
 /* Two flavors of the GS-with-SO create struct:
  *   10.0/10.1: D3D10DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT — no
  *     per-entry Stream, single StreamOutputStrideInBytes.
@@ -463,30 +445,10 @@ static BOOL tritonFillSoDecl(const void *pBytecode, SIZE_T cbBytecode,
     for (UINT i = 0; i < NumEntries; ++i) {
         const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *src = &pDdi[i];
 
-        /* Convert 4-bit RegisterMask -> contiguous (start, count). */
-        BYTE m = src->RegisterMask & 0xF;
-        BYTE start = 0;
-        while (start < 4 && !(m & (1u << start))) ++start;
-        BYTE count = 0;
-        for (BYTE b = m; b; b >>= 1) count = (BYTE)(count + (b & 1));
-
-        /* An SM5 GS output signature (OSG5/OSG1) carries per-entry streams;
-         * OSGN entries all parse as stream 0, matching SM4's single stream. */
+        BYTE start = 0, count = 0;
         const TritonDxbcSig *sig =
-            tritonDxbcFindSig(dxsigs, cDxSigs, src->Stream, src->RegisterIndex,
-                              start);
-
-        /* The DDI RegisterMask is register-relative but the API's
-         * StartComponent counts within the named element, so rebase against
-         * the element's own first component (differs only for elements
-         * packed away from .x). */
-        BYTE elemBase = 0;
-        if (sig) {
-            while (elemBase < 4 && !(sig->Mask & (1u << elemBase)))
-                ++elemBase;
-            if (elemBase > start)
-                elemBase = start;
-        }
+            tritonSoResolve(dxsigs, cDxSigs, src->Stream, src->RegisterIndex,
+                            src->RegisterMask, &start, &count);
 
         if (!sig) {
             TR_LOG("CreateGSWithSO: SO entry %u (stream %u reg %u mask 0x%x) has "
@@ -499,7 +461,7 @@ static BOOL tritonFillSoDecl(const void *pBytecode, SIZE_T cbBytecode,
         dst->Stream         = src->Stream;
         dst->SemanticName   = sig ? sig->Name : NULL;   /* gap entry: NULL */
         dst->SemanticIndex  = sig ? sig->SemanticIndex : 0;
-        dst->StartComponent = (BYTE)(start - (sig ? elemBase : 0));
+        dst->StartComponent = start;
         dst->ComponentCount = count;
         dst->OutputSlot     = (BYTE)src->OutputSlot;
     }

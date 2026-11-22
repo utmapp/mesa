@@ -2015,3 +2015,52 @@ const char *tritonDxbcInputSemantic(const void *pBytecode, SIZE_T cbBytecode,
     }
     return NULL;
 }
+
+/* Packing can place several elements in one register (e.g. ATTRIB0 in .xy,
+ * ATTRIB1 in .zw), so prefer the element whose mask covers the requested
+ * component; fall back to the first element of the register. */
+static const TritonDxbcSig *tritonDxbcFindSig(const TritonDxbcSig *p, UINT cnt,
+                                              UINT stream, UINT reg, UINT comp)
+{
+    const TritonDxbcSig *fallback = NULL;
+    for (UINT i = 0; i < cnt; ++i) {
+        if (p[i].Stream != stream || p[i].Register != reg)
+            continue;
+        if (comp < 4 && (p[i].Mask & (1u << comp)))
+            return &p[i];
+        if (!fallback)
+            fallback = &p[i];
+    }
+    return fallback;
+}
+
+const TritonDxbcSig *tritonSoResolve(const TritonDxbcSig *sigs, UINT cSigs,
+                                     UINT stream, UINT reg, BYTE regMask,
+                                     BYTE *pStart, BYTE *pCount)
+{
+    /* The 4-bit register mask as a contiguous (start, count). */
+    BYTE m = regMask & 0xF;
+    BYTE start = 0;
+    while (start < 4 && !(m & (1u << start))) ++start;
+    BYTE count = 0;
+    for (BYTE b = m; b; b >>= 1) count = (BYTE)(count + (b & 1));
+
+    /* An SM5 GS output signature (OSG5/OSG1) carries per-entry streams;
+     * OSGN entries all parse as stream 0, matching SM4's single stream. */
+    const TritonDxbcSig *sig = tritonDxbcFindSig(sigs, cSigs, stream, reg, start);
+
+    /* The register mask is register-relative but StartComponent counts
+     * within the named element, so rebase against the element's own first
+     * component (differs only for elements packed away from .x). */
+    if (sig) {
+        BYTE elemBase = 0;
+        while (elemBase < 4 && !(sig->Mask & (1u << elemBase)))
+            ++elemBase;
+        if (elemBase > start)
+            elemBase = start;
+        start = (BYTE)(start - elemBase);
+    }
+    *pStart = start;
+    *pCount = count;
+    return sig;
+}

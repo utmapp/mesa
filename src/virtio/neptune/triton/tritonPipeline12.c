@@ -37,7 +37,19 @@ typedef struct TRITON12_SHADER
     /* DXIL vertex shaders: the input signature, read once at create; NULL
      * when the program could not be read. */
     TritonDxilInputSig *pDxilInputs;
+    /* A geometry shader made with stream output: the DDI's declaration,
+     * which names output registers.  The API names semantics, which come
+     * from the shader's output signature at pipeline creation
+     * (t12StreamOutputDesc). */
+    BOOL    HasSo;
+    D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pSoDecl;
+    UINT    cSoDecl;
+    UINT    SoStrides[D3D12_SO_BUFFER_SLOT_COUNT];
+    UINT    cSoStrides;
+    UINT    SoRasterizedStream;
 } TRITON12_SHADER, *PTRITON12_SHADER;
+
+#define T12_SO_DECL_MAX (D3D12_SO_STREAM_COUNT * D3D12_SO_OUTPUT_COMPONENT_COUNT)
 
 /* Container part scan: does a 'DXBC'-magic container carry a part with
  * this fourcc?  (DXIL containers reuse the DXBC container magic.) */
@@ -323,6 +335,9 @@ t12DestroyShader(D3D12DDI_HDEVICE hDevice, D3D12DDI_HSHADER hShader)
     if (s) {
         tritonDxilFreeInputSig(s->pDxilInputs);
         s->pDxilInputs = NULL;
+        if (s->pSoDecl)
+            HeapFree(GetProcessHeap(), 0, s->pSoDecl);
+        s->pSoDecl = NULL;
     }
 }
 
@@ -713,6 +728,74 @@ t12CreateStreamPipelineState(PTRITON12_DEVICE p,
     return hr;
 }
 
+/* The output signature of the stage stream output reads: a DXBC container,
+ * or a full DXIL one, carries it as an OSG1/OSG5/OSGN part; a wrapped DXIL
+ * program only in its metadata. */
+static UINT
+t12OutputSig(const TRITON12_SHADER *s, TritonDxbcSig *out, UINT max)
+{
+    UINT n = tritonDxbcParseSig(s->pDxbc, s->cbDxbc, FALSE, out, max);
+    if (n || !s->IsDxil)
+        return n;
+    size_t cbProgram = 0;
+    const void *program = tritonDxilFindProgram(s->pDxbc, s->cbDxbc, &cbProgram);
+    TritonDxilInputSig *sig = program ? tritonDxilReadOutputSig(program, cbProgram) : NULL;
+    for (UINT i = 0; sig && i < sig->Count; i++) {
+        const TritonDxilInput *e = &sig->Elems[i];
+        if (e->StartRow < 0)
+            continue; /* not in a register: nothing stream output can name */
+        for (UINT k = 0; k < e->Rows && n < max; k++) {
+            TritonDxbcSig *o = &out[n++];
+            o->Stream = e->Stream;
+            o->Register = (UINT)e->StartRow + k;
+            o->SemanticIndex = e->SemanticIndex[k];
+            o->Mask = ((1u << e->Cols) - 1u) << e->StartCol;
+            strncpy(o->Name, e->Name, sizeof(o->Name) - 1);
+            o->Name[sizeof(o->Name) - 1] = '\0';
+        }
+    }
+    tritonDxilFreeInputSig(sig);
+    return n;
+}
+
+/* The API stream-output description for a geometry shader made with one,
+ * against the output signature of `src`.  The names point into `sigs`.
+ * FALSE when an entry names a register the signature lacks: the host's
+ * stream output cannot take an entry without a name (D3DMetal dereferences
+ * it, see tritonFillSoDecl), so no pipeline state is made from it. */
+static BOOL
+t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
+                    D3D12_SO_DECLARATION_ENTRY *entries, TritonDxbcSig *sigs,
+                    UINT maxSigs, D3D12_STREAM_OUTPUT_DESC *out)
+{
+    const UINT cSigs = src && src->pDxbc ? t12OutputSig(src, sigs, maxSigs) : 0;
+    for (UINT i = 0; i < gs->cSoDecl; i++) {
+        const D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *d = &gs->pSoDecl[i];
+        BYTE start = 0, count = 0;
+        const TritonDxbcSig *sig = tritonSoResolve(sigs, cSigs, d->Stream,
+                                                   d->RegisterIndex,
+                                                   d->RegisterMask, &start, &count);
+        if (!sig) {
+            TR_LOG("12.CreatePipelineState: stream-output entry %u (stream %u "
+                   "reg %u mask 0x%x) has no output-signature element (%u parsed)",
+                   i, d->Stream, d->RegisterIndex, d->RegisterMask, cSigs);
+            return FALSE;
+        }
+        entries[i].Stream         = d->Stream;
+        entries[i].SemanticName   = sig->Name;
+        entries[i].SemanticIndex  = sig->SemanticIndex;
+        entries[i].StartComponent = start;
+        entries[i].ComponentCount = count;
+        entries[i].OutputSlot     = (BYTE)d->OutputSlot;
+    }
+    out->pSODeclaration   = entries;
+    out->NumEntries       = gs->cSoDecl;
+    out->pBufferStrides   = gs->SoStrides;
+    out->NumStrides       = gs->cSoStrides;
+    out->RasterizedStream = gs->SoRasterizedStream;
+    return TRUE;
+}
+
 /* pArgs75 names the mesh/amplification stages when the runtime asked
  * through the _0075 slot; NULL from the _0022 table. */
 static HRESULT
@@ -873,6 +956,32 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         return t12CreateStreamPipelineState(p, &gd, &as, &ms, depthBounds, pso);
     }
 
+    /* Stream output, declared with the geometry shader. */
+    D3D12_SO_DECLARATION_ENTRY *soEntries = NULL;
+    TritonDxbcSig *soSigs = NULL;
+    const PTRITON12_SHADER gs = (PTRITON12_SHADER)pArgs->hGeometryShader.pDrvPrivate;
+    /* Only for a geometry shader with bytecode.  One without (stream output
+     * of the vertex or domain shader) would make a pipeline state with stream
+     * output and no geometry shader, and on D3DMetal those draw wrong, with
+     * a declaration that resolves correctly (one entry, the shader's output
+     * register 0, 16-byte stride, stream 0 rasterized). */
+    if (gs && gs->HasSo && gs->cSoDecl && gs->pDxbc) {
+        const PTRITON12_SHADER src = gs;
+        enum { SO_SIGS_MAX = 128 };
+        soEntries = (D3D12_SO_DECLARATION_ENTRY *)
+            HeapAlloc(GetProcessHeap(), 0, gs->cSoDecl * sizeof(*soEntries));
+        soSigs = (TritonDxbcSig *)
+            HeapAlloc(GetProcessHeap(), 0, SO_SIGS_MAX * sizeof(*soSigs));
+        hr = !soEntries || !soSigs ? E_OUTOFMEMORY
+           : !t12StreamOutputDesc(gs, src, soEntries, soSigs, SO_SIGS_MAX,
+                                  &gd.StreamOutput) ? E_INVALIDARG : S_OK;
+        if (FAILED(hr)) {
+            if (soEntries) HeapFree(GetProcessHeap(), 0, soEntries);
+            if (soSigs) HeapFree(GetProcessHeap(), 0, soSigs);
+            return hr;
+        }
+    }
+
     /* The host-backend vertex-fetch workaround the D3D11 input-layout path
      * applies: type the VS's integer inputs from the bound vertex formats. */
     void *pReconVs = NULL;
@@ -905,6 +1014,10 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     }
     if (pReconVs)
         HeapFree(GetProcessHeap(), 0, pReconVs);
+    if (soEntries)
+        HeapFree(GetProcessHeap(), 0, soEntries);
+    if (soSigs)
+        HeapFree(GetProcessHeap(), 0, soSigs);
     return hr;
 }
 
@@ -979,9 +1092,51 @@ t12CalcPrivateMeshShaderSize(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATE_SHADER_0026 *pArgs)
 { (void)hDevice; (void)pArgs; return sizeof(TRITON12_SHADER); }
 
-/* Stream output is not implemented.  The shader still gets a zeroed private
- * struct: it shares pfnDestroyShader with every other stage, which frees
- * what the struct points at. */
+/* A geometry shader with stream output: the shader itself as any other
+ * (none for a stream-output-only one), and the declaration kept for the
+ * pipeline states built on it.  Every _0026 field the shader part reads
+ * sits where the _0010 one does. */
+static void
+t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
+                        const D3D12DDIARG_CREATE_SHADER_0010 *pShader,
+                        const D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pDecl,
+                        UINT NumEntries, const UINT *pStrides, UINT NumStrides,
+                        UINT RasterizedStream, D3D12DDI_HSHADER hShader)
+{
+    t12CreateShaderCommon(pShader, hShader, "gs+so", 0);
+    PTRITON12_SHADER s = (PTRITON12_SHADER)hShader.pDrvPrivate;
+    if (!s)
+        return;
+    /* A shader without its declaration would draw without stream output:
+     * the create fails instead (the DDI reports it through the device). */
+    PTRITON12_DEVICE p = triton12Device(hDevice);
+    HRESULT hr = S_OK;
+    if (NumEntries > T12_SO_DECL_MAX || NumStrides > D3D12_SO_BUFFER_SLOT_COUNT) {
+        TR_LOG("12.CreateGeometryShaderWithStreamOutput: %u entries, %u strides",
+               NumEntries, NumStrides);
+        hr = E_INVALIDARG;
+    } else if (NumEntries) {
+        s->pSoDecl = (D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *)
+            HeapAlloc(GetProcessHeap(), 0, NumEntries * sizeof(*pDecl));
+        if (!s->pSoDecl)
+            hr = E_OUTOFMEMORY;
+    }
+    if (FAILED(hr)) {
+        if (p && p->pUMCallbacks && p->pUMCallbacks->pfnSetErrorCb)
+            p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, hr);
+        return;
+    }
+    if (NumEntries) {
+        memcpy(s->pSoDecl, pDecl, NumEntries * sizeof(*pDecl));
+    }
+    s->cSoDecl = NumEntries;
+    if (NumStrides)
+        memcpy(s->SoStrides, pStrides, NumStrides * sizeof(UINT));
+    s->cSoStrides = NumStrides;
+    s->SoRasterizedStream = RasterizedStream;
+    s->HasSo = TRUE;
+}
+
 static SIZE_T APIENTRY
 t12CalcPrivateGsWithSoSize(D3D12DDI_HDEVICE hDevice,
                            const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0010 *pArgs)
@@ -992,11 +1147,9 @@ t12CreateGsWithSo(D3D12DDI_HDEVICE hDevice,
                   const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0010 *pArgs,
                   D3D12DDI_HSHADER hShader)
 {
-    PTRITON12_SHADER s = (PTRITON12_SHADER)hShader.pDrvPrivate;
-    (void)hDevice; (void)pArgs;
-    if (s)
-        memset(s, 0, sizeof(*s));
-    TR_STUB("12.CreateGeometryShaderWithStreamOutput");
+    t12CreateGsWithSoCommon(hDevice, &pArgs->CreateShader, pArgs->pOutputStreamDecl,
+                            pArgs->NumEntries, pArgs->BufferStridesInBytes,
+                            pArgs->NumStrides, pArgs->RasterizedStream, hShader);
 }
 
 static SIZE_T APIENTRY
@@ -1009,11 +1162,11 @@ t12CreateGsWithSo0026(D3D12DDI_HDEVICE hDevice,
                       const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0026 *pArgs,
                       D3D12DDI_HSHADER hShader)
 {
-    PTRITON12_SHADER s = (PTRITON12_SHADER)hShader.pDrvPrivate;
-    (void)hDevice; (void)pArgs;
-    if (s)
-        memset(s, 0, sizeof(*s));
-    TR_STUB("12.CreateGeometryShaderWithStreamOutput");
+    t12CreateGsWithSoCommon(hDevice,
+                            (const D3D12DDIARG_CREATE_SHADER_0010 *)&pArgs->CreateShader,
+                            pArgs->pOutputStreamDecl, pArgs->NumEntries,
+                            pArgs->BufferStridesInBytes, pArgs->NumStrides,
+                            pArgs->RasterizedStream, hShader);
 }
 
 void
