@@ -2064,3 +2064,15 @@ const TritonDxbcSig *tritonSoResolve(const TritonDxbcSig *sigs, UINT cSigs,
     *pCount = count;
     return sig;
 }
+
+BOOL tritonDxbcSign(void *pContainer, SIZE_T cbContainer)
+{
+    DXBCHeader *pHdr = (DXBCHeader *)pContainer;
+    if (!pHdr || cbContainer < 0x20)
+        return FALSE;
+    memset(pHdr->au8Hash, 0, sizeof(pHdr->au8Hash));
+    if (pHdr->u32DXBC != DXBC_MAGIC || pHdr->cbTotal != cbContainer)
+        return FALSE;
+    dxbcHash(&pHdr->u32Version, pHdr->cbTotal - 0x14u, pHdr->au8Hash);
+    return TRUE;
+}

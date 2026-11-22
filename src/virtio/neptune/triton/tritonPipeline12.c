@@ -129,6 +129,12 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
         if (!copy)
             return;
         memcpy(copy, tok, cb);
+        /* An app's container may come without a digest (DXIL built without
+         * dxil.dll, experimental shader models): sign the copy, as the
+         * host's cache key would be the same for every such program. */
+        static const BYTE zero[16];
+        if (!memcmp((const BYTE *)copy + 4, zero, sizeof(zero)))
+            tritonDxbcSign(copy, cb);
         s->pDxbc = copy;
         s->cbDxbc = cb;
         s->IsDxil = t12ContainerHasPart(copy, cb, 0x4C495844u /* 'DXIL' */);
@@ -140,7 +146,7 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
         /* Bare DXIL program part -- what the runtime hands a DXIL-consumer
          * driver (sliced from the app's container for DXIL apps, fresh
          * dxilconv ConvertInDriver output for DXBC apps).  Wrap it in a
-         * minimal container: header + lone DXIL part, digest zero.
+         * minimal container: header + lone DXIL part.
          * The host compiles and executes a wrapped part correctly --
          * signatures come from the module's own metadata -- while a bare
          * part crashes it, so the wrap is mandatory. */
@@ -156,7 +162,7 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                                                       HEAP_ZERO_MEMORY, cb);
         if (!c)
             return;
-        *(UINT *)(c + 0) = 0x43425844u;      /* 'DXBC' */
+        *(UINT *)(c + 0) = 0x43425844u;      /* 'DXBC'; digest below */
         *(USHORT *)(c + 20) = 1;             /* MajorVersion */
         *(UINT *)(c + 24) = (UINT)cb;        /* ContainerSizeInBytes */
         *(UINT *)(c + 28) = 1;               /* PartCount */
@@ -164,6 +170,8 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
         *(UINT *)(c + 36) = 0x4C495844u;     /* 'DXIL' */
         *(UINT *)(c + 40) = (UINT)cbPart;
         memcpy(c + 44, tok, cbPart);
+        if (!tritonDxbcSign(c, cb))
+            TR_LOG("12.CreateShader(%s): wrapped container not signed", tag);
         s->pDxbc = c;
         s->cbDxbc = cb;
         s->IsDxil = TRUE;
@@ -264,6 +272,8 @@ t12AddDxilInputSigPart(PTRITON12_SHADER s)
     *(UINT *)(c + 36) = (UINT)(cbHdr + cbSigPart);
     memcpy(c + cbHdr, sigDxbc + sigOff, cbSigPart);
     memcpy(c + cbHdr + cbSigPart, program - 8, cbDxilPart);
+    if (!tritonDxbcSign(c, cb))
+        TR_LOG("12.CreateShader(vs): container with ISGN not signed");
     HeapFree(GetProcessHeap(), 0, sigDxbc);
     HeapFree(GetProcessHeap(), 0, s->pDxbc);
     s->pDxbc = c;

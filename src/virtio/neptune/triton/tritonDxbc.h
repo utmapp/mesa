@@ -63,6 +63,15 @@ typedef struct TritonDxbcSig {
 UINT tritonDxbcParseSig(const void *pBytecode, SIZE_T cbBytecode, BOOL fInput,
                         TritonDxbcSig *pOut, UINT maxEntries);
 
+/* Writes the container's digest (the modified MD5 of everything after it)
+ * into its header.  Hosts key their shader caches on it, so a container
+ * built or changed here must carry its own: with a zero one, two programs
+ * of the same size can be taken for each other.  The old digest is cleared
+ * first, so a container which cannot be signed (not DXBC, or a header size
+ * which is not the buffer's) is left with a zero one, never with another
+ * program's; FALSE then. */
+BOOL tritonDxbcSign(void *pContainer, SIZE_T cbContainer);
+
 /* Resolves one DDI stream-output declaration entry, which names an output
  * register and a component mask of it, against an output signature: returns
  * the element it writes (NULL when none covers it) and, in *pStart and
