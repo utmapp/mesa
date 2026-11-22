@@ -134,15 +134,12 @@ if npt_is_windows
       'npt_renderer_vtest_protocol.c',
       'npt_renderer_virtgpu_win32.c',
     )
+    npt_deps += idep_wddm_virtgpu
   endif
 endif
 
 if not npt_is_windows or get_option('npt_wine')
   subdir('nptunix')
-endif
-
-if npt_is_windows and get_option('npt_umd') != 'off'
-  subdir('triton')
 endif
 
 if npt_is_windows

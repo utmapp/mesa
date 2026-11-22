@@ -172,9 +172,10 @@ do_set_event(void *handle)
 static int
 wait_one(int fd, int timeout_ms)
 {
-   /* fd carries a Win32 auto-reset event HANDLE from
-    * npt_vgw32_submit_present_fence; the KMD signals it from its completion DPC
-    * when the host retires the event-ring fence, i.e. at GPU completion. */
+   /* fd carries a Win32 auto-reset event HANDLE from the transport's
+    * submit_present_fence, signalled when the host retires the event-ring
+    * fence, i.e. at GPU completion.  The transport of the Rust kernel
+    * driver has none: there no arm is made (npt_event_arm returns 0). */
    HANDLE h = (HANDLE)(ULONG_PTR)(ULONG)fd;
    DWORD rc = WaitForSingleObject(h, (DWORD)timeout_ms);
    return rc == WAIT_OBJECT_0 ? 1 : (rc == WAIT_TIMEOUT ? 0 : -1);

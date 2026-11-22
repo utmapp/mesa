@@ -80,6 +80,12 @@ endif
 if with_virtio_vk
   subdir('virtio/vulkan')
 endif
+if with_neptune
+  if host_machine.system() == 'windows' and not get_option('npt_wine')
+    subdir('virtio/wddm')
+  endif
+  subdir('virtio/neptune')
+endif
 if with_vdrm
   subdir('virtio/vdrm')
 endif
