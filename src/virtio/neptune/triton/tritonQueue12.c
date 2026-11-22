@@ -12,6 +12,7 @@
 #include "triton_log.h"
 
 #include "npt_env.h"
+#include "npt_wddm_node.h"
 
 
 /* Arm a GPU-true gate on the queue's drain fence reaching `value`;
@@ -99,9 +100,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
          * Each queue gets a node of its own while there are any, as a gate
          * the host holds would stand in front of every other context on
          * its node. */
-        ctx.NodeOrdinal = TRITON12_QUEUE_NODE_FIRST +
-            ((UINT)InterlockedIncrement(&p->QueueNodeNext) - 1) %
-            TRITON12_QUEUE_NODE_COUNT;
+        ctx.NodeOrdinal = npt_wddm_held_node();
         HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
             pArgs->hRTCommandQueue, &ctx);
         TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb -> 0x%08lx "

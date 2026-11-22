@@ -62,11 +62,6 @@ typedef struct TRITON12_ADAPTER
  * extras", never to incorrect behaviour. */
 #define TRITON12_MAX_QUEUES 16
 
-/* Nodes of the kernel driver for the queues' virtual contexts.  Its nodes
- * 3..63 are for virtual contexts; the Neptune transport uses the first. */
-#define TRITON12_QUEUE_NODE_FIRST 8
-#define TRITON12_QUEUE_NODE_COUNT 56
-
 struct npt_ring;
 
 typedef struct TRITON12_DEVICE
@@ -120,7 +115,6 @@ typedef struct TRITON12_DEVICE
     BOOL                         QueueLockInit;
     struct TRITON12_QUEUE       *Queues[TRITON12_MAX_QUEUES];
     UINT                         QueueCount;
-    volatile LONG                QueueNodeNext;
 
     /* ---- tile-mapping decode edge (see t12UpdateTileMappings) ----
      *

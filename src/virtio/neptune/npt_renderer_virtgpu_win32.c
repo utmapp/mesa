@@ -34,18 +34,23 @@
 #include "virtio/wddm/wddm_virtgpu.h"
 #include "util/u_atomic.h"
 #include "npt_wddm.h"
+#include "npt_wddm_node.h"
 
 #define NPT_VIRTGPU_PCI_VENDOR_ID 0x1af4
 #define NPT_VIRTGPU_PCI_DEVICE_ID 0x1050
 
-/* The kernel driver's nodes: 0 3D, 1 other (physical), 2 copy/paging, and
- * from 3 on the nodes of virtual contexts, which have no DMA buffer. */
-#define NPT_WDDM_VIRTUAL_NODE 3
-/* Fences the host holds until the GPU is done are commands of a context on
- * a node of its own: the scheduler runs each node's queue by itself. */
-#define NPT_WDDM_FRAME_NODE 4
-
 #define NPT_DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffull
+
+uint32_t
+npt_wddm_held_node(void)
+{
+   static volatile LONG next;
+   const uint32_t n = (uint32_t)InterlockedIncrement(&next) - 1;
+
+   /* Process ids are multiples of four. */
+   return NPT_WDDM_HELD_NODE_FIRST +
+          ((GetCurrentProcessId() >> 2) + n) % NPT_WDDM_HELD_NODE_COUNT;
+}
 
 struct npt_virtgpu {
    struct npt_renderer base;
@@ -372,8 +377,6 @@ npt_vgw32_open(struct npt_virtgpu *gpu, const struct npt_wddm_runtime *rt,
       npt_log("virtgpu: no VirtIO GPU device");
       return false;
    }
-   if (rt)
-      wddm_device_set_d3dddi_hooks(gpu->wddm, &rt->hooks);
    gpu->opened = true;
 
    VIRTIO_WDDM_AdapterInfo info;
@@ -456,7 +459,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt)
 
    /* Without these two there is no submit_fence_sync, and its users wait
     * for the host themselves. */
-   status = wddm_create_context_virtual(gpu->wddm, NPT_WDDM_FRAME_NODE, false,
+   status = wddm_create_context_virtual(gpu->wddm, npt_wddm_held_node(), false,
                                         false, &gpu->frame_ctx);
    if (NT_SUCCESS(status)) {
       gpu->has_frame_ctx = true;
