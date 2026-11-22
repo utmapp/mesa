@@ -226,6 +226,26 @@ struct npt_renderer_ops {
     */
    uint64_t (*arm_gate_fence)(struct npt_renderer *renderer,
                               uint32_t ring_idx);
+
+   /*
+    * Windows kernel driver: an empty fence on ring_idx as a command which
+    * the scheduler holds until the host has retired it, and behind it the
+    * signal of a monitored fence of the kernel device the renderer runs on.
+    * *out_sync reaches *out_value when the ring's fence is retired.  A wait
+    * for that value which is queued on another kernel context (a present
+    * context) orders that context behind the fence without a thread having
+    * to wait.  The commands go to a kernel context of their own, so a fence
+    * the host holds does not hold up submit_cmd_sync.
+    */
+   bool (*submit_fence_sync)(struct npt_renderer *renderer, uint32_t ring_idx,
+                             uint32_t *out_sync, uint64_t *out_value);
+
+   /* The last value the fence of submit_fence_sync has reached. */
+   uint64_t (*fence_sync_completed)(struct npt_renderer *renderer);
+
+   /* Blocks until that fence has reached value; false after timeout_ms. */
+   bool (*fence_sync_wait)(struct npt_renderer *renderer, uint64_t value,
+                           uint32_t timeout_ms);
 };
 
 struct npt_renderer {
@@ -545,6 +565,35 @@ npt_renderer_submit_present_fence_direct(struct npt_renderer *renderer,
                                                        direct_ok);
    }
    return npt_renderer_submit_present_fence(renderer, ring_idx);
+}
+
+static inline bool
+npt_renderer_submit_fence_sync(struct npt_renderer *renderer,
+                               uint32_t ring_idx, uint32_t *out_sync,
+                               uint64_t *out_value)
+{
+   if (renderer->ops.submit_fence_sync) {
+      return renderer->ops.submit_fence_sync(renderer, ring_idx, out_sync,
+                                             out_value);
+   }
+   return false;
+}
+
+static inline uint64_t
+npt_renderer_fence_sync_completed(struct npt_renderer *renderer)
+{
+   if (renderer->ops.fence_sync_completed)
+      return renderer->ops.fence_sync_completed(renderer);
+   return UINT64_MAX;
+}
+
+static inline bool
+npt_renderer_fence_sync_wait(struct npt_renderer *renderer, uint64_t value,
+                             uint32_t timeout_ms)
+{
+   if (renderer->ops.fence_sync_wait)
+      return renderer->ops.fence_sync_wait(renderer, value, timeout_ms);
+   return true;
 }
 
 static inline uint64_t

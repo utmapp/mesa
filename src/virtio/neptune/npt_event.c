@@ -12,6 +12,7 @@
 #include "npt_dispatch.h"
 #include "npt_renderer.h"
 #include "npt_ring.h"
+#include "neptune-protocol/npt_protocol_client_id3d11fence.h"
 #include "util/os_time.h"
 #include "nptunix/npt_unixlib.h"
 
@@ -59,6 +60,11 @@ event_now_us(void)
  * long a slow arm holds its pool thread before yielding to queued work. */
 #define NPT_EVENT_WAIT_SLICE_MS 2000
 
+/* Frames whose GPU completion can be outstanding as kernel fence values at
+ * once.  Far above what a present queue holds; a host which stops retiring
+ * fills it and the callers go back to waiting themselves. */
+#define NPT_EVENT_SYNC_PENDING_MAX 64
+
 struct npt_event_state {
    /* Half-open [base, end) carving the upper portion of the host's
     * sync_queues table; sized from the renderer's
@@ -76,6 +82,15 @@ struct npt_event_state {
 
    /* Holds ARM + submit_present_fence back-to-back on the same ring. */
    mtx_t                          arm_mutex;
+
+   /* npt_event_d3d11_fence_sync: the tokens whose kernel fence value has not
+    * been reached yet, oldest first (the values rise).  Under arm_mutex. */
+   struct {
+      uint64_t token;
+      uint64_t sync_value;
+   }                              sync_pending[NPT_EVENT_SYNC_PENDING_MAX];
+   uint32_t                       sync_head;
+   uint32_t                       sync_count;
 
    /* Dedicated transport ring for the synchronous GATE_WAIT arms
     * (D3D12 DDI).  On the method ring the arm's reply queues behind
@@ -420,6 +435,21 @@ npt_event_init(struct npt_device *dev)
    event_waiter_spawn(dev, st);
 }
 
+/* Host proxies are single-use: release those whose fence has been reached.
+ * Caller holds arm_mutex. */
+static void
+event_sync_reap(struct npt_device *dev, struct npt_event_state *st,
+                uint64_t completed)
+{
+   while (st->sync_count &&
+          st->sync_pending[st->sync_head].sync_value <= completed) {
+      npt_dispatch_event_release_ring(npt_device_method_ring(dev),
+                                      st->sync_pending[st->sync_head].token);
+      st->sync_head = (st->sync_head + 1) % NPT_EVENT_SYNC_PENDING_MAX;
+      st->sync_count--;
+   }
+}
+
 void
 npt_event_fini(struct npt_device *dev)
 {
@@ -443,6 +473,8 @@ npt_event_fini(struct npt_device *dev)
       pthread_join(st->waiter_thread[i], NULL);
 #endif
    }
+
+   event_sync_reap(dev, st, UINT64_MAX);
 
    while (st->pending_head) {
       struct event_pending *p = st->pending_head;
@@ -606,6 +638,49 @@ npt_event_release_token(struct npt_device *dev, uint64_t token)
 {
    if (token)
       npt_dispatch_event_release_ring(npt_device_method_ring(dev), token);
+}
+
+bool
+npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
+                           uint64_t value, uint32_t *out_sync,
+                           uint64_t *out_sync_value)
+{
+   struct npt_event_state *st = dev ? dev->event : NULL;
+   if (!st || !fence || !dev->renderer->ops.submit_fence_sync)
+      return false;
+
+   struct npt_ring *method = npt_device_method_ring(dev);
+
+   mtx_lock(&st->arm_mutex);
+   event_sync_reap(dev, st, npt_renderer_fence_sync_completed(dev->renderer));
+   if (st->sync_count == NPT_EVENT_SYNC_PENDING_MAX) {
+      mtx_unlock(&st->arm_mutex);
+      return false;
+   }
+
+   /* As npt_event_arm_token_fd: the token's REGISTER and ARM go out on the
+    * method ring, the ARM is answered before the fence is submitted, and the
+    * SetEventOnCompletion which names the token follows on the same ring. */
+   const uint64_t token = npt_com_allocate_next_id();
+   npt_dispatch_event_register_ring(method, token);
+   const uint32_t ring_idx = event_pick_ring(st);
+   const bool ok =
+      npt_dispatch_event_arm_fence(method, token, ring_idx) &&
+      npt_renderer_submit_fence_sync(dev->renderer, ring_idx, out_sync,
+                                     out_sync_value);
+   if (ok) {
+      const uint32_t slot =
+         (st->sync_head + st->sync_count) % NPT_EVENT_SYNC_PENDING_MAX;
+      st->sync_pending[slot].token = token;
+      st->sync_pending[slot].sync_value = *out_sync_value;
+      st->sync_count++;
+      npt_async_ID3D11Fence_SetEventOnCompletion(
+         method, npt_com_self_id(fence), value, (HANDLE)(uintptr_t)token);
+   } else {
+      npt_dispatch_event_release_ring(method, token);
+   }
+   mtx_unlock(&st->arm_mutex);
+   return ok;
 }
 
 /*

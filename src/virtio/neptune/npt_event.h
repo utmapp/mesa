@@ -51,6 +51,17 @@ uint64_t npt_event_arm(struct npt_device *dev, void *hEvent);
 int npt_event_arm_token_fd(struct npt_device *dev, uint64_t token);
 void npt_event_release_token(struct npt_device *dev, uint64_t token);
 
+/* Windows kernel driver: makes `value` of `fence`, an ID3D11Fence of dev,
+ * a value of a kernel monitored fence.  *out_sync reaches *out_sync_value
+ * when the host's GPU has reached `value`; see submit_fence_sync in
+ * npt_renderer.h.  The caller must have flushed the Signal of `value`, or
+ * the kernel fence waits for a frame the host has not been given.  false:
+ * the transport has no such fence, or too many are outstanding; the caller
+ * then waits for the D3D fence itself. */
+bool npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
+                                uint64_t value, uint32_t *out_sync,
+                                uint64_t *out_sync_value);
+
 /* Monitored-fence gate arm (see npt_event.c): arms a GATE_WAIT on the
  * drain fence reaching `value` and the matching KMD event-ring fence.
  * Returns the KMD gate token (0 on failure). */

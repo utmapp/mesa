@@ -28,9 +28,11 @@
 #include "npt_renderer.h"
 
 #include "npt_env.h"
+#include "npt_event.h"
 #include "neptune-protocol/npt_protocol_defs.h"
 #include "neptune-protocol/npt_protocol_transport.h"
 #include "virtio/wddm/wddm_virtgpu.h"
+#include "util/u_atomic.h"
 #include "npt_wddm.h"
 
 #define NPT_VIRTGPU_PCI_VENDOR_ID 0x1af4
@@ -39,6 +41,9 @@
 /* The kernel driver's nodes: 0 3D, 1 other (physical), 2 copy/paging, and
  * from 3 on the nodes of virtual contexts, which have no DMA buffer. */
 #define NPT_WDDM_VIRTUAL_NODE 3
+/* Fences the host holds until the GPU is done are commands of a context on
+ * a node of its own: the scheduler runs each node's queue by itself. */
+#define NPT_WDDM_FRAME_NODE 4
 
 #define NPT_DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffull
 
@@ -59,6 +64,15 @@ struct npt_virtgpu {
    CRITICAL_SECTION sync_cs;
    struct wddm_sync sync_fence;
    uint64_t sync_value;
+
+   /* submit_fence_sync: its context, its fence and where the fence's value
+    * can be read.  frame_cs as sync_cs. */
+   struct wddm_exec_context_virtual frame_ctx;
+   bool has_frame_ctx;
+   CRITICAL_SECTION frame_cs;
+   struct wddm_sync frame_fence;
+   volatile uint64_t *frame_completed;
+   uint64_t frame_value;
 };
 
 struct npt_virtgpu_shmem {
@@ -215,15 +229,100 @@ npt_vgw32_submit_cmd_sync(struct npt_renderer *r, const void *data,
    return true;
 }
 
+static bool
+npt_vgw32_submit_fence_sync(struct npt_renderer *r, uint32_t ring_idx,
+                            uint32_t *out_sync, uint64_t *out_value)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   if (!gpu->has_frame_ctx)
+      return false;
+
+   EnterCriticalSection(&gpu->frame_cs);
+
+   uint64_t virtio_fence = 0;
+   NTSTATUS status = wddm_virtgpu_exec(gpu->wddm, &gpu->frame_ctx, true,
+                                       (uint8_t)ring_idx, NULL, 0,
+                                       &virtio_fence);
+   if (NT_SUCCESS(status)) {
+      status = wddm_virtgpu_submit_fence(gpu->wddm, &gpu->frame_ctx,
+                                         virtio_fence, NULL, 0);
+   }
+   const uint64_t value = gpu->frame_value + 1;
+   if (NT_SUCCESS(status)) {
+      status = wddm_signal_syncs_from_gpu(gpu->wddm, &gpu->frame_ctx, 1,
+                                          &gpu->frame_fence.handle, &value,
+                                          false, false);
+   }
+   if (NT_SUCCESS(status))
+      gpu->frame_value = value;
+
+   LeaveCriticalSection(&gpu->frame_cs);
+
+   if (!NT_SUCCESS(status)) {
+      npt_log("virtgpu: submit_fence_sync (ring %u) failed 0x%lx", ring_idx,
+              status);
+      npt_vgw32_check_lost(gpu, status);
+      return false;
+   }
+   *out_sync = gpu->frame_fence.handle;
+   *out_value = value;
+   return true;
+}
+
+static uint64_t
+npt_vgw32_fence_sync_completed(struct npt_renderer *r)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   /* 64 bits: an x86 process needs an atomic read. */
+   return gpu->frame_completed ? p_atomic_read(gpu->frame_completed) : UINT64_MAX;
+}
+
+static bool
+npt_vgw32_fence_sync_wait(struct npt_renderer *r, uint64_t value,
+                          uint32_t timeout_ms)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   if (!gpu->frame_completed || p_atomic_read(gpu->frame_completed) >= value)
+      return true;
+
+   HANDLE ev = (HANDLE)npt_event_thread_temp_event();
+   if (!ev)
+      return false;
+   ResetEvent(ev);
+   NTSTATUS status = wddm_wait_syncs_from_cpu(gpu->wddm, 1,
+                                              &gpu->frame_fence.handle,
+                                              &value, false, (uintptr_t)ev);
+   if (!NT_SUCCESS(status)) {
+      npt_vgw32_check_lost(gpu, status);
+      return false;
+   }
+   /* After a timeout the wait is still registered and may set this
+    * thread's (auto-reset) event later, waking a later wait early: only the
+    * value says whether it was reached, so wait out the rest of the time. */
+   const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+   for (;;) {
+      if (p_atomic_read(gpu->frame_completed) >= value)
+         return true;
+      const ULONGLONG now = GetTickCount64();
+      if (now >= deadline)
+         return false;
+      WaitForSingleObject(ev, (DWORD)(deadline - now));
+   }
+}
+
 static void
 npt_vgw32_destroy(struct npt_renderer *r)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
 
    if (gpu->opened) {
+      if (gpu->has_frame_ctx)
+         wddm_destroy_context_virtual(gpu->wddm, &gpu->frame_ctx);
       if (gpu->has_ctx)
          wddm_destroy_context_virtual(gpu->wddm, &gpu->ctx);
-      /* After the context: no queued signal may outlive it. */
+      /* After the contexts: no queued signal may outlive them. */
+      if (gpu->frame_fence.handle)
+         wddm_destroy_sync(gpu->wddm, &gpu->frame_fence);
       if (gpu->sync_fence.handle)
          wddm_destroy_sync(gpu->wddm, &gpu->sync_fence);
       if (gpu->paging.handle)
@@ -232,6 +331,7 @@ npt_vgw32_destroy(struct npt_renderer *r)
    /* The runtime's device is the runtime's: closing it frees what util/wddm
     * keeps of it.  A device of our own is destroyed. */
    wddm_close_device(gpu->wddm);
+   DeleteCriticalSection(&gpu->frame_cs);
    DeleteCriticalSection(&gpu->sync_cs);
    free(gpu);
 }
@@ -288,6 +388,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt)
    if (!gpu)
       return NULL;
    InitializeCriticalSection(&gpu->sync_cs);
+   InitializeCriticalSection(&gpu->frame_cs);
 
    struct npt_capset capset;
    if (!npt_vgw32_open(gpu, rt, &capset))
@@ -329,6 +430,24 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt)
       goto fail;
    }
 
+   /* Without these two there is no submit_fence_sync, and its users wait
+    * for the host themselves. */
+   status = wddm_create_context_virtual(gpu->wddm, NPT_WDDM_FRAME_NODE, false,
+                                        false, &gpu->frame_ctx);
+   if (NT_SUCCESS(status)) {
+      gpu->has_frame_ctx = true;
+      /* Signalled from the frame context; its value is read through its
+       * CPU mapping. */
+      status = wddm_create_sync(gpu->wddm, 0, false, &gpu->frame_fence);
+      gpu->frame_completed = gpu->frame_fence.value_map;
+   }
+   if (!NT_SUCCESS(status) || !gpu->frame_completed) {
+      npt_log("virtgpu: no frame fence (0x%lx)", status);
+      if (gpu->has_frame_ctx)
+         wddm_destroy_context_virtual(gpu->wddm, &gpu->frame_ctx);
+      gpu->has_frame_ctx = false;
+   }
+
    gpu->base.info.wire_format_version = capset.wire_format_version;
    gpu->base.info.caps_flags = capset.caps_flags;
    gpu->base.info.max_timeline_count = NPT_MAX_TIMELINES;
@@ -336,6 +455,11 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt)
    gpu->base.ops.destroy = npt_vgw32_destroy;
    gpu->base.ops.submit_cmd = npt_vgw32_submit_cmd;
    gpu->base.ops.submit_cmd_sync = npt_vgw32_submit_cmd_sync;
+   if (gpu->has_frame_ctx) {
+      gpu->base.ops.submit_fence_sync = npt_vgw32_submit_fence_sync;
+      gpu->base.ops.fence_sync_completed = npt_vgw32_fence_sync_completed;
+      gpu->base.ops.fence_sync_wait = npt_vgw32_fence_sync_wait;
+   }
 
    gpu->base.shmem_ops.create = npt_vgw32_shmem_create;
    gpu->base.shmem_ops.destroy = npt_vgw32_shmem_destroy;
