@@ -20,6 +20,7 @@
 #include <dxgiddi.h>
 
 #include "tritonBlitShaders.h"
+#include "tritonSharedBridge.h"
 
 /* Lazily create the GPU-done fence (rationale: the present-fence block in
  * triton.h).  Caller holds presentLock.  Returns TRUE if fencing is
@@ -81,7 +82,7 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
       LeaveCriticalSection(&pD->presentLock);
 }
 
-/* Flush the frame to the host and wait until the host GPU has finished it.
+/* Flush the frame to the host and order the present behind its completion.
  *
  * Nothing host-side flushes the producing context on present: the scanout and
  * DWM sample the texture's shared memory directly, so an unflushed frame would
@@ -91,29 +92,36 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
  * cross-device sync, so the consumer must not look before the GPU is done
  * either.
  *
- * The wait is on the guest side, before pfnPresentCb, by polling the present
- * fence's completed value (the host publishes it into shared memory).  That
- * serialises the CPU against the GPU frame by frame.  The scheduler cannot
- * order this yet: a command it holds for the host is a TDR after two seconds
- * and the kernel driver has no recovery, so the plan is a monitored fence the
- * present context waits on (see the handoff notes).
+ * The frame ends with a Signal of the present fence.  With arm, the transport
+ * turns that value into a value of a kernel monitored fence (a command the
+ * scheduler holds until the host's GPU has reached it, then a signal), and the
+ * present context is made to wait for it.  The pfnPresentCb which follows is
+ * queued behind that wait, so dxgkrnl flips, blts or hands the frame to DWM
+ * only when it is complete, and this thread goes on with the next frame,
+ * up to the pacing depth ahead of the GPU.
  *
- * Past the deadline the frame is presented anyway: only a lost device
- * justifies showing an unfinished frame, and a slow host must not hang the
- * app. */
+ * Where the kernel fence can not be had the wait is done here, by polling the
+ * present fence's completed value (the host publishes it into shared memory),
+ * which serialises the CPU against the GPU frame by frame.  Past the deadline
+ * the frame is presented anyway: only a lost device justifies showing an
+ * unfinished frame, and a slow host must not hang the app.
+ *
+ * Without arm (a blt which is not a present by itself) the frame is only
+ * flushed. */
 static void
-tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm, BOOL wait)
+tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
 {
-   (void)arm;
-   (void)wait;
    if (!pD->pCtx1)
       return;
 
    ID3D11Fence *pFence = NULL;
    UINT64 v = 0;
+   uint32_t sync = 0;
+   uint64_t syncValue = 0;
+   BOOL queued = FALSE;
 
    tritonPresentLock(pD);
-   if (tritonPresentEnsureFenceLocked(pD)) {
+   if (arm && tritonPresentEnsureFenceLocked(pD)) {
       v = ++pD->presentFenceValue;
       if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->pCtx4, pD->pPresentFence, v))) {
          /* Keep the fence alive across the unlocked wait: teardown releases
@@ -123,10 +131,51 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm, BOOL wait)
       }
    }
    ID3D11DeviceContext1_Flush(pD->pCtx1);
+   if (pFence && pD->hKMContext && !pD->presentSyncDisabled) {
+      queued = tritonSharedBridgeFenceSync(pD->pDev1, pFence, v, &sync,
+                                           &syncValue);
+   }
    tritonPresentUnlock(pD);
 
    if (!pFence)
       return;
+
+   if (queued) {
+      const struct wddm_exec_context_virtual ctx = {
+         .d3d = (uintptr_t)pD->hKMContext,
+      };
+      const D3DKMT_HANDLE hSync = sync;
+      EnterCriticalSection(&pD->kmCtxLock);
+      NTSTATUS status = wddm_wait_syncs_from_gpu(pD->Km.pWddm, &ctx, 1, &hSync,
+                                                 &syncValue);
+      LeaveCriticalSection(&pD->kmCtxLock);
+      if (NT_SUCCESS(status)) {
+         ID3D11Fence_Release(pFence);
+         /* Nothing else keeps this thread from running ahead of the GPU:
+          * with sync interval 0 dxgkrnl takes any number of presents, and
+          * each one is a frame the host has to render before it gets to a
+          * synchronous call or to the frame which will be shown.  Wait for
+          * the frame which is the pacing depth back (TRITON_PRESENT_MAX_AHEAD
+          * in triton.h); past the deadline go on, as below. */
+         UINT64 ahead = pD->lastFlipChainLength;
+         if (ahead == 0 || ahead > TRITON_PRESENT_MAX_AHEAD)
+            ahead = TRITON_PRESENT_MAX_AHEAD;
+         if (syncValue > ahead &&
+             !tritonSharedBridgeFenceSyncWait(pD->pDev1, syncValue - ahead,
+                                              TRITON_PRESENT_DEADLINE_MS)) {
+            static LONG paN;
+            LONG n = InterlockedIncrement(&paN);
+            if (n == 1 || (n & 255) == 0)
+               TR_LOG("present-fence: pacing wait timed out #%ld "
+                      "(presenting anyway)", n);
+         }
+         return;
+      }
+      /* The kernel fence is still signalled, nothing waits for it. */
+      pD->presentSyncDisabled = TRUE;
+      TR_LOG("present-fence: the present context can not wait (0x%08lx); "
+             "waiting here from now on", (unsigned long)status);
+   }
 
    const ULONGLONG deadline = GetTickCount64() + TRITON_PRESENT_DEADLINE_MS;
    unsigned spins = 0;
@@ -214,18 +263,15 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
    /* Nothing host-side flushes the producing context on present: the
     * scanout / DWM samples the dmabuf directly, so an unflushed frame
     * would sit in the host D3D command buffer indefinitely and the
-    * consumer would composite stale or initial-zero contents.  Flush and
-    * arm the GPU-completion fence; scanout primaries return without
-    * waiting for the frame (the KMD gates the flip on the token this arm
-    * submits), composited surfaces block until the GPU finishes (DWM's
-    * sampling cannot be ordered any other way).  See
+    * consumer would composite stale or initial-zero contents.  Flush, and
+    * queue the present behind the frame's completion on the GPU: see
     * tritonPresentFlushAndGate. */
    if (src->pPresentCompanion) {
       tritonPresentLock(pD);
       tritonResourceSyncPresentCompanion(pD, src);
       tritonPresentUnlock(pD);
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
+   tritonPresentFlushAndGate(pD, TRUE /* arm */);
 
    /* DXGIDDICB_PRESENT (MSDN):
     *   hSrcAllocation  the rendered back buffer to present (a flip-primary
@@ -790,7 +836,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                               (DXGI_FORMAT)dst->Format);
       tritonPresentUnlock(pD);
       if (Flags.Present)
-         tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */);
+         tritonPresentFlushAndGate(pD, FALSE /* arm */);
       InterlockedDecrement(&pD->presentInFlight);
       return S_OK;
    }
@@ -827,7 +873,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                             src, SrcSubresource, &box);
          if (SUCCEEDED(shr)) {
             if (Flags.Present)
-               tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */);
+               tritonPresentFlushAndGate(pD, FALSE /* arm */);
             InterlockedDecrement(&pD->presentInFlight);
             return S_OK;
          }
@@ -867,7 +913,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    }
    /* A presentation blt is the present: nothing later submits it. */
    if (Flags.Present)
-      tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */);
+      tritonPresentFlushAndGate(pD, FALSE /* arm */);
    InterlockedDecrement(&pD->presentInFlight);
    return S_OK;
 }
@@ -996,7 +1042,7 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
       tritonResourceSyncPresentCompanion(pD, src);
       tritonPresentUnlock(pD);
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
+   tritonPresentFlushAndGate(pD, TRUE /* arm */);
 
    DXGIDDICB_PRESENT cb;
    memset(&cb, 0, sizeof(cb));

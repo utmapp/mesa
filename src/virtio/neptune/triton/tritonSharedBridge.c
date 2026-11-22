@@ -16,6 +16,7 @@
 #include "npt_device.h"
 #include "npt_dispatch.h"
 #include "npt_env.h"
+#include "npt_event.h"
 #include "npt_renderer.h"
 #include "npt_shared_texture.h"
 #include "neptune-protocol/npt_protocol_transport.h"
@@ -135,4 +136,27 @@ tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
 
    return npt_com_get_or_wrap(dev, &NPT_IID_ID3D11Texture2D, mint,
                               (struct npt_com_base *)pDeviceWrapper);
+}
+
+bool
+tritonSharedBridgeFenceSync(void *pDeviceWrapper, void *pFence,
+                            uint64_t value, uint32_t *out_sync,
+                            uint64_t *out_sync_value)
+{
+   if (!pDeviceWrapper || !pFence)
+      return false;
+   return npt_event_d3d11_fence_sync(npt_com_self_device(pDeviceWrapper),
+                                     pFence, value, out_sync, out_sync_value);
+}
+
+bool
+tritonSharedBridgeFenceSyncWait(void *pDeviceWrapper, uint64_t sync_value,
+                                uint32_t timeout_ms)
+{
+   if (!pDeviceWrapper)
+      return true;
+   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
+   if (!dev || !dev->renderer)
+      return true;
+   return npt_renderer_fence_sync_wait(dev->renderer, sync_value, timeout_ms);
 }

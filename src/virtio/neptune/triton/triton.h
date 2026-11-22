@@ -161,6 +161,9 @@ typedef struct TRITON_DEVICE {
     UINT                            lastPaceDepthLogged;
     BOOL                            presentFenceReady;
     BOOL                            presentFenceDisabled;
+    /* The present context refused to wait for the transport's kernel fence:
+     * presents wait for their frame themselves (tritonPresentFlushAndGate). */
+    BOOL                            presentSyncDisabled;
     /* Reusable auto-reset events for the GPU-done waits, guarded by
      * presentLock.  Each concurrent present waiter takes its own event: a
      * shared auto-reset event releases only one waiter per signal, so one
@@ -220,13 +223,14 @@ typedef struct TRITON_DEVICE {
  * out with the fence still short: long enough to catch a merely late
  * completion, short enough not to add a second visible stall. */
 #define TRITON_PRESENT_DEADLINE_MS    1000
-/* Bounded run-ahead for KMD-gated (scanout-primary) presents: present N
- * sleeps until frame N-depth completes on the GPU.  Nothing else paces such
- * an app (sync-interval-0 flips complete on supersede, and the render
- * stream travels the shared-memory ring, invisible to dxgkrnl/DXGI
- * accounting); unpaced it runs seconds ahead of GPU execution -- the
- * pending-flip queue then never holds a retired frame and the display
- * freezes.  The depth is min(lastFlipChainLength, TRITON_PRESENT_MAX_AHEAD):
+/* Bounded run-ahead for presents which are queued behind their frame
+ * (tritonPresentFlushAndGate): present N sleeps until frame N-depth is
+ * complete on the GPU.  Nothing else paces such an app (sync-interval-0
+ * presents are taken in any number, and the render stream travels the
+ * shared-memory ring, invisible to dxgkrnl/DXGI accounting); unpaced it runs
+ * seconds ahead of GPU execution -- a synchronous call then waits for all
+ * of it, and the frame on screen is seconds old.  The depth is
+ * min(lastFlipChainLength, TRITON_PRESENT_MAX_AHEAD):
  * pfnRotateResourceIdentities' Resources count is the runtime's rotation
  * set for the flip chain -- all rotated back buffers, one extra in windowed
  * flip-sequential, doubled for stereo -- so it is always >= the app's
