@@ -1198,8 +1198,8 @@ virtgpu_init_context(struct virtgpu *gpu)
       proc++;
 
    snprintf((char *)ctx_init.debug_name, sizeof(ctx_init.debug_name),
-            "venus-win32-%llu-%s-%p",
-            (uintptr_t)GetCurrentProcessId(), proc,
+            "venus-win32-%lu-%s-%p",
+            GetCurrentProcessId(), proc,
             (void *)wddm_device_get_device_handle(gpu->wddm));
 
    NTSTATUS status = wddm_escape(gpu->wddm, NULL, &ctx_init, sizeof(ctx_init));
