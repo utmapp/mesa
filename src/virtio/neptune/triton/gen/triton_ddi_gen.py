@@ -7,12 +7,14 @@ take, and the unwrapping of the handles.
 
     triton_ddi_gen.py --outdir DIR
 
-writes tritonUnwrap.h, tritonConvert.h, tritonDdiGen.h and tritonDdiGen.c.  The entry points
-are written in the macros of tritonDdiMacros.h.  What cannot be described here
-(creating and opening resources, shaders, queries, presentation) stays
-hand-written, and may still use the generated conversions.
+writes, for the D3D10/11 DDI, tritonUnwrap.h, tritonConvert.h, tritonDdiGen.h and
+tritonDdiGen.c, and for the D3D12 DDI the same four with a "12" suffix.  The entry
+points are written in the macros of tritonDdiMacros.h.  What cannot be described here
+(creating and opening resources, shaders, queries, presentation, anything which keeps
+state of its own) stays hand-written, and may still use the generated conversions.
 
-The three tables below are the whole input.
+The tables below are the whole input: handles, structures and entry points, once per
+DDI (FAMILIES at the end).
 """
 
 import argparse
@@ -34,6 +36,10 @@ UNWRAPS = [
     ("D3D10DDI_HSAMPLER", "ID3D11SamplerState", "TRITON_SAMPLER", "p->pState", True),
     ("D3D10DDI_HQUERY", "ID3D11Asynchronous", "TRITON_QUERY", "(ID3D11Asynchronous *)p->pQuery", True),
     ("D3D10DDI_HQUERY", "ID3D11Predicate", "TRITON_QUERY", "(ID3D11Predicate *)p->pQuery", True),
+    ("D3D10DDI_HDEPTHSTENCILSTATE", "ID3D11DepthStencilState", "TRITON_DEPTHSTENCILSTATE",
+     "p->pState", True),
+    ("D3D10DDI_HSHADER", "ID3D11HullShader", "TRITON_SHADER", "p->u.pHS", True),
+    ("D3D10DDI_HSHADER", "ID3D11ComputeShader", "TRITON_SHADER", "p->u.pCS", True),
 ]
 
 # ---------------------------------------------------------------------------
@@ -61,6 +67,8 @@ STRUCTS = {
 #   ("range", start, count, max)            slots [start, start + count) of max, start < max
 #   ("require", name)                       leave when the unwrapped object is NULL
 #   ("invoke", OUT_TYPE, handle, method, [args])
+#   ("convert", SUFFIX, in, out)            in is a structure passed by value
+#   ("call", statement)                     a call into the hand-written driver
 # ---------------------------------------------------------------------------
 HDEV = ("D3D10DDI_HDEVICE", "hDevice")
 CTX = "ID3D11DeviceContext1"
@@ -319,6 +327,22 @@ FUNCS = [
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hResource", "Resource"),
       ("require", "Resource"),
       ("invoke", CTX, "hDevice", "SetResourceMinLOD", ["Resource", "MinLOD"])]),
+
+    ("SetDepthStencilState",
+     [HDEV, ("D3D10DDI_HDEPTHSTENCILSTATE", "hState"), ("UINT", "StencilRef")],
+     [("unwrap", "D3D10DDI_HDEPTHSTENCILSTATE", "ID3D11DepthStencilState", "hState", "State"),
+      ("invoke", CTX, "hDevice", "OMSetDepthStencilState", ["State", "StencilRef"])]),
+
+    # The other stages keep state for the input layout, stream output or TIR.
+    ("HsSetShader",
+     [HDEV, ("D3D10DDI_HSHADER", "hShader")],
+     [("unwrap", "D3D10DDI_HSHADER", "ID3D11HullShader", "hShader", "Shader"),
+      ("invoke", CTX, "hDevice", "HSSetShader", ["Shader", "NULL", "0"])]),
+
+    ("CsSetShader",
+     [HDEV, ("D3D10DDI_HSHADER", "hShader")],
+     [("unwrap", "D3D10DDI_HSHADER", "ID3D11ComputeShader", "hShader", "Shader"),
+      ("invoke", CTX, "hDevice", "CSSetShader", ["Shader", "NULL", "0"])]),
 ]
 
 # The same entry point for each shader stage.
@@ -367,6 +391,213 @@ for ddi, api in STAGES:
          ("invoke", CTX, "hDevice", api + "SetSamplers",
           ["StartSlot", "NumSamplers", "Samplers"])]))
 
+# ---------------------------------------------------------------------------
+# D3D12: the command list.  The handle of a list is never NULL, and neither is
+# its host list while the runtime records into it.
+# ---------------------------------------------------------------------------
+UNWRAPS12 = [
+    ("D3D12DDI_HCOMMANDLIST", "ID3D12GraphicsCommandList", "TRITON12_LIST", "p->pList", False),
+    ("D3D12DDI_HRESOURCE", "ID3D12Resource", "TRITON12_RESOURCE", "p->pResource", True),
+    ("D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "TRITON12_QUERYHEAP", "p->pHeap", True),
+    # Their driver structures are private to tritonPipeline12.c.
+    ("D3D12DDI_HPIPELINESTATE", "ID3D12PipelineState", None, "triton12Pso(h)", True),
+    ("D3D12DDI_HROOTSIGNATURE", "ID3D12RootSignature", None, "triton12RootSig(h)", True),
+]
+
+# The descriptor handles hold a host address: copied as they are.
+STRUCTS12 = {
+    "CPU_DESCRIPTOR_HANDLE": ("D3D12DDI", "D3D12", ["ptr"]),
+    "GPU_DESCRIPTOR_HANDLE": ("D3D12DDI", "D3D12", ["ptr"]),
+}
+
+HLIST = ("D3D12DDI_HCOMMANDLIST", "hList")
+LIST = "ID3D12GraphicsCommandList"
+# Where a recording thread changes, under NPT_DEBUG=d3d12_list_migration.
+STAMP = ("call", "t12ListStampTid((PTRITON12_LIST)hList.pDrvPrivate)")
+
+FUNCS12 = [
+    ("OmSetBlendFactor", [HLIST, ("CONST FLOAT", "BlendFactor[4]")],
+     [("invoke", LIST, "hList", "OMSetBlendFactor", ["BlendFactor"])]),
+
+    ("OmSetStencilRef", [HLIST, ("UINT", "StencilRef")],
+     [("invoke", LIST, "hList", "OMSetStencilRef", ["StencilRef"])]),
+
+    ("SetPipelineState", [HLIST, ("D3D12DDI_HPIPELINESTATE", "hPso")],
+     [("unwrap", "D3D12DDI_HPIPELINESTATE", "ID3D12PipelineState", "hPso", "Pso"),
+      ("require", "Pso"),
+      ("invoke", LIST, "hList", "SetPipelineState", ["Pso"])]),
+
+    ("SetGraphicsRootSignature", [HLIST, ("D3D12DDI_HROOTSIGNATURE", "hRS")],
+     [("unwrap", "D3D12DDI_HROOTSIGNATURE", "ID3D12RootSignature", "hRS", "RootSig"),
+      ("require", "RootSig"),
+      ("invoke", LIST, "hList", "SetGraphicsRootSignature", ["RootSig"])]),
+
+    ("SetComputeRootSignature", [HLIST, ("D3D12DDI_HROOTSIGNATURE", "hRS")],
+     [("unwrap", "D3D12DDI_HROOTSIGNATURE", "ID3D12RootSignature", "hRS", "RootSig"),
+      ("require", "RootSig"),
+      ("invoke", LIST, "hList", "SetComputeRootSignature", ["RootSig"])]),
+
+    ("IaSetTopology", [HLIST, ("D3D12DDI_PRIMITIVE_TOPOLOGY", "Topo")],
+     [STAMP,
+      ("invoke", LIST, "hList", "IASetPrimitiveTopology", ["(D3D12_PRIMITIVE_TOPOLOGY)Topo"])]),
+
+    ("RsSetViewports", [HLIST, ("UINT", "Count"), ("const D3D12DDI_VIEWPORT *", "pViewports")],
+     [("skip_if", "!Count || !pViewports", "Nothing to set."),
+      ("invoke", LIST, "hList", "RSSetViewports",
+       ["Count", "(const D3D12_VIEWPORT *)pViewports"])]),
+
+    ("RsSetScissorRects", [HLIST, ("UINT", "Count"), ("const D3D12DDI_RECT *", "pRects")],
+     [("skip_if", "!Count || !pRects", "Nothing to set."),
+      ("invoke", LIST, "hList", "RSSetScissorRects", ["Count", "(const D3D12_RECT *)pRects"])]),
+
+    ("ClearRenderTargetView",
+     [HLIST, ("D3D12DDI_CPU_DESCRIPTOR_HANDLE", "View"), ("const FLOAT", "Color[4]"),
+      ("UINT", "NumRects"), ("const D3D12DDI_RECT *", "pRects")],
+     [("convert", "CPU_DESCRIPTOR_HANDLE", "View", "Cpu"),
+      ("invoke", LIST, "hList", "ClearRenderTargetView",
+       ["Cpu", "Color", "NumRects", "(const D3D12_RECT *)pRects"])]),
+
+    ("ClearDepthStencilView",
+     [HLIST, ("D3D12DDI_CPU_DESCRIPTOR_HANDLE", "View"), ("UINT", "Flags"), ("FLOAT", "Depth"),
+      ("UINT8", "Stencil"), ("UINT", "NumRects"), ("const D3D12DDI_RECT *", "pRects")],
+     [("convert", "CPU_DESCRIPTOR_HANDLE", "View", "Cpu"),
+      ("invoke", LIST, "hList", "ClearDepthStencilView",
+       ["Cpu", "(D3D12_CLEAR_FLAGS)Flags", "Depth", "Stencil", "NumRects",
+        "(const D3D12_RECT *)pRects"])]),
+
+    ("DrawInstanced",
+     [HLIST, ("UINT", "VertexCountPerInstance"), ("UINT", "InstanceCount"),
+      ("UINT", "StartVertexLocation"), ("UINT", "StartInstanceLocation")],
+     [("invoke", LIST, "hList", "DrawInstanced",
+       ["VertexCountPerInstance", "InstanceCount", "StartVertexLocation",
+        "StartInstanceLocation"])]),
+
+    ("DrawIndexedInstanced",
+     [HLIST, ("UINT", "IndexCount"), ("UINT", "InstanceCount"), ("UINT", "StartIndex"),
+      ("INT", "BaseVertex"), ("UINT", "StartInstance")],
+     [STAMP,
+      ("invoke", LIST, "hList", "DrawIndexedInstanced",
+       ["IndexCount", "InstanceCount", "StartIndex", "BaseVertex", "StartInstance"])]),
+
+    ("Dispatch", [HLIST, ("UINT", "X"), ("UINT", "Y"), ("UINT", "Z")],
+     [STAMP,
+      ("invoke", LIST, "hList", "Dispatch", ["X", "Y", "Z"])]),
+
+    ("ResourceCopy", [HLIST, ("D3D12DDI_HRESOURCE", "hDst"), ("D3D12DDI_HRESOURCE", "hSrc")],
+     [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDst", "Dst"),
+      ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hSrc", "Src"),
+      ("require", "Dst"),
+      ("require", "Src"),
+      ("invoke", LIST, "hList", "CopyResource", ["Dst", "Src"])]),
+
+    ("ResourceResolveSubresource",
+     [HLIST, ("D3D12DDI_HRESOURCE", "hDst"), ("UINT", "DstSub"), ("D3D12DDI_HRESOURCE", "hSrc"),
+      ("UINT", "SrcSub"), ("DXGI_FORMAT", "Format")],
+     [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDst", "Dst"),
+      ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hSrc", "Src"),
+      ("require", "Dst"),
+      ("require", "Src"),
+      ("invoke", LIST, "hList", "ResolveSubresource", ["Dst", "DstSub", "Src", "SrcSub", "Format"])]),
+
+    # The views hold host GPU addresses in structures laid out as the API's.
+    ("IASetIndexBuffer", [HLIST, ("const D3D12DDI_INDEX_BUFFER_VIEW *", "pDesc")],
+     [("invoke", LIST, "hList", "IASetIndexBuffer", ["(const D3D12_INDEX_BUFFER_VIEW *)pDesc"])]),
+
+    ("IASetVertexBuffers",
+     [HLIST, ("UINT", "StartSlot"), ("UINT", "NumViews"),
+      ("const D3D12DDI_VERTEX_BUFFER_VIEW *", "pViews")],
+     [("invoke", LIST, "hList", "IASetVertexBuffers",
+       ["StartSlot", "NumViews", "(const D3D12_VERTEX_BUFFER_VIEW *)pViews"])]),
+
+    ("SOSetTargets",
+     [HLIST, ("UINT", "StartSlot"), ("UINT", "NumViews"),
+      ("const D3D12DDI_STREAM_OUTPUT_BUFFER_VIEW *", "pViews")],
+     [("invoke", LIST, "hList", "SOSetTargets",
+       ["StartSlot", "NumViews", "(const D3D12_STREAM_OUTPUT_BUFFER_VIEW *)pViews"])]),
+
+    ("ClearUnorderedAccessViewUint",
+     [HLIST, ("D3D12DDI_GPU_DESCRIPTOR_HANDLE", "GpuHandle"),
+      ("D3D12DDI_CPU_DESCRIPTOR_HANDLE", "CpuHandle"), ("D3D12DDI_HRESOURCE", "hResource"),
+      ("const UINT", "Values[4]"), ("UINT", "NumRects"), ("const D3D12DDI_RECT *", "pRects")],
+     [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
+      ("require", "Resource"),
+      ("convert", "GPU_DESCRIPTOR_HANDLE", "GpuHandle", "Gpu"),
+      ("convert", "CPU_DESCRIPTOR_HANDLE", "CpuHandle", "Cpu"),
+      ("invoke", LIST, "hList", "ClearUnorderedAccessViewUint",
+       ["Gpu", "Cpu", "Resource", "Values", "NumRects", "(const D3D12_RECT *)pRects"])]),
+
+    ("ClearUnorderedAccessViewFloat",
+     [HLIST, ("D3D12DDI_GPU_DESCRIPTOR_HANDLE", "GpuHandle"),
+      ("D3D12DDI_CPU_DESCRIPTOR_HANDLE", "CpuHandle"), ("D3D12DDI_HRESOURCE", "hResource"),
+      ("const FLOAT", "Values[4]"), ("UINT", "NumRects"), ("const D3D12DDI_RECT *", "pRects")],
+     [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
+      ("require", "Resource"),
+      ("convert", "GPU_DESCRIPTOR_HANDLE", "GpuHandle", "Gpu"),
+      ("convert", "CPU_DESCRIPTOR_HANDLE", "CpuHandle", "Cpu"),
+      ("invoke", LIST, "hList", "ClearUnorderedAccessViewFloat",
+       ["Gpu", "Cpu", "Resource", "Values", "NumRects", "(const D3D12_RECT *)pRects"])]),
+
+    ("BeginQuery",
+     [HLIST, ("D3D12DDI_HQUERYHEAP", "hHeap"), ("D3D12DDI_QUERY_TYPE", "Type"), ("UINT", "Index")],
+     [("unwrap", "D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "hHeap", "Heap"),
+      ("require", "Heap"),
+      ("invoke", LIST, "hList", "BeginQuery", ["Heap", "(D3D12_QUERY_TYPE)Type", "Index"])]),
+
+    ("EndQuery",
+     [HLIST, ("D3D12DDI_HQUERYHEAP", "hHeap"), ("D3D12DDI_QUERY_TYPE", "Type"), ("UINT", "Index")],
+     [("unwrap", "D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "hHeap", "Heap"),
+      ("require", "Heap"),
+      ("invoke", LIST, "hList", "EndQuery", ["Heap", "(D3D12_QUERY_TYPE)Type", "Index"])]),
+
+    ("ResolveQueryData",
+     [HLIST, ("D3D12DDI_HQUERYHEAP", "hHeap"), ("D3D12DDI_QUERY_TYPE", "Type"), ("UINT", "Start"),
+      ("UINT", "Count"), ("D3D12DDI_HRESOURCE", "hDest"), ("UINT64", "Offset")],
+     [("unwrap", "D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "hHeap", "Heap"),
+      ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDest", "Dest"),
+      ("require", "Heap"),
+      ("require", "Dest"),
+      ("invoke", LIST, "hList", "ResolveQueryData",
+       ["Heap", "(D3D12_QUERY_TYPE)Type", "Start", "Count", "Dest", "Offset"])]),
+
+    # A NULL buffer turns predication off.
+    ("SetPredication",
+     [HLIST, ("D3D12DDI_HRESOURCE", "hBuffer"), ("UINT64", "Offset"),
+      ("D3D12DDI_PREDICATION_OP", "Op")],
+     [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hBuffer", "Buffer"),
+      ("invoke", LIST, "hList", "SetPredication", ["Buffer", "Offset", "(D3D12_PREDICATION_OP)Op"])]),
+
+    ("ExecuteBundle", [HLIST, ("D3D12DDI_HCOMMANDLIST", "hBundle")],
+     [("unwrap", "D3D12DDI_HCOMMANDLIST", LIST, "hBundle", "Bundle"),
+      ("invoke", LIST, "hList", "ExecuteBundle", ["Bundle"])]),
+]
+
+for kind in ("Compute", "Graphics"):
+    FUNCS12.append((
+        "Set" + kind + "RootDescriptorTable",
+        [HLIST, ("UINT", "Index"), ("D3D12DDI_GPU_DESCRIPTOR_HANDLE", "Base")],
+        [("convert", "GPU_DESCRIPTOR_HANDLE", "Base", "Gpu"),
+         ("invoke", LIST, "hList", "Set" + kind + "RootDescriptorTable", ["Index", "Gpu"])]))
+    FUNCS12.append((
+        "Set" + kind + "Root32BitConstant",
+        [HLIST, ("UINT", "Index"), ("UINT", "Data"), ("UINT", "Offset")],
+        [("invoke", LIST, "hList", "Set" + kind + "Root32BitConstant", ["Index", "Data", "Offset"])]))
+    FUNCS12.append((
+        "Set" + kind + "Root32BitConstants",
+        [HLIST, ("UINT", "Index"), ("UINT", "Num"), ("const void *", "pData"), ("UINT", "Offset")],
+        [("invoke", LIST, "hList", "Set" + kind + "Root32BitConstants",
+          ["Index", "Num", "pData", "Offset"])]))
+    for view in ("ConstantBufferView", "ShaderResourceView", "UnorderedAccessView"):
+        FUNCS12.append((
+            "Set" + kind + "Root" + view,
+            [HLIST, ("UINT", "Index"), ("D3D12DDI_GPU_VIRTUAL_ADDRESS", "Va")],
+            [("invoke", LIST, "hList", "Set" + kind + "Root" + view, ["Index", "Va"])]))
+
+# Per DDI: (output suffix, entry point prefix, header it needs, tables).
+FAMILIES = [
+    ("", "triton", "triton.h", UNWRAPS, STRUCTS, FUNCS),
+    ("12", "t12", "triton12.h", UNWRAPS12, STRUCTS12, FUNCS12),
+]
+
 HEADER = """/*
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
@@ -376,59 +607,69 @@ HEADER = """/*
 """
 
 
-def gen_unwrap():
-    out = [HEADER, "#ifndef TRITON_UNWRAP_H\n#define TRITON_UNWRAP_H\n"]
-    for handle, typ, struct, expr, nullable in UNWRAPS:
+def guard(name, sfx):
+    return "TRITON_%s%s_H" % (name, sfx)
+
+
+def gen_unwrap(sfx, unwraps):
+    g = guard("UNWRAP", sfx)
+    out = [HEADER, "#ifndef %s\n#define %s\n" % (g, g)]
+    for handle, typ, struct, expr, nullable in unwraps:
         out.append("static inline %s *\nunwrap_%s(%s h)\n{" % (typ, typ, handle))
-        out.append("    %s *p = (%s *)h.pDrvPrivate;" % (struct, struct))
-        if nullable:
-            out.append("    return p ? %s : NULL;" % expr)
-        else:
+        if struct is None:
             out.append("    return %s;" % expr)
+        else:
+            out.append("    %s *p = (%s *)h.pDrvPrivate;" % (struct, struct))
+            if nullable:
+                out.append("    return p ? %s : NULL;" % expr)
+            else:
+                out.append("    return %s;" % expr)
         out.append("}\n")
-    out.append("#endif /* TRITON_UNWRAP_H */\n")
+    out.append("#endif /* %s */\n" % g)
     return "\n".join(out)
 
 
-def gen_convert():
-    out = [HEADER, "#ifndef TRITON_CONVERT_H\n#define TRITON_CONVERT_H\n"]
-    for suffix, (inp, outp, fields) in STRUCTS.items():
+def gen_convert(sfx, structs):
+    g = guard("CONVERT", sfx)
+    out = [HEADER, "#ifndef %s\n#define %s\n" % (g, g)]
+    for suffix, (inp, outp, fields) in structs.items():
         out.append("static inline void\nconvert_%s(const %s_%s *in, %s_%s *out)\n{"
                    % (suffix, inp, suffix, outp, suffix))
         width = max(len(f) for f in fields)
         for f in fields:
             out.append("    out->%-*s = in->%s;" % (width, f, f))
         out.append("}\n")
-    out.append("#endif /* TRITON_CONVERT_H */\n")
+    out.append("#endif /* %s */\n" % g)
     return "\n".join(out)
 
 
-def decl_of(name, args):
-    return "void APIENTRY\ntriton%s(%s)" % (
-        name, ", ".join("%s%s%s" % (t, "" if t.endswith("*") else " ", n) for t, n in args))
+def decl_of(prefix, name, args):
+    return "void APIENTRY\n%s%s(%s)" % (
+        prefix, name, ", ".join("%s%s%s" % (t, "" if t.endswith("*") else " ", n) for t, n in args))
 
 
-def gen_protos():
+def gen_protos(sfx, prefix, funcs):
     # Included where the entry points are put into the DDI tables, so that a
     # signature which does not match the table's does not compile.
-    out = [HEADER, "#ifndef TRITON_DDI_GEN_H\n#define TRITON_DDI_GEN_H\n"]
-    for name, args, _ in FUNCS:
-        out.append(decl_of(name, args) + ";\n")
-    out.append("#endif /* TRITON_DDI_GEN_H */\n")
+    g = guard("DDI_GEN", sfx)
+    out = [HEADER, "#ifndef %s\n#define %s\n" % (g, g)]
+    for name, args, _ in funcs:
+        out.append(decl_of(prefix, name, args) + ";\n")
+    out.append("#endif /* %s */\n" % g)
     return "\n".join(out)
 
 
-def gen_funcs():
-    unwrap_handles = {(h, t) for h, t, _, _, _ in UNWRAPS}
+def gen_funcs(sfx, prefix, include, unwraps, structs, funcs):
+    unwrap_handles = {(h, t) for h, t, _, _, _ in unwraps}
     out = [HEADER,
-           '#include "triton.h"',
+           '#include "%s"' % include,
            '#include "tritonDdiMacros.h"',
-           '#include "tritonUnwrap.h"',
-           '#include "tritonConvert.h"',
-           '#include "tritonDdiGen.h"',
+           '#include "tritonUnwrap%s.h"' % sfx,
+           '#include "tritonConvert%s.h"' % sfx,
+           '#include "tritonDdiGen%s.h"' % sfx,
            ""]
-    for name, args, body in FUNCS:
-        out.append(decl_of(name, args) + "\n{")
+    for name, args, body in funcs:
+        out.append(decl_of(prefix, name, args) + "\n{")
         for step in body:
             kind = step[0]
             if kind == "unused":
@@ -438,12 +679,12 @@ def gen_funcs():
                 out.append("    if (%s)\n        return;" % step[1])
             elif kind == "convert_many":
                 _, suffix, inn, outn, count, mx = step
-                inp, outp, _ = STRUCTS[suffix]
+                inp, outp, _ = structs[suffix]
                 out.append("    CONVERT_MANY(%s, %s, %s, %s, %s, %s,\n                 %s);"
                            % (suffix, inp, outp, inn, outn, count, mx))
             elif kind == "convert_opt":
                 _, suffix, inn, outn = step
-                inp, outp, _ = STRUCTS[suffix]
+                inp, outp, _ = structs[suffix]
                 out.append("    %s_%s %s_ = { 0 };" % (outp, suffix, outn))
                 out.append("    const %s_%s *%s = NULL;" % (outp, suffix, outn))
                 out.append("    if (%s) {\n        CONVERT_DISPATCH(%s, %s, %s, %s, &%s_);\n        %s = &%s_;\n    }"
@@ -467,6 +708,12 @@ def gen_funcs():
                 _, start, count, mx = step
                 out.append("    TRITON_DDI_ASSERT(%s < %s &&\n                      %s <= %s - %s);"
                            % (start, mx, count, mx, start))
+            elif kind == "convert":
+                _, suffix, inn, outn = step
+                inp, outp, _ = structs[suffix]
+                out.append("    CONVERT(%s, %s, %s, &%s, %s);" % (suffix, inp, outp, inn, outn))
+            elif kind == "call":
+                out.append("    %s;" % step[1])
             elif kind == "require":
                 out.append("    if (!%s)\n        return;" % step[1])
             elif kind == "invoke":
@@ -482,12 +729,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--outdir", required=True)
     a = ap.parse_args()
-    for fname, text in (("tritonUnwrap.h", gen_unwrap()),
-                        ("tritonConvert.h", gen_convert()),
-                        ("tritonDdiGen.h", gen_protos()),
-                        ("tritonDdiGen.c", gen_funcs())):
-        with open(os.path.join(a.outdir, fname), "w") as f:
-            f.write(text)
+    for sfx, prefix, include, unwraps, structs, funcs in FAMILIES:
+        for fname, text in (("tritonUnwrap%s.h" % sfx, gen_unwrap(sfx, unwraps)),
+                            ("tritonConvert%s.h" % sfx, gen_convert(sfx, structs)),
+                            ("tritonDdiGen%s.h" % sfx, gen_protos(sfx, prefix, funcs)),
+                            ("tritonDdiGen%s.c" % sfx,
+                             gen_funcs(sfx, prefix, include, unwraps, structs, funcs))):
+            with open(os.path.join(a.outdir, fname), "w") as f:
+                f.write(text)
 
 
 if __name__ == "__main__":

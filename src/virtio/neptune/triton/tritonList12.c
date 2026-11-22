@@ -16,8 +16,8 @@
 #include "triton_log.h"
 
 #include "npt_env.h"
+#include "tritonDdiGen12.h"
 
-static void t12ListStampTid(PTRITON12_LIST l);
 
 static D3D12_COMMAND_LIST_TYPE
 t12ListApiType(D3D12DDI_COMMAND_LIST_TYPE Type,
@@ -589,7 +589,6 @@ typedef struct TRITON12_CMDSIG
 
 /* Defined later in this file / in tritonPipeline12.c. */
 static PTRITON12_LIST t12List(D3D12DDI_HCOMMANDLIST h);
-ID3D12RootSignature *triton12RootSig(D3D12DDI_HROOTSIGNATURE h);
 
 static SIZE_T APIENTRY
 t12CalcPrivateCommandSignatureSize(
@@ -641,22 +640,6 @@ t12DestroyCommandSignature(D3D12DDI_HDEVICE hDevice,
 }
 
 static VOID APIENTRY
-t12OmSetBlendFactor(D3D12DDI_HCOMMANDLIST hList, CONST FLOAT BlendFactor[4])
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_OMSetBlendFactor(l->pList, BlendFactor);
-}
-
-static VOID APIENTRY
-t12OmSetStencilRef(D3D12DDI_HCOMMANDLIST hList, UINT StencilRef)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_OMSetStencilRef(l->pList, StencilRef);
-}
-
-static VOID APIENTRY
 t12ClearRootArguments(D3D12DDI_HCOMMANDLIST hList)
 {
     /* Runtime housekeeping notification on list reset; the host list is
@@ -702,13 +685,11 @@ triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
 
 /* ---------- draw path ---------- */
 
-ID3D12RootSignature *triton12RootSig(D3D12DDI_HROOTSIGNATURE h);
-ID3D12PipelineState *triton12Pso(D3D12DDI_HPIPELINESTATE h);
 
 /* Report recording-thread migrations (see TRITON12_LIST.RecordTid).
  * Called from the hot list entries, so the whole check sits behind
  * NPT_DEBUG=d3d12_list_migration. */
-static void
+void
 t12ListStampTid(PTRITON12_LIST l)
 {
     if (!NPT_DEBUG(D3D12_LIST_MIGRATION))
@@ -736,35 +717,6 @@ t12List(D3D12DDI_HCOMMANDLIST h)
 }
 
 static VOID APIENTRY
-t12SetPipelineState(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HPIPELINESTATE hPso)
-{
-    PTRITON12_LIST l = t12List(hList);
-    ID3D12PipelineState *pso = triton12Pso(hPso);
-    if (l && l->pList && pso)
-        ID3D12GraphicsCommandList_SetPipelineState(l->pList, pso);
-}
-
-static VOID APIENTRY
-t12SetGraphicsRootSignature(D3D12DDI_HCOMMANDLIST hList,
-                            D3D12DDI_HROOTSIGNATURE hRS)
-{
-    PTRITON12_LIST l = t12List(hList);
-    ID3D12RootSignature *rs = triton12RootSig(hRS);
-    if (l && l->pList && rs)
-        ID3D12GraphicsCommandList_SetGraphicsRootSignature(l->pList, rs);
-}
-
-static VOID APIENTRY
-t12SetComputeRootSignature(D3D12DDI_HCOMMANDLIST hList,
-                           D3D12DDI_HROOTSIGNATURE hRS)
-{
-    PTRITON12_LIST l = t12List(hList);
-    ID3D12RootSignature *rs = triton12RootSig(hRS);
-    if (l && l->pList && rs)
-        ID3D12GraphicsCommandList_SetComputeRootSignature(l->pList, rs);
-}
-
-static VOID APIENTRY
 t12SetDescriptorHeaps(D3D12DDI_HCOMMANDLIST hList, UINT Num,
                       D3D12DDI_HDESCRIPTORHEAP *pHeaps)
 {
@@ -781,36 +733,6 @@ t12SetDescriptorHeaps(D3D12DDI_HCOMMANDLIST hList, UINT Num,
     }
     if (n)
         ID3D12GraphicsCommandList_SetDescriptorHeaps(l->pList, n, heaps);
-}
-
-static VOID APIENTRY
-t12IaSetTopology(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_PRIMITIVE_TOPOLOGY Topo)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList) t12ListStampTid(l);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_IASetPrimitiveTopology(
-            l->pList, (D3D12_PRIMITIVE_TOPOLOGY)Topo);
-}
-
-static VOID APIENTRY
-t12RsSetViewports(D3D12DDI_HCOMMANDLIST hList, UINT Count,
-                  const D3D12DDI_VIEWPORT *pViewports)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList && Count && pViewports)
-        ID3D12GraphicsCommandList_RSSetViewports(
-            l->pList, Count, (const D3D12_VIEWPORT *)pViewports);
-}
-
-static VOID APIENTRY
-t12RsSetScissorRects(D3D12DDI_HCOMMANDLIST hList, UINT Count,
-                     const D3D12DDI_RECT *pRects)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList && Count && pRects)
-        ID3D12GraphicsCommandList_RSSetScissorRects(
-            l->pList, Count, (const D3D12_RECT *)pRects);
 }
 
 static VOID APIENTRY
@@ -837,56 +759,6 @@ t12OMSetRenderTargets(D3D12DDI_HCOMMANDLIST hList, UINT Num,
     ID3D12GraphicsCommandList_OMSetRenderTargets(
         l->pList, n, (n && pRTs) ? rts : NULL, SingleHandle,
         pDSV ? &dsv : NULL);
-}
-
-static VOID APIENTRY
-t12ClearRenderTargetView(D3D12DDI_HCOMMANDLIST hList,
-                         D3D12DDI_CPU_DESCRIPTOR_HANDLE View,
-                         const FLOAT Color[4], UINT NumRects,
-                         const D3D12DDI_RECT *pRects)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (!l || !l->pList)
-        return;
-    D3D12_CPU_DESCRIPTOR_HANDLE v;
-    v.ptr = (SIZE_T)View.ptr;
-    ID3D12GraphicsCommandList_ClearRenderTargetView(
-        l->pList, v, Color, NumRects, (const D3D12_RECT *)pRects);
-}
-
-static VOID APIENTRY
-t12DrawInstanced(D3D12DDI_HCOMMANDLIST hList, UINT VertexCountPerInstance,
-                 UINT InstanceCount, UINT StartVertexLocation,
-                 UINT StartInstanceLocation)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList) {
-        ID3D12GraphicsCommandList_DrawInstanced(
-            l->pList, VertexCountPerInstance, InstanceCount,
-            StartVertexLocation, StartInstanceLocation);
-    }
-}
-
-static VOID APIENTRY
-t12DrawIndexedInstanced(D3D12DDI_HCOMMANDLIST hList, UINT IndexCount,
-                        UINT InstanceCount, UINT StartIndex,
-                        INT BaseVertex, UINT StartInstance)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList) t12ListStampTid(l);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_DrawIndexedInstanced(
-            l->pList, IndexCount, InstanceCount, StartIndex, BaseVertex,
-            StartInstance);
-}
-
-static VOID APIENTRY
-t12Dispatch(D3D12DDI_HCOMMANDLIST hList, UINT X, UINT Y, UINT Z)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList) t12ListStampTid(l);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_Dispatch(l->pList, X, Y, Z);
 }
 
 static void
@@ -1091,228 +963,7 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
     }
 }
 
-static VOID APIENTRY
-t12ResourceCopy(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hDst,
-                D3D12DDI_HRESOURCE hSrc)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_RESOURCE d = (PTRITON12_RESOURCE)hDst.pDrvPrivate;
-    PTRITON12_RESOURCE s = (PTRITON12_RESOURCE)hSrc.pDrvPrivate;
-    if (l && l->pList && d && d->pResource && s && s->pResource)
-        ID3D12GraphicsCommandList_CopyResource(l->pList, d->pResource,
-                                               s->pResource);
-}
 
-
-
-static VOID APIENTRY
-t12IASetIndexBuffer(D3D12DDI_HCOMMANDLIST hList,
-                    const D3D12DDI_INDEX_BUFFER_VIEW *pDesc)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        /* Host GPU VAs, layout-identical struct: forward verbatim. */
-        ID3D12GraphicsCommandList_IASetIndexBuffer(
-            l->pList, (const D3D12_INDEX_BUFFER_VIEW *)pDesc);
-}
-
-static VOID APIENTRY
-t12IASetVertexBuffers(D3D12DDI_HCOMMANDLIST hList, UINT StartSlot,
-                      UINT NumViews, const D3D12DDI_VERTEX_BUFFER_VIEW *pViews)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_IASetVertexBuffers(
-            l->pList, StartSlot, NumViews,
-            (const D3D12_VERTEX_BUFFER_VIEW *)pViews);
-}
-
-static VOID APIENTRY
-t12SOSetTargets(D3D12DDI_HCOMMANDLIST hList, UINT StartSlot, UINT NumViews,
-                const D3D12DDI_STREAM_OUTPUT_BUFFER_VIEW *pViews)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SOSetTargets(
-            l->pList, StartSlot, NumViews,
-            (const D3D12_STREAM_OUTPUT_BUFFER_VIEW *)pViews);
-}
-
-static VOID APIENTRY
-t12SetComputeRootDescriptorTable(D3D12DDI_HCOMMANDLIST hList, UINT Index,
-                                 D3D12DDI_GPU_DESCRIPTOR_HANDLE Base)
-{
-    PTRITON12_LIST l = t12List(hList);
-    D3D12_GPU_DESCRIPTOR_HANDLE h;
-    h.ptr = Base.ptr;
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(l->pList, Index, h);
-}
-
-static VOID APIENTRY
-t12SetGraphicsRootDescriptorTable(D3D12DDI_HCOMMANDLIST hList, UINT Index,
-                                  D3D12DDI_GPU_DESCRIPTOR_HANDLE Base)
-{
-    PTRITON12_LIST l = t12List(hList);
-    D3D12_GPU_DESCRIPTOR_HANDLE h;
-    h.ptr = Base.ptr;
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l->pList, Index, h);
-}
-
-static VOID APIENTRY
-t12SetComputeRoot32BitConstant(D3D12DDI_HCOMMANDLIST hList, UINT Index,
-                               UINT Data, UINT Offset)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SetComputeRoot32BitConstant(l->pList, Index, Data, Offset);
-}
-
-static VOID APIENTRY
-t12SetGraphicsRoot32BitConstant(D3D12DDI_HCOMMANDLIST hList, UINT Index,
-                                UINT Data, UINT Offset)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(l->pList, Index, Data, Offset);
-}
-
-static VOID APIENTRY
-t12SetComputeRoot32BitConstants(D3D12DDI_HCOMMANDLIST hList, UINT Index,
-                                UINT Num, const void *pData, UINT Offset)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(l->pList, Index, Num, pData, Offset);
-}
-
-static VOID APIENTRY
-t12SetGraphicsRoot32BitConstants(D3D12DDI_HCOMMANDLIST hList, UINT Index,
-                                 UINT Num, const void *pData, UINT Offset)
-{
-    PTRITON12_LIST l = t12List(hList);
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(l->pList, Index, Num, pData, Offset);
-}
-
-#define T12_ROOT_VIEW(name)                                                   \
-static VOID APIENTRY                                                          \
-t12##name(D3D12DDI_HCOMMANDLIST hList, UINT Index,                            \
-          D3D12DDI_GPU_VIRTUAL_ADDRESS Va)                                    \
-{                                                                             \
-    PTRITON12_LIST l = t12List(hList);                                        \
-    if (l && l->pList)                                                        \
-        ID3D12GraphicsCommandList_##name(l->pList, Index, Va);                \
-}
-
-T12_ROOT_VIEW(SetComputeRootConstantBufferView)
-T12_ROOT_VIEW(SetGraphicsRootConstantBufferView)
-T12_ROOT_VIEW(SetComputeRootShaderResourceView)
-T12_ROOT_VIEW(SetGraphicsRootShaderResourceView)
-T12_ROOT_VIEW(SetComputeRootUnorderedAccessView)
-T12_ROOT_VIEW(SetGraphicsRootUnorderedAccessView)
-
-static VOID APIENTRY
-t12ClearDepthStencilView(D3D12DDI_HCOMMANDLIST hList,
-                         D3D12DDI_CPU_DESCRIPTOR_HANDLE View, UINT Flags,
-                         FLOAT Depth, UINT8 Stencil, UINT NumRects,
-                         const D3D12DDI_RECT *pRects)
-{
-    PTRITON12_LIST l = t12List(hList);
-    D3D12_CPU_DESCRIPTOR_HANDLE v;
-    v.ptr = (SIZE_T)View.ptr;
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_ClearDepthStencilView(
-            l->pList, v, (D3D12_CLEAR_FLAGS)Flags, Depth, Stencil, NumRects,
-            (const D3D12_RECT *)pRects);
-}
-
-static VOID APIENTRY
-t12ClearUnorderedAccessViewUint(D3D12DDI_HCOMMANDLIST hList,
-                                D3D12DDI_GPU_DESCRIPTOR_HANDLE GpuHandle,
-                                D3D12DDI_CPU_DESCRIPTOR_HANDLE CpuHandle,
-                                D3D12DDI_HRESOURCE hResource,
-                                const UINT Values[4], UINT NumRects,
-                                const D3D12DDI_RECT *pRects)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
-    D3D12_GPU_DESCRIPTOR_HANDLE g; D3D12_CPU_DESCRIPTOR_HANDLE c;
-    g.ptr = GpuHandle.ptr; c.ptr = (SIZE_T)CpuHandle.ptr;
-    if (l && l->pList && r && r->pResource)
-        ID3D12GraphicsCommandList_ClearUnorderedAccessViewUint(
-            l->pList, g, c, r->pResource, Values, NumRects,
-            (const D3D12_RECT *)pRects);
-}
-
-static VOID APIENTRY
-t12ClearUnorderedAccessViewFloat(D3D12DDI_HCOMMANDLIST hList,
-                                 D3D12DDI_GPU_DESCRIPTOR_HANDLE GpuHandle,
-                                 D3D12DDI_CPU_DESCRIPTOR_HANDLE CpuHandle,
-                                 D3D12DDI_HRESOURCE hResource,
-                                 const FLOAT Values[4], UINT NumRects,
-                                 const D3D12DDI_RECT *pRects)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
-    D3D12_GPU_DESCRIPTOR_HANDLE g; D3D12_CPU_DESCRIPTOR_HANDLE c;
-    g.ptr = GpuHandle.ptr; c.ptr = (SIZE_T)CpuHandle.ptr;
-    if (l && l->pList && r && r->pResource)
-        ID3D12GraphicsCommandList_ClearUnorderedAccessViewFloat(
-            l->pList, g, c, r->pResource, Values, NumRects,
-            (const D3D12_RECT *)pRects);
-}
-
-static VOID APIENTRY
-t12BeginQuery(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HQUERYHEAP hHeap,
-              D3D12DDI_QUERY_TYPE Type, UINT Index)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_QUERYHEAP q = (PTRITON12_QUERYHEAP)hHeap.pDrvPrivate;
-    if (l && l->pList && q && q->pHeap)
-        ID3D12GraphicsCommandList_BeginQuery(l->pList, q->pHeap,
-                                             (D3D12_QUERY_TYPE)Type, Index);
-}
-
-static VOID APIENTRY
-t12EndQuery(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HQUERYHEAP hHeap,
-            D3D12DDI_QUERY_TYPE Type, UINT Index)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_QUERYHEAP q = (PTRITON12_QUERYHEAP)hHeap.pDrvPrivate;
-    if (l && l->pList && q && q->pHeap)
-        ID3D12GraphicsCommandList_EndQuery(l->pList, q->pHeap,
-                                           (D3D12_QUERY_TYPE)Type, Index);
-}
-
-static VOID APIENTRY
-t12ResolveQueryData(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HQUERYHEAP hHeap,
-                    D3D12DDI_QUERY_TYPE Type, UINT Start, UINT Count,
-                    D3D12DDI_HRESOURCE hDest, UINT64 Offset)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_QUERYHEAP q = (PTRITON12_QUERYHEAP)hHeap.pDrvPrivate;
-    PTRITON12_RESOURCE d = (PTRITON12_RESOURCE)hDest.pDrvPrivate;
-    if (l && l->pList && q && q->pHeap && d && d->pResource)
-        ID3D12GraphicsCommandList_ResolveQueryData(
-            l->pList, q->pHeap, (D3D12_QUERY_TYPE)Type, Start, Count,
-            d->pResource, Offset);
-}
-
-static VOID APIENTRY
-t12ResourceResolveSubresource(D3D12DDI_HCOMMANDLIST hList,
-                              D3D12DDI_HRESOURCE hDst, UINT DstSub,
-                              D3D12DDI_HRESOURCE hSrc, UINT SrcSub,
-                              DXGI_FORMAT Format)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_RESOURCE d = (PTRITON12_RESOURCE)hDst.pDrvPrivate;
-    PTRITON12_RESOURCE src = (PTRITON12_RESOURCE)hSrc.pDrvPrivate;
-    if (l && l->pList && d && d->pResource && src && src->pResource)
-        ID3D12GraphicsCommandList_ResolveSubresource(
-            l->pList, d->pResource, DstSub, src->pResource, SrcSub, Format);
-}
 
 static VOID APIENTRY
 t12DiscardResource(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hResource,
@@ -1329,27 +980,6 @@ t12DiscardResource(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hResource,
     region.NumSubresources = pArgs ? pArgs->NumSubresources : 1;
     ID3D12GraphicsCommandList_DiscardResource(l->pList, r->pResource,
                                               pArgs ? &region : NULL);
-}
-
-static VOID APIENTRY
-t12SetPredication(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hBuffer,
-                  UINT64 Offset, D3D12DDI_PREDICATION_OP Op)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hBuffer.pDrvPrivate;
-    if (l && l->pList)
-        ID3D12GraphicsCommandList_SetPredication(
-            l->pList, (r && r->pResource) ? r->pResource : NULL, Offset,
-            (D3D12_PREDICATION_OP)Op);
-}
-
-static VOID APIENTRY
-t12ExecuteBundle(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDLIST hBundle)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_LIST b = t12List(hBundle);
-    if (l && l->pList && b && b->pList)
-        ID3D12GraphicsCommandList_ExecuteBundle(l->pList, b->pList);
 }
 
 static VOID APIENTRY

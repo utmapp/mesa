@@ -191,18 +191,6 @@ tritonDestroyDepthStencilState(D3D10DDI_HDEVICE hDev, D3D10DDI_HDEPTHSTENCILSTAT
     if (s && s->pState) { ID3D11DepthStencilState_Release(s->pState); s->pState = NULL; }
 }
 
-void APIENTRY
-tritonSetDepthStencilState(D3D10DDI_HDEVICE hDevice,
-                           D3D10DDI_HDEPTHSTENCILSTATE hState,
-                           UINT StencilRef)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD) return;
-    PTRITON_DEPTHSTENCILSTATE s = (PTRITON_DEPTHSTENCILSTATE)(hState.pDrvPrivate);
-    ID3D11DeviceContext1_OMSetDepthStencilState(
-        pD->pCtx1, s ? s->pState : NULL, StencilRef);
-}
-
 /* ---------- Rasterizer ----------
  * All three DDI desc generations (10.0 in the 11.0 table, 11.1, WDDM 2.0)
  * are widened to the WDDM 2.0 desc and created through one path:

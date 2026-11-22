@@ -30,7 +30,8 @@ triton_src = files(
 triton_ddi_gen = custom_target(
   'triton_ddi_gen',
   input : 'gen/triton_ddi_gen.py',
-  output : ['tritonUnwrap.h', 'tritonConvert.h', 'tritonDdiGen.h', 'tritonDdiGen.c'],
+  output : ['tritonUnwrap.h', 'tritonConvert.h', 'tritonDdiGen.h', 'tritonDdiGen.c',
+            'tritonUnwrap12.h', 'tritonConvert12.h', 'tritonDdiGen12.h', 'tritonDdiGen12.c'],
   command : [prog_python, '@INPUT@', '--outdir', '@OUTDIR@'],
 )
 

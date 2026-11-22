@@ -15,6 +15,7 @@
 #include "triton_log.h"
 #include "npt_workaround.h"  /* npt_host_workaround_flags() + NPT_WA_* bits */
 #include "tritonDxbc.h"
+#include "tritonDdiGen.h"     /* tritonHsSetShader, tritonCsSetShader */
 
 /* Declared early so tritonVsSetShader can call it. */
 BOOL tritonResolveInputLayout(PTRITON_DEVICE pD);
@@ -361,16 +362,6 @@ tritonGsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 }
 
 void APIENTRY
-tritonHsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD) return;
-    ID3D11DeviceContext1_HSSetShader(pD->pCtx1,
-        (s && s->u.pHS) ? s->u.pHS : NULL, NULL, 0);
-}
-
-void APIENTRY
 tritonDsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
@@ -380,16 +371,6 @@ tritonDsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     ID3D11DeviceContext1_DSSetShader(pD->pCtx1,
         (s && s->u.pDS) ? s->u.pDS : NULL, NULL, 0);
     tritonBindSoOnlyGS(pD);
-}
-
-void APIENTRY
-tritonCsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD) return;
-    ID3D11DeviceContext1_CSSetShader(pD->pCtx1,
-        (s && s->u.pCS) ? s->u.pCS : NULL, NULL, 0);
 }
 
 /* Shaders that declare interfaces are bound through *SetShaderWithIfaces.

@@ -97,7 +97,6 @@ SIZE_T APIENTRY tritonCalcPrivateDepthStencilStateSize(D3D10DDI_HDEVICE,
                                                        const D3D10_DDI_DEPTH_STENCIL_DESC *);
 void   APIENTRY tritonCreateDepthStencilState(D3D10DDI_HDEVICE, const D3D10_DDI_DEPTH_STENCIL_DESC *, D3D10DDI_HDEPTHSTENCILSTATE, D3D10DDI_HRTDEPTHSTENCILSTATE);
 void   APIENTRY tritonDestroyDepthStencilState(D3D10DDI_HDEVICE, D3D10DDI_HDEPTHSTENCILSTATE);
-void   APIENTRY tritonSetDepthStencilState(D3D10DDI_HDEVICE, D3D10DDI_HDEPTHSTENCILSTATE, UINT);
 
 SIZE_T APIENTRY tritonCalcPrivateRasterizerStateSize(D3D10DDI_HDEVICE,
                                                      const D3D11_1_DDI_RASTERIZER_DESC *);
@@ -135,9 +134,7 @@ void   APIENTRY tritonDestroyShader(D3D10DDI_HDEVICE, D3D10DDI_HSHADER);
 void   APIENTRY tritonVsSetShader(D3D10DDI_HDEVICE, D3D10DDI_HSHADER);
 void   APIENTRY tritonPsSetShader(D3D10DDI_HDEVICE, D3D10DDI_HSHADER);
 void   APIENTRY tritonGsSetShader(D3D10DDI_HDEVICE, D3D10DDI_HSHADER);
-void   APIENTRY tritonHsSetShader(D3D10DDI_HDEVICE, D3D10DDI_HSHADER);
 void   APIENTRY tritonDsSetShader(D3D10DDI_HDEVICE, D3D10DDI_HSHADER);
-void   APIENTRY tritonCsSetShader(D3D10DDI_HDEVICE, D3D10DDI_HSHADER);
 #define TR_DECL_SET_SHADER_WITH_IFACES(stage) \
     void APIENTRY triton ## stage ## SetShaderWithIfaces(D3D10DDI_HDEVICE, D3D10DDI_HSHADER, UINT, \
                                                          const UINT *, const D3D11DDIARG_POINTERDATA *)

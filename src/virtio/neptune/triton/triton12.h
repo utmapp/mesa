@@ -366,6 +366,10 @@ void triton12InstallQueueFuncs(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *t);
 BOOL triton12QueueGate(PTRITON12_QUEUE q);
 void triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 void triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
+/* Host objects of handles, for the generated list entry points. */
+ID3D12RootSignature *triton12RootSig(D3D12DDI_HROOTSIGNATURE h);
+ID3D12PipelineState *triton12Pso(D3D12DDI_HPIPELINESTATE h);
+void t12ListStampTid(PTRITON12_LIST l);
 void triton12InstallPipelineFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 void triton12InstallPresentFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
 void triton12InstallPresentDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
