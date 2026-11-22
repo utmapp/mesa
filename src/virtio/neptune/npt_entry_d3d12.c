@@ -101,25 +101,23 @@ npt_d3d12_create_device_internal(IUnknown *pAdapter,
                                  REFIID riid,
                                  void **ppDevice);
 
-HRESULT
-npt_d3d12_create_device_internal(IUnknown *pAdapter,
-                                 D3D_FEATURE_LEVEL MinimumFeatureLevel,
-                                 REFIID riid,
-                                 void **ppDevice)
+/* Creates the host device on dev.  Takes one reference on dev from the
+ * caller: device_ref_holds carries it onto the wrapper, and it is dropped
+ * here on failure and for a capability query. */
+static HRESULT
+npt_d3d12_create_device_on(struct npt_device *dev,
+                           IUnknown *pAdapter,
+                           D3D_FEATURE_LEVEL MinimumFeatureLevel,
+                           REFIID riid,
+                           void **ppDevice)
 {
-   npt_com_init();
-
-   struct npt_device *dev = npt_device_acquire();
-   if (!dev)
-      return NPT_E_FAIL;
-
    if (!(dev->renderer->info.caps_flags & NPT_CAPSET_CAP_D3D12)) {
       /* The host advertises no D3D12 backend.  Fail here --
        * deterministically and without wire traffic -- so apps take their
        * own D3D11 fallback path. */
       npt_log("D3D12CreateDevice: host advertises no D3D12 support "
               "(caps=0x%08x)", dev->renderer->info.caps_flags);
-      npt_device_release();
+      npt_device_unref(dev);
       return NPT_DXGI_ERROR_UNSUPPORTED;
    }
 
@@ -146,13 +144,14 @@ npt_d3d12_create_device_internal(IUnknown *pAdapter,
    if (NPT_FAILED(hr) || (ppDevice && !raw)) {
       if (raw)
          npt_com_send_release(dev, (uint64_t)(uintptr_t)raw);
-      npt_device_release();
+      npt_device_unref(dev);
       return NPT_FAILED(hr) ? hr : NPT_E_FAIL;
    }
+   npt_device_note_workaround_flags(dev);
 
    if (!ppDevice) {
       /* Capability query succeeded; nothing was created. */
-      npt_device_release();
+      npt_device_unref(dev);
       return hr;
    }
 
@@ -160,7 +159,7 @@ npt_d3d12_create_device_internal(IUnknown *pAdapter,
       npt_com_get_or_wrap_or_release(dev, riid,
                                      (uint64_t)(uintptr_t)raw, NULL);
    if (!device_wrapper) {
-      npt_device_release();
+      npt_device_unref(dev);
       return NPT_E_OUTOFMEMORY;
    }
    /* Counter so multiple entry-point calls collapsing onto one
@@ -172,6 +171,60 @@ npt_d3d12_create_device_internal(IUnknown *pAdapter,
    *ppDevice = device_wrapper;
    return hr;
 }
+
+HRESULT
+npt_d3d12_create_device_internal(IUnknown *pAdapter,
+                                 D3D_FEATURE_LEVEL MinimumFeatureLevel,
+                                 REFIID riid,
+                                 void **ppDevice)
+{
+   npt_com_init();
+
+   struct npt_device *dev = npt_device_acquire();
+   if (!dev)
+      return NPT_E_FAIL;
+
+   return npt_d3d12_create_device_on(dev, pAdapter, MinimumFeatureLevel, riid,
+                                     ppDevice);
+}
+
+#if defined(_WIN32) && !defined(__WINE__)
+/* For the WDDM user-mode driver: a host device on a transport of its own,
+ * which runs on the D3D runtime's kernel device (rt, which must outlive
+ * the returned device).  As npt_d3d11_create_device_ddi. */
+HRESULT
+npt_d3d12_create_device_ddi(const struct npt_wddm_runtime *rt,
+                            D3D_FEATURE_LEVEL MinimumFeatureLevel,
+                            REFIID riid,
+                            void **ppDevice);
+
+HRESULT
+npt_d3d12_create_device_ddi(const struct npt_wddm_runtime *rt,
+                            D3D_FEATURE_LEVEL MinimumFeatureLevel,
+                            REFIID riid,
+                            void **ppDevice)
+{
+   if (!ppDevice)
+      return NPT_E_INVALIDARG;
+
+   /* The adapter probe has read the host's capset already: without a
+    * D3D12 backend there, refuse before building a transport. */
+   const struct npt_adapter_probe *probe = npt_adapter_probe();
+   if (probe->host_ok && !(probe->caps_flags & NPT_CAPSET_CAP_D3D12)) {
+      npt_log("D3D12CreateDevice: host advertises no D3D12 support "
+              "(caps=0x%08x)", probe->caps_flags);
+      return NPT_DXGI_ERROR_UNSUPPORTED;
+   }
+
+   npt_com_init();
+   struct npt_device *dev = npt_device_create_ddi(rt);
+   if (!dev)
+      return NPT_E_FAIL;
+
+   return npt_d3d12_create_device_on(dev, NULL, MinimumFeatureLevel, riid,
+                                     ppDevice);
+}
+#endif
 
 HRESULT NPT_API
 D3D12CreateDevice(IUnknown *pAdapter,

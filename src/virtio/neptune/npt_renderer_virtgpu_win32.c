@@ -269,6 +269,28 @@ npt_vgw32_submit_fence_sync(struct npt_renderer *r, uint32_t ring_idx,
    return true;
 }
 
+/* The fence of a gate: an empty fenced submit on ring_idx, which the host
+ * holds until the GATE_WAIT armed for the ring is satisfied.  The token is
+ * the virtio fence id; the caller ties a scheduler command of a context of
+ * its own to it (wddm_virtgpu_submit_fence). */
+static uint64_t
+npt_vgw32_arm_gate_fence(struct npt_renderer *r, uint32_t ring_idx)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+
+   uint64_t virtio_fence = 0;
+   NTSTATUS status = wddm_virtgpu_exec(gpu->wddm, &gpu->ctx, true,
+                                       (uint8_t)ring_idx, NULL, 0,
+                                       &virtio_fence);
+   if (!NT_SUCCESS(status)) {
+      npt_log("virtgpu: arm_gate_fence (ring %u) failed 0x%lx", ring_idx,
+              status);
+      npt_vgw32_check_lost(gpu, status);
+      return 0;
+   }
+   return virtio_fence;
+}
+
 static uint64_t
 npt_vgw32_fence_sync_completed(struct npt_renderer *r)
 {
@@ -350,6 +372,8 @@ npt_vgw32_open(struct npt_virtgpu *gpu, const struct npt_wddm_runtime *rt,
       npt_log("virtgpu: no VirtIO GPU device");
       return false;
    }
+   if (rt)
+      wddm_device_set_d3dddi_hooks(gpu->wddm, &rt->hooks);
    gpu->opened = true;
 
    VIRTIO_WDDM_AdapterInfo info;
@@ -455,6 +479,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt)
    gpu->base.ops.destroy = npt_vgw32_destroy;
    gpu->base.ops.submit_cmd = npt_vgw32_submit_cmd;
    gpu->base.ops.submit_cmd_sync = npt_vgw32_submit_cmd_sync;
+   gpu->base.ops.arm_gate_fence = npt_vgw32_arm_gate_fence;
    if (gpu->has_frame_ctx) {
       gpu->base.ops.submit_fence_sync = npt_vgw32_submit_fence_sync;
       gpu->base.ops.fence_sync_completed = npt_vgw32_fence_sync_completed;

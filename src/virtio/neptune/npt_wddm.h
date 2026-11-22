@@ -20,6 +20,9 @@ struct npt_wddm_runtime {
    /* util/wddm opens the runtime's device from these
     * (wddm_open_device_d3dddi) and keeps a pointer to them. */
    VkD3DDDICallbacksMESA callbacks;
+   /* The D3D12 runtime's stand-ins for callbacks it gives in its core
+    * layer's (wddm_device_set_d3dddi_hooks); zero for D3D10/11. */
+   struct wddm_d3dddi_hooks hooks;
 };
 
 #endif /* NPT_WDDM_H */
