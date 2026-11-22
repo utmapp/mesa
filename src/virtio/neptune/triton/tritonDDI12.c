@@ -1280,20 +1280,8 @@ triton12GetOptionalDDITables(D3D12DDI_HADAPTER hAdapter,
            (void *)puEntries, puEntries ? *puEntries : 0, (void *)pTables);
     if (!puEntries)
         return E_INVALIDARG;
-    /* Request the DXGI table: without it,
-     * CDXGISwapChain::InitializeSwapChainDeviceState throws E_INVALIDARG
-     * and D3D12 swapchain creation fails. */
-    if (!pTables) {
-        *puEntries = 1;
-        return S_OK;
-    }
-    if (*puEntries >= 1) {
-        pTables[0].tableType = D3D12DDI_TABLE_TYPE_DXGI;
-        pTables[0].numTables = 1;
-        *puEntries = 1;
-    } else {
-        *puEntries = 0;
-    }
+    (void)pTables;
+    *puEntries = 0;
     return S_OK;
 }
 
