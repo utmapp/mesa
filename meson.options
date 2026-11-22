@@ -221,6 +221,33 @@ option(
   description : 'List of options that apply to radv and radeonsi',
 )
 
+option(
+  'neptune',
+  type : 'boolean',
+  value : false,
+  description : 'Build the Neptune D3D11/D3D12 guest driver',
+)
+option(
+  'npt_wine',
+  type : 'boolean',
+  value : true,
+  description : 'Target the Wine PE backend (uses the unixlib bridge); when false, target native Windows.',
+)
+
+option(
+  'npt_umd',
+  type : 'combo',
+  choices : ['off', 'ddi', 'both'],
+  value : 'off',
+  description : 'Native Windows packaging: off = COM-only DLLs, ddi = Triton DDI DLL only, both = produce both side-by-side',
+)
+option(
+  'npt_umd_version',
+  type : 'string',
+  value : '0.0.0.0',
+  description : 'File version (a.b.c.d) stamped into the Triton UMD DLLs; the driver package builder passes its INF DriverVer, which Windows requires the UMD file version to match.',
+)
+
 # Remove after 27.1 branchpoint
 option(
   'amdgpu-virtio',
