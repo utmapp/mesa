@@ -71,13 +71,11 @@ typedef struct TRITON_DEVICE {
     PTRITON_ADAPTER                 pAdapter;
     D3DDDI_DEVICECALLBACKS          KTCallbacks;
 
-    /* pDev1/pCtx1 come from the Neptune factory. pDev3/pCtx3 are QI'd in
-     * tritonCreateDevice and may be NULL when the host stack does not
-     * expose them; the WDDM 2.0 handlers fall back to the 11.1 forms. */
-    ID3D11Device1                  *pDev1;
-    ID3D11Device3                  *pDev3;
-    ID3D11DeviceContext1           *pCtx1;
-    ID3D11DeviceContext3           *pCtx3;
+    /* The Neptune device and its immediate context, at the newest
+     * interfaces (D3D11.4).  Every DDI generation is translated to them;
+     * without them there is no device. */
+    ID3D11Device5                  *pDev;
+    ID3D11DeviceContext4           *pCtx;
 
     /* Currently-bound VS and element layout. Used to lazily create the
      * ID3D11InputLayout the first time both are known. Weak refs: the
@@ -145,10 +143,8 @@ typedef struct TRITON_DEVICE {
      * target alias the same shmem across a process boundary, and Metal has
      * no implicit cross-device sync, so without an explicit fence the
      * KMD/DWM scans out a half-rendered backbuffer.  Lazily created on
-     * first present; *Disabled if the host stack lacks
-     * ID3D11Device5/ID3D11Fence, in which case present falls back to a bare
-     * Flush. */
-    ID3D11DeviceContext4           *pCtx4;
+     * first present; *Disabled if the host cannot create it, in which case
+     * present falls back to a bare Flush. */
     ID3D11Fence                    *pPresentFence;
     UINT64                          presentFenceValue;
     /* Size of the flip chain's rotation set, recorded by
@@ -355,28 +351,19 @@ typedef struct TRITON_RESOURCE {
 
 /* Views keep the host desc they were created with, so recreating them after
  * a back-buffer rotation (tritonResourceRecreateViews, every flip-model
- * present) needs no GetDesc round trip to the host.  fDesc1: created through
- * the WDDM 2.0 *View1 path with the DESC1 member of the union. */
+ * present) needs no GetDesc round trip to the host. */
 typedef struct TRITON_RTVIEW {
     PTRITON_RESOURCE                pResource;
     ID3D11RenderTargetView         *pRTV;
     TRITON_VIEWLINK                 link;
-    BOOL                            fDesc1;
-    union {
-        D3D11_RENDER_TARGET_VIEW_DESC  Desc;
-        D3D11_RENDER_TARGET_VIEW_DESC1 Desc1;
-    };
+    D3D11_RENDER_TARGET_VIEW_DESC1  Desc1;
 } TRITON_RTVIEW, *PTRITON_RTVIEW;
 
 typedef struct TRITON_SRVIEW {
     PTRITON_RESOURCE                pResource;
     ID3D11ShaderResourceView       *pSRV;
     TRITON_VIEWLINK                 link;
-    BOOL                            fDesc1;
-    union {
-        D3D11_SHADER_RESOURCE_VIEW_DESC  Desc;
-        D3D11_SHADER_RESOURCE_VIEW_DESC1 Desc1;
-    };
+    D3D11_SHADER_RESOURCE_VIEW_DESC1 Desc1;
 } TRITON_SRVIEW, *PTRITON_SRVIEW;
 
 typedef struct TRITON_DSVIEW {
@@ -390,11 +377,7 @@ typedef struct TRITON_UAVIEW {
     PTRITON_RESOURCE                pResource;
     ID3D11UnorderedAccessView      *pUAV;
     TRITON_VIEWLINK                 link;
-    BOOL                            fDesc1;
-    union {
-        D3D11_UNORDERED_ACCESS_VIEW_DESC  Desc;
-        D3D11_UNORDERED_ACCESS_VIEW_DESC1 Desc1;
-    };
+    D3D11_UNORDERED_ACCESS_VIEW_DESC1 Desc1;
 } TRITON_UAVIEW, *PTRITON_UAVIEW;
 
 typedef struct TRITON_BLENDSTATE {

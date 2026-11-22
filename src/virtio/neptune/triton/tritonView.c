@@ -61,15 +61,9 @@ tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
             if (!v->pRTV) break;
             ID3D11RenderTargetView_Release(v->pRTV);
             v->pRTV = NULL;
-            if (v->fDesc1) {
-                ID3D11RenderTargetView1 *p1 = NULL;
-                hr = ID3D11Device3_CreateRenderTargetView1(pD->pDev3, r->pResource,
-                                                           &v->Desc1, &p1);
-                v->pRTV = (ID3D11RenderTargetView *)p1;
-            } else {
-                hr = ID3D11Device1_CreateRenderTargetView(pD->pDev1, r->pResource,
-                                                          &v->Desc, &v->pRTV);
-            }
+            ID3D11RenderTargetView1 *p1 = NULL;
+            hr = ID3D11Device5_CreateRenderTargetView1(pD->pDev, r->pResource, &v->Desc1, &p1);
+            v->pRTV = (ID3D11RenderTargetView *)p1;
             break;
         }
         case TRITON_VIEW_SRV: {
@@ -77,15 +71,9 @@ tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
             if (!v->pSRV) break;
             ID3D11ShaderResourceView_Release(v->pSRV);
             v->pSRV = NULL;
-            if (v->fDesc1) {
-                ID3D11ShaderResourceView1 *p1 = NULL;
-                hr = ID3D11Device3_CreateShaderResourceView1(pD->pDev3, r->pResource,
-                                                             &v->Desc1, &p1);
-                v->pSRV = (ID3D11ShaderResourceView *)p1;
-            } else {
-                hr = ID3D11Device1_CreateShaderResourceView(pD->pDev1, r->pResource,
-                                                            &v->Desc, &v->pSRV);
-            }
+            ID3D11ShaderResourceView1 *p1 = NULL;
+            hr = ID3D11Device5_CreateShaderResourceView1(pD->pDev, r->pResource, &v->Desc1, &p1);
+            v->pSRV = (ID3D11ShaderResourceView *)p1;
             break;
         }
         case TRITON_VIEW_DSV: {
@@ -93,7 +81,7 @@ tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
             if (!v->pDSV) break;
             ID3D11DepthStencilView_Release(v->pDSV);
             v->pDSV = NULL;
-            hr = ID3D11Device1_CreateDepthStencilView(pD->pDev1, r->pResource,
+            hr = ID3D11Device5_CreateDepthStencilView(pD->pDev, r->pResource,
                                                       &v->Desc, &v->pDSV);
             break;
         }
@@ -102,15 +90,9 @@ tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
             if (!v->pUAV) break;
             ID3D11UnorderedAccessView_Release(v->pUAV);
             v->pUAV = NULL;
-            if (v->fDesc1) {
-                ID3D11UnorderedAccessView1 *p1 = NULL;
-                hr = ID3D11Device3_CreateUnorderedAccessView1(pD->pDev3, r->pResource,
-                                                              &v->Desc1, &p1);
-                v->pUAV = (ID3D11UnorderedAccessView *)p1;
-            } else {
-                hr = ID3D11Device1_CreateUnorderedAccessView(pD->pDev1, r->pResource,
-                                                             &v->Desc, &v->pUAV);
-            }
+            ID3D11UnorderedAccessView1 *p1 = NULL;
+            hr = ID3D11Device5_CreateUnorderedAccessView1(pD->pDev, r->pResource, &v->Desc1, &p1);
+            v->pUAV = (ID3D11UnorderedAccessView *)p1;
             break;
         }
         }
@@ -207,10 +189,8 @@ tritonBuildRtvDesc(const TRITON_RESOURCE *r, const D3DWDDM2_0DDIARG_CREATERENDER
     return TRUE;
 }
 
-/* Views are created through the 11.3 *View1 call when the host exposes it,
- * so PlaneSlice reaches it; otherwise through the base call, which takes the
- * DESC1 with its trailing PlaneSlice fields dropped (DESC is a prefix of
- * DESC1 member by member). */
+/* Views are created through the 11.3 *View1 call, so PlaneSlice reaches the
+ * host. */
 static void
 tritonCreateRtvCommon(PTRITON_DEVICE pD, TRITON_RTVIEW *v, const D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW *a)
 {
@@ -224,18 +204,10 @@ tritonCreateRtvCommon(PTRITON_DEVICE pD, TRITON_RTVIEW *v, const D3DWDDM2_0DDIAR
         tritonSetCreateError(pD, E_INVALIDARG);
         return;
     }
-    HRESULT hr;
-    if (pD->pDev3) {
-        ID3D11RenderTargetView1 *p1 = NULL;
-        v->fDesc1 = TRUE;
-        v->Desc1  = d;
-        hr = ID3D11Device3_CreateRenderTargetView1(pD->pDev3, r->pResource, &d, &p1);
-        v->pRTV = (ID3D11RenderTargetView *)p1;
-    } else {
-        v->fDesc1 = FALSE;
-        memcpy(&v->Desc, &d, sizeof(v->Desc));
-        hr = ID3D11Device1_CreateRenderTargetView(pD->pDev1, r->pResource, &v->Desc, &v->pRTV);
-    }
+    ID3D11RenderTargetView1 *p1 = NULL;
+    v->Desc1 = d;
+    HRESULT hr = ID3D11Device5_CreateRenderTargetView1(pD->pDev, r->pResource, &d, &p1);
+    v->pRTV = (ID3D11RenderTargetView *)p1;
     if (FAILED(hr) || !v->pRTV) {
         TR_LOG("CreateRenderTargetView: 0x%08lx", hr);
         v->pRTV = NULL;
@@ -281,8 +253,8 @@ void APIENTRY
 tritonFlush(D3D10DDI_HDEVICE hDevice)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx1) return;
-    ID3D11DeviceContext1_Flush(pD->pCtx1);
+    if (!pD || !pD->pCtx) return;
+    ID3D11DeviceContext4_Flush(pD->pCtx);
 }
 
 BOOL APIENTRY
@@ -290,8 +262,8 @@ tritonFlush11_1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
 {
     (void)FlushFlags;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx1) return FALSE;
-    ID3D11DeviceContext1_Flush(pD->pCtx1);
+    if (!pD || !pD->pCtx) return FALSE;
+    ID3D11DeviceContext4_Flush(pD->pCtx);
     return TRUE;
 }
 
@@ -309,7 +281,7 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
                        UINT UAVRangeSize)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx1) return;
+    if (!pD || !pD->pCtx) return;
 
     /* `ClearSlots` (DDI) signals additional slots beyond NumRTVs that
      * were previously bound and should be unbound. D3D11's
@@ -352,8 +324,8 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
             : NULL;
         aUAV[i] = u ? u->pUAV : NULL;
     }
-    ID3D11DeviceContext1_OMSetRenderTargetsAndUnorderedAccessViews(
-        pD->pCtx1, NumRTVs, aRTV, pDSV,
+    ID3D11DeviceContext4_OMSetRenderTargetsAndUnorderedAccessViews(
+        pD->pCtx, NumRTVs, aRTV, pDSV,
         UAVStartSlot, NumUAVs, aUAV, NumUAVs ? pUAVInitialCounts : NULL);
 
     BOOL hasTargets = pDSV != NULL;
@@ -473,10 +445,8 @@ tritonBuildSrvDesc(const TRITON_RESOURCE *r, const D3DWDDM2_0DDIARG_CREATESHADER
     return TRUE;
 }
 
-/* Views are created through the 11.3 *View1 call when the host exposes it,
- * so PlaneSlice reaches it; otherwise through the base call, which takes the
- * DESC1 with its trailing PlaneSlice fields dropped (DESC is a prefix of
- * DESC1 member by member). */
+/* Views are created through the 11.3 *View1 call, so PlaneSlice reaches the
+ * host. */
 static void
 tritonCreateSrvCommon(PTRITON_DEVICE pD, TRITON_SRVIEW *v, const D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW *a)
 {
@@ -490,18 +460,10 @@ tritonCreateSrvCommon(PTRITON_DEVICE pD, TRITON_SRVIEW *v, const D3DWDDM2_0DDIAR
         tritonSetCreateError(pD, E_INVALIDARG);
         return;
     }
-    HRESULT hr;
-    if (pD->pDev3) {
-        ID3D11ShaderResourceView1 *p1 = NULL;
-        v->fDesc1 = TRUE;
-        v->Desc1  = d;
-        hr = ID3D11Device3_CreateShaderResourceView1(pD->pDev3, r->pResource, &d, &p1);
-        v->pSRV = (ID3D11ShaderResourceView *)p1;
-    } else {
-        v->fDesc1 = FALSE;
-        memcpy(&v->Desc, &d, sizeof(v->Desc));
-        hr = ID3D11Device1_CreateShaderResourceView(pD->pDev1, r->pResource, &v->Desc, &v->pSRV);
-    }
+    ID3D11ShaderResourceView1 *p1 = NULL;
+    v->Desc1 = d;
+    HRESULT hr = ID3D11Device5_CreateShaderResourceView1(pD->pDev, r->pResource, &d, &p1);
+    v->pSRV = (ID3D11ShaderResourceView *)p1;
     if (FAILED(hr) || !v->pSRV) {
         TR_LOG("CreateSRV: 0x%08lx", hr);
         v->pSRV = NULL;
@@ -607,7 +569,7 @@ tritonCreateDSV(D3D10DDI_HDEVICE hDevice,
         return;
     }
     v->Desc = d;
-    HRESULT hr = ID3D11Device1_CreateDepthStencilView(pD->pDev1, r->pResource, &d, &v->pDSV);
+    HRESULT hr = ID3D11Device5_CreateDepthStencilView(pD->pDev, r->pResource, &d, &v->pDSV);
     if (FAILED(hr)) { TR_LOG("CreateDSV: 0x%08lx", hr); v->pDSV = NULL; tritonSetCreateError(pD, hr); return; }
     tritonResourceLinkView(r, &v->link, TRITON_VIEW_DSV);
 }
@@ -695,10 +657,8 @@ tritonBuildUavDesc(const TRITON_RESOURCE *r, const D3DWDDM2_0DDIARG_CREATEUNORDE
     return TRUE;
 }
 
-/* Views are created through the 11.3 *View1 call when the host exposes it,
- * so PlaneSlice reaches it; otherwise through the base call, which takes the
- * DESC1 with its trailing PlaneSlice fields dropped (DESC is a prefix of
- * DESC1 member by member). */
+/* Views are created through the 11.3 *View1 call, so PlaneSlice reaches the
+ * host. */
 static void
 tritonCreateUavCommon(PTRITON_DEVICE pD, TRITON_UAVIEW *v, const D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW *a)
 {
@@ -712,18 +672,10 @@ tritonCreateUavCommon(PTRITON_DEVICE pD, TRITON_UAVIEW *v, const D3DWDDM2_0DDIAR
         tritonSetCreateError(pD, E_INVALIDARG);
         return;
     }
-    HRESULT hr;
-    if (pD->pDev3) {
-        ID3D11UnorderedAccessView1 *p1 = NULL;
-        v->fDesc1 = TRUE;
-        v->Desc1  = d;
-        hr = ID3D11Device3_CreateUnorderedAccessView1(pD->pDev3, r->pResource, &d, &p1);
-        v->pUAV = (ID3D11UnorderedAccessView *)p1;
-    } else {
-        v->fDesc1 = FALSE;
-        memcpy(&v->Desc, &d, sizeof(v->Desc));
-        hr = ID3D11Device1_CreateUnorderedAccessView(pD->pDev1, r->pResource, &v->Desc, &v->pUAV);
-    }
+    ID3D11UnorderedAccessView1 *p1 = NULL;
+    v->Desc1 = d;
+    HRESULT hr = ID3D11Device5_CreateUnorderedAccessView1(pD->pDev, r->pResource, &d, &p1);
+    v->pUAV = (ID3D11UnorderedAccessView *)p1;
     if (FAILED(hr) || !v->pUAV) {
         TR_LOG("CreateUAV: 0x%08lx", hr);
         v->pUAV = NULL;
@@ -782,16 +734,14 @@ TR_CALC_PRIVATE_SIZE(tritonCalcPrivateUAVSize_WDDM2_0, TRITON_UAVIEW,
  * ContextType is the DDI's D3DWDDM2_0DDI_CONTEXTTYPE_FLAG bit flag, which
  * is NOT value-equal to D3D11_CONTEXT_TYPE at COPY/VIDEO (DDI COPY=4 would
  * cast to VIDEO; DDI VIDEO=8 is out of range); convert via
- * tritonContextFlagToEnum rather than cast. Falls back to the 11.1 flush
- * (ignores ContextType) if Neptune doesn't expose Context3. */
+ * tritonContextFlagToEnum rather than cast. */
 BOOL APIENTRY
 tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
 {
+    (void)FlushFlags;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD) return FALSE;
-    if (pD->pCtx3) {
-        ID3D11DeviceContext3_Flush1(pD->pCtx3, tritonContextFlagToEnum(ContextType), NULL);
-        return TRUE;
-    }
-    return tritonFlush11_1(hDevice, FlushFlags);
+    if (!pD || !pD->pCtx)
+        return FALSE;
+    ID3D11DeviceContext4_Flush1(pD->pCtx, tritonContextFlagToEnum(ContextType), NULL);
+    return TRUE;
 }

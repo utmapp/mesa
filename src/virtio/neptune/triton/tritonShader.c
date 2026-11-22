@@ -39,18 +39,18 @@ static HRESULT tritonShaderCreateNative(PTRITON_DEVICE pD, TRITON_SHADER_KIND k,
                                         ID3D11DeviceChild **out)
 {
     switch (k) {
-    case TRITON_SHADER_VS: return ID3D11Device1_CreateVertexShader(
-                                pD->pDev1, p, cb, NULL, (ID3D11VertexShader **)out);
-    case TRITON_SHADER_PS: return ID3D11Device1_CreatePixelShader(
-                                pD->pDev1, p, cb, NULL, (ID3D11PixelShader **)out);
-    case TRITON_SHADER_GS: return ID3D11Device1_CreateGeometryShader(
-                                pD->pDev1, p, cb, NULL, (ID3D11GeometryShader **)out);
-    case TRITON_SHADER_HS: return ID3D11Device1_CreateHullShader(
-                                pD->pDev1, p, cb, NULL, (ID3D11HullShader **)out);
-    case TRITON_SHADER_DS: return ID3D11Device1_CreateDomainShader(
-                                pD->pDev1, p, cb, NULL, (ID3D11DomainShader **)out);
-    case TRITON_SHADER_CS: return ID3D11Device1_CreateComputeShader(
-                                pD->pDev1, p, cb, NULL, (ID3D11ComputeShader **)out);
+    case TRITON_SHADER_VS: return ID3D11Device5_CreateVertexShader(
+                                pD->pDev, p, cb, NULL, (ID3D11VertexShader **)out);
+    case TRITON_SHADER_PS: return ID3D11Device5_CreatePixelShader(
+                                pD->pDev, p, cb, NULL, (ID3D11PixelShader **)out);
+    case TRITON_SHADER_GS: return ID3D11Device5_CreateGeometryShader(
+                                pD->pDev, p, cb, NULL, (ID3D11GeometryShader **)out);
+    case TRITON_SHADER_HS: return ID3D11Device5_CreateHullShader(
+                                pD->pDev, p, cb, NULL, (ID3D11HullShader **)out);
+    case TRITON_SHADER_DS: return ID3D11Device5_CreateDomainShader(
+                                pD->pDev, p, cb, NULL, (ID3D11DomainShader **)out);
+    case TRITON_SHADER_CS: return ID3D11Device5_CreateComputeShader(
+                                pD->pDev, p, cb, NULL, (ID3D11ComputeShader **)out);
     }
     return E_INVALIDARG;
 }
@@ -256,7 +256,7 @@ tritonVsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     /* The resolver binds the VS itself (or its format-reconciled copy)
      * whenever it binds a layout. */
     if (!tritonResolveInputLayout(pD))
-        ID3D11DeviceContext1_VSSetShader(pD->pCtx1,
+        ID3D11DeviceContext4_VSSetShader(pD->pCtx,
             (s && s->u.pVS) ? s->u.pVS : NULL, NULL, 0);
     tritonBindSoOnlyGS(pD);
 }
@@ -294,7 +294,7 @@ static ID3D11PixelShader *tritonTirPixelShader(PTRITON_DEVICE pD, PTRITON_SHADER
         TR_LOG("TIR: fixed-coverage copy of PS failed (ForcedSampleCount %u)", n);
         return NULL;
     }
-    HRESULT hr = ID3D11Device1_CreatePixelShader(pD->pDev1, p, cb, NULL,
+    HRESULT hr = ID3D11Device5_CreatePixelShader(pD->pDev, p, cb, NULL,
                                                  &s->apTirPS[slot]);
     HeapFree(GetProcessHeap(), 0, p);
     if (FAILED(hr)) {
@@ -322,7 +322,7 @@ static ID3D11PixelShader *tritonWantedPixelShader(PTRITON_DEVICE pD)
 static void tritonSendPixelShader(PTRITON_DEVICE pD, ID3D11PixelShader *ps)
 {
     pD->pSentPS = ps;
-    ID3D11DeviceContext1_PSSetShader(pD->pCtx1, ps, NULL, 0);
+    ID3D11DeviceContext4_PSSetShader(pD->pCtx, ps, NULL, 0);
 }
 
 /* After the rasterizer state or render targets change: rebind only when that
@@ -357,7 +357,7 @@ tritonGsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
         tritonBindSoOnlyGS(pD);
         return;
     }
-    ID3D11DeviceContext1_GSSetShader(pD->pCtx1,
+    ID3D11DeviceContext4_GSSetShader(pD->pCtx,
         (s && s->u.pGS) ? s->u.pGS : NULL, NULL, 0);
 }
 
@@ -368,7 +368,7 @@ tritonDsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!pD) return;
     pD->pCurrentDS = s;
-    ID3D11DeviceContext1_DSSetShader(pD->pCtx1,
+    ID3D11DeviceContext4_DSSetShader(pD->pCtx,
         (s && s->u.pDS) ? s->u.pDS : NULL, NULL, 0);
     tritonBindSoOnlyGS(pD);
 }
@@ -600,8 +600,8 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
         return;
     }
 
-    HRESULT hr = ID3D11Device1_CreateGeometryShaderWithStreamOutput(
-        pD->pDev1,
+    HRESULT hr = ID3D11Device5_CreateGeometryShaderWithStreamOutput(
+        pD->pDev,
         s->pBytecode, s->cbBytecode,
         soEntries, pArgs->NumEntries,
         pArgs->BufferStridesInBytes, pArgs->NumStrides,
@@ -632,7 +632,7 @@ static void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
         return;
     PTRITON_SHADER src = pD->pCurrentDS ? pD->pCurrentDS : pD->pCurrentVS;
     if (!src || !src->pBytecode) {
-        ID3D11DeviceContext1_GSSetShader(pD->pCtx1, NULL, NULL, 0);
+        ID3D11DeviceContext4_GSSetShader(pD->pCtx, NULL, NULL, 0);
         return;
     }
     if (!gs->pSoOnlyGS || gs->SoSourceCookie != src->cookie) {
@@ -646,8 +646,8 @@ static void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
         HRESULT hr = E_INVALIDARG;
         if (tritonFillSoDecl(src->pBytecode, src->cbBytecode, gs->pSoDecl,
                              gs->cSoDecl, soEntries, dxsigs))
-            hr = ID3D11Device1_CreateGeometryShaderWithStreamOutput(
-                pD->pDev1, src->pBytecode, src->cbBytecode,
+            hr = ID3D11Device5_CreateGeometryShaderWithStreamOutput(
+                pD->pDev, src->pBytecode, src->cbBytecode,
                 soEntries, gs->cSoDecl, gs->SoStrides, gs->cSoStrides,
                 gs->SoRasterizedStream, NULL, &gs->pSoOnlyGS);
         if (FAILED(hr)) {
@@ -657,7 +657,7 @@ static void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
         }
         gs->SoSourceCookie = src->cookie;
     }
-    ID3D11DeviceContext1_GSSetShader(pD->pCtx1, gs->pSoOnlyGS, NULL, 0);
+    ID3D11DeviceContext4_GSSetShader(pD->pCtx, gs->pSoOnlyGS, NULL, 0);
 }
 
 /* ---------- Lazy CreateInputLayout ----------
@@ -681,7 +681,7 @@ void tritonUnbindReconVs(PTRITON_DEVICE pD)
     if (!pD || !pD->pBoundReconVS)
         return;
     pD->pBoundReconVS = NULL;
-    ID3D11DeviceContext1_VSSetShader(pD->pCtx1,
+    ID3D11DeviceContext4_VSSetShader(pD->pCtx,
         (pD->pCurrentVS && pD->pCurrentVS->u.pVS) ? pD->pCurrentVS->u.pVS : NULL,
         NULL, 0);
 }
@@ -695,7 +695,7 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
     if (!e || !vs || !vs->pBytecode || !e->pElements || e->NumElements == 0) {
         /* An empty layout with a VS bound: no host layout either */
         if (e && vs)
-            ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, NULL);
+            ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, NULL);
         tritonUnbindReconVs(pD);
         return FALSE;
     }
@@ -709,11 +709,11 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
     }
     if (ent) {
         ent->LastUse = ++e->IlClock;
-        ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, ent->pLayout);
+        ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, ent->pLayout);
         /* Bind the format-reconciled VS if this layout needed one; otherwise
          * re-assert the app's VS, so a reconciled VS left bound for a previous
          * layout does not leak into this draw. */
-        ID3D11DeviceContext1_VSSetShader(pD->pCtx1,
+        ID3D11DeviceContext4_VSSetShader(pD->pCtx,
             ent->pReconVS ? ent->pReconVS : vs->u.pVS, NULL, 0);
         pD->pBoundReconVS = ent->pReconVS;
         return TRUE;
@@ -751,7 +751,7 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
             TR_LOG("ResolveInputLayout: VS has no ISGN/ISG1 chunk #%ld", n);
         /* No host layout either: the previous one with this VS would fetch
          * the vertices with another layout's formats and offsets. */
-        ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, NULL);
+        ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, NULL);
         tritonUnbindReconVs(pD);
         return FALSE;
     }
@@ -761,7 +761,7 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
         TR_LOG("ResolveInputLayout: %u elements exceeds cap", e->NumElements);
         /* No host layout either: the previous one with this VS would fetch
          * the vertices with another layout's formats and offsets. */
-        ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, NULL);
+        ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, NULL);
         tritonUnbindReconVs(pD);
         return FALSE;
     }
@@ -773,9 +773,12 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
     UINT        sigRegs[D3D11_IA_VERTEX_INPUT_STRUCTURE_ELEMENTS_COMPONENTS];
     UINT        cMatched = 0;
 
+    /* An element the shader reads no register of is left out, as the
+     * D3D12 path does (t12CreatePipelineStateImpl): unnamed, several of them
+     * would be the same semantic twice. */
+    UINT cDescs = 0;
     for (UINT i = 0; i < e->NumElements; ++i) {
         const D3D10DDIARG_INPUT_ELEMENT_DESC *src = &e->pElements[i];
-        D3D11_INPUT_ELEMENT_DESC             *dst = &descs[i];
 
         const TritonDxbcSig *sig = NULL;
         for (UINT j = 0; j < cSigs; ++j) {
@@ -784,20 +787,21 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
                 break;
             }
         }
-        dst->SemanticName         = sig ? sig->Name : "";
-        dst->SemanticIndex        = sig ? sig->SemanticIndex : 0;
+        if (!sig)
+            continue;
+        D3D11_INPUT_ELEMENT_DESC *dst = &descs[cDescs++];
+        dst->SemanticName         = sig->Name;
+        dst->SemanticIndex        = sig->SemanticIndex;
         dst->Format               = src->Format;
         dst->InputSlot            = src->InputSlot;
         dst->AlignedByteOffset    = src->AlignedByteOffset;
         dst->InputSlotClass       = (D3D11_INPUT_CLASSIFICATION)src->InputSlotClass;
         dst->InstanceDataStepRate = src->InstanceDataStepRate;
 
-        if (sig) {
-            sigNames[cMatched]  = sig->Name;
-            sigSemIdx[cMatched] = sig->SemanticIndex;
-            sigRegs[cMatched]   = src->InputRegister;
-            ++cMatched;
-        }
+        sigNames[cMatched]  = sig->Name;
+        sigSemIdx[cMatched] = sig->SemanticIndex;
+        sigRegs[cMatched]   = src->InputRegister;
+        ++cMatched;
     }
 
     /* The vertex formats are only known here, so derive the component type per
@@ -816,7 +820,7 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
         pRecon = tritonReconcileVsInputSig(vs->pBytecode, vs->cbBytecode,
                                            compReg, &cbRecon);
     if (pRecon) {
-        HRESULT hrv = ID3D11Device1_CreateVertexShader(pD->pDev1, pRecon, cbRecon,
+        HRESULT hrv = ID3D11Device5_CreateVertexShader(pD->pDev, pRecon, cbRecon,
                                                        NULL, &ent->pReconVS);
         if (FAILED(hrv)) {
             TR_LOG("ResolveInputLayout: reconciled CreateVertexShader failed 0x%08lx", hrv);
@@ -841,7 +845,7 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
         if (pSynthBc) { pSigBc = pSynthBc; cbSigBc = cbSynth; }
     }
 
-    HRESULT hr = ID3D11Device1_CreateInputLayout(pD->pDev1, descs, e->NumElements,
+    HRESULT hr = ID3D11Device5_CreateInputLayout(pD->pDev, descs, cDescs,
                                                  pSigBc, cbSigBc, &ent->pLayout);
     if (pSynthBc)
         HeapFree(GetProcessHeap(), 0, pSynthBc);
@@ -855,14 +859,14 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
         }
         /* No host layout either: the previous one with this VS would fetch
          * the vertices with another layout's formats and offsets. */
-        ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, NULL);
+        ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, NULL);
         tritonUnbindReconVs(pD);
         return FALSE;
     }
     ent->VsCookie = vs->cookie;
     ent->LastUse  = ++e->IlClock;
-    ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, ent->pLayout);
-    ID3D11DeviceContext1_VSSetShader(pD->pCtx1,
+    ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, ent->pLayout);
+    ID3D11DeviceContext4_VSSetShader(pD->pCtx,
         ent->pReconVS ? ent->pReconVS : vs->u.pVS, NULL, 0);
     pD->pBoundReconVS = ent->pReconVS;
     return TRUE;

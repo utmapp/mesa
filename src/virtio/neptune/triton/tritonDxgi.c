@@ -32,31 +32,13 @@ tritonPresentEnsureFenceLocked(PTRITON_DEVICE pD)
    if (pD->presentFenceDisabled) return FALSE;
    pD->presentFenceDisabled = TRUE;   /* pessimistic; cleared only on full success */
 
-   if (!pD->pDev1 || !pD->pCtx1) return FALSE;
-
-   ID3D11Device5 *pDev5 = NULL;
-   if (FAILED(ID3D11Device1_QueryInterface(pD->pDev1, &IID_ID3D11Device5,
-                                           (void **)&pDev5)) || !pDev5) {
-      TR_LOG("present-fence: no ID3D11Device5; unfenced present");
-      return FALSE;
-   }
-   ID3D11DeviceContext4 *pCtx4 = NULL;
-   if (FAILED(ID3D11DeviceContext1_QueryInterface(pD->pCtx1, &IID_ID3D11DeviceContext4,
-                                                  (void **)&pCtx4)) || !pCtx4) {
-      ID3D11Device5_Release(pDev5);
-      TR_LOG("present-fence: no ID3D11DeviceContext4; unfenced present");
-      return FALSE;
-   }
    ID3D11Fence *pFence = NULL;
-   HRESULT hr = ID3D11Device5_CreateFence(pDev5, 0, D3D11_FENCE_FLAG_NONE,
+   HRESULT hr = ID3D11Device5_CreateFence(pD->pDev, 0, D3D11_FENCE_FLAG_NONE,
                                           &IID_ID3D11Fence, (void **)&pFence);
-   ID3D11Device5_Release(pDev5);
    if (FAILED(hr) || !pFence) {
-      ID3D11DeviceContext4_Release(pCtx4);
       TR_LOG("present-fence: CreateFence 0x%08lx; unfenced present", (unsigned long)hr);
       return FALSE;
    }
-   pD->pCtx4                = pCtx4;
    pD->pPresentFence        = pFence;
    pD->presentFenceValue    = 0;
    pD->presentFenceDisabled = FALSE;
@@ -111,7 +93,7 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
 static void
 tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
 {
-   if (!pD->pCtx1)
+   if (!pD->pCtx)
       return;
 
    ID3D11Fence *pFence = NULL;
@@ -123,16 +105,16 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
    tritonPresentLock(pD);
    if (arm && tritonPresentEnsureFenceLocked(pD)) {
       v = ++pD->presentFenceValue;
-      if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->pCtx4, pD->pPresentFence, v))) {
+      if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->pCtx, pD->pPresentFence, v))) {
          /* Keep the fence alive across the unlocked wait: teardown releases
           * the device's reference under presentLock. */
          pFence = pD->pPresentFence;
          ID3D11Fence_AddRef(pFence);
       }
    }
-   ID3D11DeviceContext1_Flush(pD->pCtx1);
+   ID3D11DeviceContext4_Flush(pD->pCtx);
    if (pFence && pD->hKMContext && !pD->presentSyncDisabled) {
-      queued = tritonSharedBridgeFenceSync(pD->pDev1, pFence, v, &sync,
+      queued = tritonSharedBridgeFenceSync(pD->pDev, pFence, v, &sync,
                                            &syncValue);
    }
    tritonPresentUnlock(pD);
@@ -161,7 +143,7 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
          if (ahead == 0 || ahead > TRITON_PRESENT_MAX_AHEAD)
             ahead = TRITON_PRESENT_MAX_AHEAD;
          if (syncValue > ahead &&
-             !tritonSharedBridgeFenceSyncWait(pD->pDev1, syncValue - ahead,
+             !tritonSharedBridgeFenceSyncWait(pD->pDev, syncValue - ahead,
                                               TRITON_PRESENT_DEADLINE_MS)) {
             static LONG paN;
             LONG n = InterlockedIncrement(&paN);
@@ -499,7 +481,7 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
       return FALSE;
    pD->blitInitFailed = TRUE;
 
-   HRESULT hr = ID3D11Device1_CreateVertexShader(pD->pDev1,
+   HRESULT hr = ID3D11Device5_CreateVertexShader(pD->pDev,
                                                  g_tritonBlitVS,
                                                  sizeof(g_tritonBlitVS),
                                                  NULL, &pD->pBlitVS);
@@ -507,7 +489,7 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
       TR_LOG("blit: CreateVertexShader failed 0x%08lx", hr);
       return FALSE;
    }
-   hr = ID3D11Device1_CreatePixelShader(pD->pDev1,
+   hr = ID3D11Device5_CreatePixelShader(pD->pDev,
                                         g_tritonBlitPS,
                                         sizeof(g_tritonBlitPS),
                                         NULL, &pD->pBlitPS);
@@ -522,7 +504,7 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
    sd.MaxLOD   = D3D11_FLOAT32_MAX;
-   hr = ID3D11Device1_CreateSamplerState(pD->pDev1, &sd, &pD->pBlitSampler);
+   hr = ID3D11Device5_CreateSamplerState(pD->pDev, &sd, &pD->pBlitSampler);
    if (FAILED(hr) || !pD->pBlitSampler) {
       TR_LOG("blit: CreateSamplerState failed 0x%08lx", hr);
       return FALSE;
@@ -532,7 +514,7 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
    bd.ByteWidth = 16;
    bd.Usage     = D3D11_USAGE_DEFAULT;
    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-   hr = ID3D11Device1_CreateBuffer(pD->pDev1, &bd, NULL, &pD->pBlitCB);
+   hr = ID3D11Device5_CreateBuffer(pD->pDev, &bd, NULL, &pD->pBlitCB);
    if (FAILED(hr) || !pD->pBlitCB) {
       TR_LOG("blit: CreateBuffer(cb) failed 0x%08lx", hr);
       return FALSE;
@@ -621,7 +603,7 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
     * inherit the host texture's real format -- primaries are created with
     * a host-normalised format that can differ from dst->Format. */
    if (SrcSubresource == 0) {
-      hr = ID3D11Device1_CreateShaderResourceView(pD->pDev1, src->pResource,
+      hr = ID3D11Device5_CreateShaderResourceView(pD->pDev, src->pResource,
                                                   NULL, &srv);
    } else {
       D3D11_SHADER_RESOURCE_VIEW_DESC sdc;
@@ -638,7 +620,7 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
          sdc.Texture2D.MostDetailedMip = srcMip;
          sdc.Texture2D.MipLevels       = 1;
       }
-      hr = ID3D11Device1_CreateShaderResourceView(pD->pDev1, src->pResource,
+      hr = ID3D11Device5_CreateShaderResourceView(pD->pDev, src->pResource,
                                                   &sdc, &srv);
    }
    if (FAILED(hr) || !srv) {
@@ -657,7 +639,7 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
       ? tritonBltEncodeFormat(tritonBltHostFormat(src), dstHost)
       : DXGI_FORMAT_UNKNOWN;
    if (DstSubresource == 0 && encodeFmt == DXGI_FORMAT_UNKNOWN) {
-      hr = ID3D11Device1_CreateRenderTargetView(pD->pDev1, dst->pResource,
+      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
                                                 NULL, &rtv);
    } else {
       D3D11_RENDER_TARGET_VIEW_DESC rdc;
@@ -672,7 +654,7 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
          rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
          rdc.Texture2D.MipSlice = dstMip;
       }
-      hr = ID3D11Device1_CreateRenderTargetView(pD->pDev1, dst->pResource,
+      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
                                                 &rdc, &rtv);
    }
    if (FAILED(hr) || !rtv) {
@@ -701,13 +683,13 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
       ID3D11RenderTargetView_Release(rtv);
       return E_FAIL;
    }
-   ID3D11DeviceContext1 *c = pD->pCtx1;
-   ID3D11DeviceContext1_UpdateSubresource(c, (ID3D11Resource *)pD->pBlitCB,
+   ID3D11DeviceContext4 *c = pD->pCtx;
+   ID3D11DeviceContext4_UpdateSubresource(c, (ID3D11Resource *)pD->pBlitCB,
                                           0, NULL, consts, 0, 0);
-   ID3D11DeviceContext1_OMSetRenderTargets(c, 1, &rtv, NULL);
-   ID3D11DeviceContext1_OMSetBlendState(c, NULL, NULL, 0xFFFFFFFFu);
-   ID3D11DeviceContext1_OMSetDepthStencilState(c, NULL, 0);
-   ID3D11DeviceContext1_RSSetState(c, NULL);
+   ID3D11DeviceContext4_OMSetRenderTargets(c, 1, &rtv, NULL);
+   ID3D11DeviceContext4_OMSetBlendState(c, NULL, NULL, 0xFFFFFFFFu);
+   ID3D11DeviceContext4_OMSetDepthStencilState(c, NULL, 0);
+   ID3D11DeviceContext4_RSSetState(c, NULL);
    {
       D3D11_VIEWPORT vp;
       vp.TopLeftX = (FLOAT)DstLeft;
@@ -716,27 +698,27 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
       vp.Height   = (FLOAT)(DstBottom - DstTop);
       vp.MinDepth = 0.0f;
       vp.MaxDepth = 1.0f;
-      ID3D11DeviceContext1_RSSetViewports(c, 1, &vp);
+      ID3D11DeviceContext4_RSSetViewports(c, 1, &vp);
    }
-   ID3D11DeviceContext1_IASetInputLayout(c, NULL);
-   ID3D11DeviceContext1_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-   ID3D11DeviceContext1_VSSetShader(c, pD->pBlitVS, NULL, 0);
-   ID3D11DeviceContext1_PSSetShader(c, pD->pBlitPS, NULL, 0);
-   ID3D11DeviceContext1_GSSetShader(c, NULL, NULL, 0);
-   ID3D11DeviceContext1_HSSetShader(c, NULL, NULL, 0);
-   ID3D11DeviceContext1_DSSetShader(c, NULL, NULL, 0);
-   ID3D11DeviceContext1_PSSetShaderResources(c, 0, 1, &srv);
-   ID3D11DeviceContext1_PSSetSamplers(c, 0, 1, &pD->pBlitSampler);
-   ID3D11DeviceContext1_PSSetConstantBuffers(c, 0, 1, &pD->pBlitCB);
-   ID3D11DeviceContext1_Draw(c, 3, 0);
+   ID3D11DeviceContext4_IASetInputLayout(c, NULL);
+   ID3D11DeviceContext4_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+   ID3D11DeviceContext4_VSSetShader(c, pD->pBlitVS, NULL, 0);
+   ID3D11DeviceContext4_PSSetShader(c, pD->pBlitPS, NULL, 0);
+   ID3D11DeviceContext4_GSSetShader(c, NULL, NULL, 0);
+   ID3D11DeviceContext4_HSSetShader(c, NULL, NULL, 0);
+   ID3D11DeviceContext4_DSSetShader(c, NULL, NULL, 0);
+   ID3D11DeviceContext4_PSSetShaderResources(c, 0, 1, &srv);
+   ID3D11DeviceContext4_PSSetSamplers(c, 0, 1, &pD->pBlitSampler);
+   ID3D11DeviceContext4_PSSetConstantBuffers(c, 0, 1, &pD->pBlitCB);
+   ID3D11DeviceContext4_Draw(c, 3, 0);
    {
       /* Unbind our views before the runtime replays app state, so the
        * primary is never simultaneously bound as PS resource and render
        * target across the replay. */
       ID3D11ShaderResourceView *nullSrv = NULL;
       ID3D11RenderTargetView   *nullRtv = NULL;
-      ID3D11DeviceContext1_PSSetShaderResources(c, 0, 1, &nullSrv);
-      ID3D11DeviceContext1_OMSetRenderTargets(c, 1, &nullRtv, NULL);
+      ID3D11DeviceContext4_PSSetShaderResources(c, 0, 1, &nullSrv);
+      ID3D11DeviceContext4_OMSetRenderTargets(c, 1, &nullRtv, NULL);
    }
    tritonPresentUnlock(pD);
 
@@ -804,7 +786,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    PTRITON_DEVICE   pD  = (PTRITON_DEVICE)(uintptr_t)hDevice;
    PTRITON_RESOURCE dst = (PTRITON_RESOURCE)(uintptr_t)hDst;
    PTRITON_RESOURCE src = (PTRITON_RESOURCE)(uintptr_t)hSrc;
-   if (!pD || !pD->pCtx1 || !dst || !src || !dst->pResource || !src->pResource)
+   if (!pD || !pD->pCtx || !dst || !src || !dst->pResource || !src->pResource)
       return E_INVALIDARG;
 
    /* Keep both rectangles inside their subresources: an inverted or
@@ -830,7 +812,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    /* MSAA resolve blt. */
    if (Flags.Resolve) {
       tritonPresentLock(pD);
-      ID3D11DeviceContext1_ResolveSubresource(pD->pCtx1,
+      ID3D11DeviceContext4_ResolveSubresource(pD->pCtx,
                                               dst->pResource, DstSubresource,
                                               src->pResource, SrcSubresource,
                                               (DXGI_FORMAT)dst->Format);
@@ -904,7 +886,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
       if (box.bottom - box.top > dh - DstTop)
          box.bottom = box.top + (dh - DstTop);
       tritonPresentLock(pD);
-      ID3D11DeviceContext1_CopySubresourceRegion(pD->pCtx1,
+      ID3D11DeviceContext4_CopySubresourceRegion(pD->pCtx,
                                                  dst->pResource, DstSubresource,
                                                  DstLeft, DstTop, 0,
                                                  src->pResource, SrcSubresource,

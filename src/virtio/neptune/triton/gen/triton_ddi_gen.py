@@ -26,7 +26,7 @@ import os
 # carry a NULL pDrvPrivate (the runtime unbinds with one).
 # ---------------------------------------------------------------------------
 UNWRAPS = [
-    ("D3D10DDI_HDEVICE", "ID3D11DeviceContext1", "TRITON_DEVICE", "p->pCtx1", False),
+    ("D3D10DDI_HDEVICE", "ID3D11DeviceContext4", "TRITON_DEVICE", "p->pCtx", False),
     ("D3D10DDI_HRESOURCE", "ID3D11Buffer", "TRITON_RESOURCE", "(ID3D11Buffer *)p->pResource", True),
     ("D3D10DDI_HRESOURCE", "ID3D11Resource", "TRITON_RESOURCE", "p->pResource", True),
     ("D3D10DDI_HRENDERTARGETVIEW", "ID3D11RenderTargetView", "TRITON_RTVIEW", "p->pRTV", True),
@@ -71,7 +71,7 @@ STRUCTS = {
 #   ("call", statement)                     a call into the hand-written driver
 # ---------------------------------------------------------------------------
 HDEV = ("D3D10DDI_HDEVICE", "hDevice")
-CTX = "ID3D11DeviceContext1"
+CTX = "ID3D11DeviceContext4"
 VP_MAX = "D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE"
 # D3D11_1_DDI_COPY_FLAGS has TILEABLE, which D3D11_COPY_FLAGS does not.
 COPY_FLAGS = "CopyFlags & (D3D11_COPY_NO_OVERWRITE | D3D11_COPY_DISCARD)"

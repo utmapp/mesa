@@ -769,8 +769,8 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
         }
     }
 
-    if (p->pCtx1)
-        ID3D11DeviceContext1_Flush(p->pCtx1);
+    if (p->pCtx)
+        ID3D11DeviceContext4_Flush(p->pCtx);
     /* Tear down the present kernel context before the device goes away, under
      * the HCONTEXT-domain lock (see kmCtxLock in triton.h) so it cannot run
      * against a pfnPresentCb on the same handle. */
@@ -799,7 +799,6 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
         p->presentFenceReady    = FALSE;
         p->presentFenceDisabled = TRUE;
         if (p->pPresentFence) { ID3D11Fence_Release(p->pPresentFence);  p->pPresentFence = NULL; }
-        if (p->pCtx4)         { ID3D11DeviceContext4_Release(p->pCtx4); p->pCtx4 = NULL; }
         if (p->pBlitVS)      { ID3D11VertexShader_Release(p->pBlitVS);      p->pBlitVS = NULL; }
         if (p->pBlitPS)      { ID3D11PixelShader_Release(p->pBlitPS);       p->pBlitPS = NULL; }
         if (p->pBlitSampler) { ID3D11SamplerState_Release(p->pBlitSampler); p->pBlitSampler = NULL; }
@@ -817,10 +816,8 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
         DeleteCriticalSection(&p->kmCtxLock);
         p->presentLockInit = FALSE;
     }
-    if (p->pCtx3) { ID3D11DeviceContext3_Release(p->pCtx3); p->pCtx3 = NULL; }
-    if (p->pCtx1) { ID3D11DeviceContext1_Release(p->pCtx1); p->pCtx1 = NULL; }
-    if (p->pDev3) { ID3D11Device3_Release(p->pDev3);        p->pDev3 = NULL; }
-    if (p->pDev1) { ID3D11Device1_Release(p->pDev1);        p->pDev1 = NULL; }
+    if (p->pCtx) { ID3D11DeviceContext4_Release(p->pCtx); p->pCtx = NULL; }
+    if (p->pDev) { ID3D11Device5_Release(p->pDev);        p->pDev = NULL; }
     /* The runtime owns the TRITON_DEVICE memory (allocated via
      * pfnCalcPrivateDeviceSize); just clear the back-pointer. */
     p->pAdapter = NULL;
@@ -936,35 +933,26 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         if (raw_ctx) ID3D11DeviceContext_Release(raw_ctx);
         return FAILED(hr) ? hr : E_FAIL;
     }
-    hr = ID3D11Device_QueryInterface(raw_dev, &IID_ID3D11Device1,
-                                     (void **)&p->pDev1);
+    /* Both host backends (D3DMetal, DXMT) implement D3D11.4, and every DDI
+     * generation is translated to it. */
+    hr = ID3D11Device_QueryInterface(raw_dev, &IID_ID3D11Device5,
+                                     (void **)&p->pDev);
     ID3D11Device_Release(raw_dev);
-    if (FAILED(hr) || !p->pDev1) {
-        TR_LOG("CreateDevice: QI ID3D11Device1 failed 0x%08lx", hr);
+    if (FAILED(hr) || !p->pDev) {
+        TR_LOG("CreateDevice: QI ID3D11Device5 failed 0x%08lx", hr);
         ID3D11DeviceContext_Release(raw_ctx);
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
-    hr = ID3D11DeviceContext_QueryInterface(raw_ctx, &IID_ID3D11DeviceContext1,
-                                            (void **)&p->pCtx1);
+    hr = ID3D11DeviceContext_QueryInterface(raw_ctx, &IID_ID3D11DeviceContext4,
+                                            (void **)&p->pCtx);
     ID3D11DeviceContext_Release(raw_ctx);
-    if (FAILED(hr) || !p->pCtx1) {
-        TR_LOG("CreateDevice: QI ID3D11DeviceContext1 failed 0x%08lx", hr);
-        ID3D11Device1_Release(p->pDev1); p->pDev1 = NULL;
+    if (FAILED(hr) || !p->pCtx) {
+        TR_LOG("CreateDevice: QI ID3D11DeviceContext4 failed 0x%08lx", hr);
+        ID3D11Device5_Release(p->pDev); p->pDev = NULL;
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
     TR_LOG("CreateDevice: got Neptune device, requested level 0x%x, host level 0x%x",
            (unsigned)requested, (unsigned)hostLevel);
-
-    /* QI for the 11.3 interfaces the WDDM 2.0 handlers forward to. NULL
-     * is non-fatal: those handlers fall back to the 11.1 forms. */
-    if (FAILED(ID3D11Device1_QueryInterface(p->pDev1, &IID_ID3D11Device3,
-                                            (void **)&p->pDev3)))
-        p->pDev3 = NULL;
-    if (FAILED(ID3D11DeviceContext1_QueryInterface(p->pCtx1, &IID_ID3D11DeviceContext3,
-                                                   (void **)&p->pCtx3)))
-        p->pCtx3 = NULL;
-    TR_LOG("CreateDevice: Neptune interface tier: Device3=%s Context3=%s",
-           p->pDev3 ? "yes" : "no", p->pCtx3 ? "yes" : "no");
 
     /* Wire DXGI runtime callbacks once the D3D11 device is up; this also
      * records pfnPresentCb from the DXGI base callbacks. */

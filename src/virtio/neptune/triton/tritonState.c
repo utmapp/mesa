@@ -55,7 +55,7 @@ tritonCreateBlendState(D3D10DDI_HDEVICE hDevice,
         dst->LogicOp               = (D3D11_LOGIC_OP)src->LogicOp;
         dst->RenderTargetWriteMask = src->RenderTargetWriteMask;
     }
-    HRESULT hr = ID3D11Device1_CreateBlendState1(pD->pDev1, &d, &s->pState);
+    HRESULT hr = ID3D11Device5_CreateBlendState1(pD->pDev, &d, &s->pState);
     if (FAILED(hr)) {
         TR_LOG("CreateBlendState: failed 0x%08lx", hr);
         s->pState = NULL;
@@ -126,8 +126,8 @@ tritonSetBlendState(D3D10DDI_HDEVICE hDevice,
 void
 tritonApplyBlendState(PTRITON_DEVICE pD)
 {
-    ID3D11DeviceContext1_OMSetBlendState(
-        pD->pCtx1, pD->pOmBlend, pD->omBlendFactor,
+    ID3D11DeviceContext4_OMSetBlendState(
+        pD->pCtx, pD->pOmBlend, pD->omBlendFactor,
         pD->omHasTargets ? pD->omSampleMask : 0xFFFFFFFFu);
 }
 
@@ -176,7 +176,7 @@ tritonCreateDepthStencilState(D3D10DDI_HDEVICE hDevice,
             d.BackFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
         d.BackFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
     }
-    HRESULT hr = ID3D11Device1_CreateDepthStencilState(pD->pDev1, &d, &s->pState);
+    HRESULT hr = ID3D11Device5_CreateDepthStencilState(pD->pDev, &d, &s->pState);
     if (FAILED(hr)) {
         TR_LOG("CreateDepthStencilState: failed 0x%08lx", hr);
         s->pState = NULL;
@@ -193,15 +193,9 @@ tritonDestroyDepthStencilState(D3D10DDI_HDEVICE hDev, D3D10DDI_HDEPTHSTENCILSTAT
 
 /* ---------- Rasterizer ----------
  * All three DDI desc generations (10.0 in the 11.0 table, 11.1, WDDM 2.0)
- * are widened to the WDDM 2.0 desc and created through one path:
- * ID3D11Device3::CreateRasterizerState2 when the host exposes it, else
- * CreateRasterizerState1 with conservative rasterization dropped.
- * ID3D11RasterizerState2 derives from RasterizerState1, so either result is
- * stored as the base pointer. */
-
-_Static_assert(offsetof(D3D11_RASTERIZER_DESC2, ConservativeRaster) ==
-               sizeof(D3D11_RASTERIZER_DESC1),
-               "D3D11_RASTERIZER_DESC1 is not a prefix of DESC2");
+ * are widened to the WDDM 2.0 desc and created through one path,
+ * ID3D11Device3::CreateRasterizerState2; the result is stored as the base
+ * pointer. */
 
 static void
 tritonCreateRasterizerCommon(PTRITON_DEVICE pD, PTRITON_RASTERIZERSTATE s,
@@ -226,18 +220,9 @@ tritonCreateRasterizerCommon(PTRITON_DEVICE pD, PTRITON_RASTERIZERSTATE s,
     d.ConservativeRaster    = (D3D11_CONSERVATIVE_RASTERIZATION_MODE)
                               a->ConservativeRasterizationMode;
 
-    HRESULT hr;
-    if (pD->pDev3) {
-        ID3D11RasterizerState2 *pState2 = NULL;
-        hr = ID3D11Device3_CreateRasterizerState2(pD->pDev3, &d, &pState2);
-        s->pState = (ID3D11RasterizerState1 *)pState2;
-    } else {
-        if (d.ConservativeRaster != D3D11_CONSERVATIVE_RASTERIZATION_MODE_OFF)
-            TR_LOG("CreateRasterizerState: ConservativeRaster requested but no Device3");
-        /* DESC1 is DESC2 without the trailing ConservativeRaster. */
-        hr = ID3D11Device1_CreateRasterizerState1(pD->pDev1,
-                (const D3D11_RASTERIZER_DESC1 *)&d, &s->pState);
-    }
+    ID3D11RasterizerState2 *pState2 = NULL;
+    HRESULT hr = ID3D11Device5_CreateRasterizerState2(pD->pDev, &d, &pState2);
+    s->pState = (ID3D11RasterizerState1 *)pState2;
     if (FAILED(hr) || !s->pState) {
         TR_LOG("CreateRasterizerState: failed 0x%08lx", hr);
         s->pState = NULL;
@@ -322,8 +307,8 @@ tritonSetRasterizerState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRASTERIZERSTATE hSt
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     if (!pD) return;
     PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
-    ID3D11DeviceContext1_RSSetState(
-        pD->pCtx1, s ? (ID3D11RasterizerState *)s->pState : NULL);
+    ID3D11DeviceContext4_RSSetState(
+        pD->pCtx, s ? (ID3D11RasterizerState *)s->pState : NULL);
     pD->rsForcedSampleCount = s ? s->ForcedSampleCount : 0;
     tritonUpdateTirPixelShader(pD);
 }
@@ -358,7 +343,7 @@ tritonCreateSampler(D3D10DDI_HDEVICE hDevice,
     for (int i = 0; i < 4; ++i) d.BorderColor[i] = pArgs->BorderColor[i];
     d.MinLOD         = pArgs->MinLOD;
     d.MaxLOD         = pArgs->MaxLOD;
-    HRESULT hr = ID3D11Device1_CreateSamplerState(pD->pDev1, &d, &s->pState);
+    HRESULT hr = ID3D11Device5_CreateSamplerState(pD->pDev, &d, &s->pState);
     if (FAILED(hr)) {
         TR_LOG("CreateSampler: failed 0x%08lx", hr);
         s->pState = NULL;
@@ -433,7 +418,7 @@ tritonIaSetInputLayout(D3D10DDI_HDEVICE hDevice, D3D10DDI_HELEMENTLAYOUT hLayout
     /* Layout unbound: propagate immediately so a previous layout stays
      * unbound; the resolver below early-returns on NULL. */
     if (!e) {
-        ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, NULL);
+        ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, NULL);
         tritonUnbindReconVs(pD);
         return;
     }
@@ -442,7 +427,7 @@ tritonIaSetInputLayout(D3D10DDI_HDEVICE hDevice, D3D10DDI_HELEMENTLAYOUT hLayout
     if (pD->pCurrentVS) {
         tritonResolveInputLayout(pD);
     } else {
-        ID3D11DeviceContext1_IASetInputLayout(pD->pCtx1, NULL);
+        ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, NULL);
         tritonUnbindReconVs(pD);
     }
 }

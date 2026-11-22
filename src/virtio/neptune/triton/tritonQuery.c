@@ -115,12 +115,12 @@ tritonQueryGetData(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery,
     if (q->Stats10 && pData && DataSize < sizeof(D3D11_QUERY_DATA_PIPELINE_STATISTICS)) {
         /* The D3D11 counters begin with the 8 of D3D10, in the same order. */
         D3D11_QUERY_DATA_PIPELINE_STATISTICS s;
-        hr = ID3D11DeviceContext1_GetData(pD->pCtx1, (ID3D11Asynchronous *)q->pQuery,
+        hr = ID3D11DeviceContext4_GetData(pD->pCtx, (ID3D11Asynchronous *)q->pQuery,
                                           &s, sizeof(s), Flags);
         if (hr == S_OK)
             memcpy(pData, &s, DataSize);
     } else {
-        hr = ID3D11DeviceContext1_GetData(pD->pCtx1, (ID3D11Asynchronous *)q->pQuery,
+        hr = ID3D11DeviceContext4_GetData(pD->pCtx, (ID3D11Asynchronous *)q->pQuery,
                                           pData, DataSize, Flags);
     }
     if (hr == S_FALSE)
@@ -201,7 +201,7 @@ tritonFormatCreatable(PTRITON_DEVICE pD, DXGI_FORMAT Format)
     if (e & TRITON_CACHE_VALID)
         return (BOOL)(e & 1);
     UINT s1 = 0;
-    const HRESULT hr = ID3D11Device1_CheckFormatSupport(pD->pDev1, Format, &s1);
+    const HRESULT hr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &s1);
     if (!tritonHostAnswered(hr))
         return TRUE;
     const BOOL ok = SUCCEEDED(hr) && s1 != 0;
@@ -332,12 +332,12 @@ static UINT tritonNativeMsaaQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
 {
     UINT support = 0;
     UINT quality = 0;
-    HRESULT hr = ID3D11Device1_CheckFormatSupport(pD->pDev1, Format, &support);
+    HRESULT hr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &support);
     if (!tritonHostAnswered(hr))
         *pAnswered = FALSE;
     if (FAILED(hr) || !(support & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET))
         return 0;
-    hr = ID3D11Device1_CheckMultisampleQualityLevels(pD->pDev1, Format,
+    hr = ID3D11Device5_CheckMultisampleQualityLevels(pD->pDev, Format,
                                                      SampleCount, &quality);
     if (!tritonHostAnswered(hr))
         *pAnswered = FALSE;
@@ -354,7 +354,7 @@ static BOOL tritonHostRenderTargetable(PTRITON_DEVICE pD, DXGI_FORMAT Format,
                                        BOOL *pAnswered)
 {
     UINT support = 0;
-    HRESULT hr = ID3D11Device1_CheckFormatSupport(pD->pDev1, Format, &support);
+    HRESULT hr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &support);
     if (!tritonHostAnswered(hr))
         *pAnswered = FALSE;
     if (FAILED(hr))
@@ -501,7 +501,7 @@ tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOu
         if (e & TRITON_CACHE_VALID) { *pOut = (UINT)e; return; }
     }
     UINT s1 = 0;
-    HRESULT cfsHr = ID3D11Device1_CheckFormatSupport(pD->pDev1, Format, &s1);
+    HRESULT cfsHr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &s1);
     if (FAILED(cfsHr)) {
         /* E_FAIL for an unsupported format is normal; anything else during
          * device finalization is a transport/host failure worth seeing. */
@@ -514,7 +514,7 @@ tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOu
     BOOL answered = TRUE;
     UINT s2 = 0;
     D3D11_FEATURE_DATA_FORMAT_SUPPORT2 fs2 = { Format, 0 };
-    HRESULT fs2Hr = ID3D11Device1_CheckFeatureSupport(pD->pDev1,
+    HRESULT fs2Hr = ID3D11Device5_CheckFeatureSupport(pD->pDev,
             D3D11_FEATURE_FORMAT_SUPPORT2, &fs2, sizeof(fs2));
     if (SUCCEEDED(fs2Hr))
         s2 = fs2.OutFormatSupport2;
@@ -661,7 +661,7 @@ tritonDiscard(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
     case D3D10DDI_HT_RESOURCE: {
         PTRITON_RESOURCE r = (PTRITON_RESOURCE)(hResourceOrView);
         if (r->pResource)
-            ID3D11DeviceContext1_DiscardResource(pD->pCtx1, r->pResource);
+            ID3D11DeviceContext4_DiscardResource(pD->pCtx, r->pResource);
         return;
     }
     case D3D10DDI_HT_SHADERRESOURCEVIEW:
@@ -684,10 +684,10 @@ tritonDiscard(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
     /* With rectangles only those regions are discarded; the rest of the
      * view keeps its contents. */
     if (pRects && NumRects)
-        ID3D11DeviceContext1_DiscardView1(pD->pCtx1, pView,
+        ID3D11DeviceContext4_DiscardView1(pD->pCtx, pView,
                                           (const D3D11_RECT *)pRects, NumRects);
     else
-        ID3D11DeviceContext1_DiscardView(pD->pCtx1, pView);
+        ID3D11DeviceContext4_DiscardView(pD->pCtx, pView);
 }
 
 void APIENTRY
@@ -712,7 +712,7 @@ tritonClearView(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
     default: break;
     }
     if (pView) {
-        ID3D11DeviceContext1_ClearView(pD->pCtx1, pView, Color,
+        ID3D11DeviceContext4_ClearView(pD->pCtx, pView, Color,
                                        (const D3D11_RECT *)(pRect), NumRects);
     }
 }
@@ -729,7 +729,7 @@ tritonAssignDebugBinary(D3D10DDI_HDEVICE hDev, D3D10DDI_HSHADER hShader, UINT si
 
 /* WDDM 1.3 CheckMultisampleQualityLevels (Flags-aware). The DDI's
  * D3DWDDM1_3DDI_CHECK_MULTISAMPLE_QUALITY_LEVELS_TILED_RESOURCE bit
- * matches D3D11's, so pass through. Falls back without Device3. */
+ * matches D3D11's, so pass through. */
 
 void APIENTRY
 tritonCheckMultisampleQualityLevels_1_3(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format,
@@ -748,15 +748,10 @@ tritonCheckMultisampleQualityLevels_1_3(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Fo
         tritonCheckMultisampleQualityLevels(hDevice, Format, SampleCount, pNumQualityLevels);
         return;
     }
-    if (pD->pDev3) {
-        UINT n = 0;
-        HRESULT hr = ID3D11Device3_CheckMultisampleQualityLevels1(
-            pD->pDev3, Format, SampleCount, Flags, &n);
-        *pNumQualityLevels = SUCCEEDED(hr) ? n : 0;
-        return;
-    }
-    TR_STUB("CheckMultisampleQualityLevels_1_3 with Flags (no Device3)");
-    *pNumQualityLevels = 0;
+    UINT n = 0;
+    HRESULT hr = ID3D11Device5_CheckMultisampleQualityLevels1(
+        pD->pDev, Format, SampleCount, Flags, &n);
+    *pNumQualityLevels = SUCCEEDED(hr) ? n : 0;
 }
 
 /* WDDM 1.3 profiling markers. The DDI provides no name string with
@@ -783,7 +778,6 @@ tritonSetMarkerMode(D3D10DDI_HDEVICE hDev, D3DWDDM1_3DDI_MARKER_TYPE type, UINT 
  * (ALL=0, 3D=1, COMPUTE=2, COPY=3, VIDEO=4). They diverge at COPY/VIDEO,
  * so a raw cast mis-maps them — convert explicitly. ID3D11Query1 derives
  * from ID3D11Query so the result fits the existing TRITON_QUERY slot.
- * Falls back to the 11.x path without Device3 (ContextType pinned to 3D).
  * Non-static: shared with tritonFlush_WDDM2_0 in tritonView.c. */
 
 D3D11_CONTEXT_TYPE tritonContextFlagToEnum(UINT flag)
@@ -801,9 +795,8 @@ D3D11_CONTEXT_TYPE tritonContextFlagToEnum(UINT flag)
 TR_CALC_PRIVATE_SIZE(tritonCalcPrivateQuerySize_WDDM2_0, TRITON_QUERY,
                      const D3DWDDM2_0DDIARG_CREATEQUERY *pArgs)
 
-/* Queries go through ID3D11Device3::CreateQuery1 when the host exposes it,
- * so ContextType reaches it.  There is no CreatePredicate1, so predicates
- * (and every type on a host without Device3) take the 11.0 calls with
+/* Queries go through ID3D11Device3::CreateQuery1, so ContextType reaches the
+ * host.  There is no CreatePredicate1, so predicates take the 11.0 call with
  * ContextType dropped. */
 static void
 tritonCreateQueryCommon(PTRITON_DEVICE pD, PTRITON_QUERY q,
@@ -820,22 +813,16 @@ tritonCreateQueryCommon(PTRITON_DEVICE pD, PTRITON_QUERY q,
     d.ContextType = tritonContextFlagToEnum(a->ContextType);
 
     HRESULT hr;
-    if (tritonQueryIsPredicate(d.Query) || !pD->pDev3) {
+    if (tritonQueryIsPredicate(d.Query)) {
         /* CreatePredicate returns an ID3D11Predicate, which derives from
          * ID3D11Query, so the result fits the existing slot. */
         D3D11_QUERY_DESC d0 = { d.Query, d.MiscFlags };
-        if (a->ContextType > 1 && !pD->pDev3)
-            TR_LOG("CreateQuery: non-3D ContextType=%u without Device3", a->ContextType);
-        if (tritonQueryIsPredicate(d.Query)) {
-            ID3D11Predicate *pPred = NULL;
-            hr = ID3D11Device1_CreatePredicate(pD->pDev1, &d0, &pPred);
-            q->pQuery = (ID3D11Query *)pPred;
-        } else {
-            hr = ID3D11Device1_CreateQuery(pD->pDev1, &d0, &q->pQuery);
-        }
+        ID3D11Predicate *pPred = NULL;
+        hr = ID3D11Device5_CreatePredicate(pD->pDev, &d0, &pPred);
+        q->pQuery = (ID3D11Query *)pPred;
     } else {
         ID3D11Query1 *pQuery1 = NULL;
-        hr = ID3D11Device3_CreateQuery1(pD->pDev3, &d, &pQuery1);
+        hr = ID3D11Device5_CreateQuery1(pD->pDev, &d, &pQuery1);
         q->pQuery = (ID3D11Query *)pQuery1;
     }
     if (FAILED(hr)) { tritonQueryCreateFailed(pD, d.Query, hr); q->pQuery = NULL; }

@@ -311,7 +311,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.MiscFlags        = D3D11_RESOURCE_MISC_SHARED |
                              TRITON_D3D11_MISC_LINEAR_EXPORT;
         ID3D11Texture2D *tex = NULL;
-        HRESULT phr = ID3D11Device1_CreateTexture2D(pD->pDev1, &d, NULL, &tex);
+        HRESULT phr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, NULL, &tex);
         if (FAILED(phr) || !tex) {
             TR_LOG("present: primary CreateTexture2D failed hr=0x%08lx", phr);
             tritonSetCreateError(pD, FAILED(phr) ? phr : E_FAIL);
@@ -371,7 +371,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.CPUAccessFlags   = cpuAccess;
         d.MiscFlags        = misc;
         ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device1_CreateTexture2D(pD->pDev1, &d, initData, &tex);
+        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, initData, &tex);
         if (SUCCEEDED(hr) && tex)
             r->pResource = (ID3D11Resource *)tex;
         break;
@@ -387,7 +387,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.MiscFlags           = misc;
         d.StructureByteStride = r->ByteStride;
         ID3D11Buffer *buf = NULL;
-        hr = ID3D11Device1_CreateBuffer(pD->pDev1, &d, initData, &buf);
+        hr = ID3D11Device5_CreateBuffer(pD->pDev, &d, initData, &buf);
         if (SUCCEEDED(hr) && buf)
             r->pResource = (ID3D11Resource *)buf;
         break;
@@ -403,7 +403,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.CPUAccessFlags = cpuAccess;
         d.MiscFlags      = misc;
         ID3D11Texture1D *tex = NULL;
-        hr = ID3D11Device1_CreateTexture1D(pD->pDev1, &d, initData, &tex);
+        hr = ID3D11Device5_CreateTexture1D(pD->pDev, &d, initData, &tex);
         if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
         break;
     }
@@ -419,7 +419,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.CPUAccessFlags = cpuAccess;
         d.MiscFlags      = misc;
         ID3D11Texture3D *tex = NULL;
-        hr = ID3D11Device1_CreateTexture3D(pD->pDev1, &d, initData, &tex);
+        hr = ID3D11Device5_CreateTexture3D(pD->pDev, &d, initData, &tex);
         if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
         break;
     }
@@ -437,7 +437,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.CPUAccessFlags   = cpuAccess;
         d.MiscFlags        = misc | D3D11_RESOURCE_MISC_TEXTURECUBE;
         ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device1_CreateTexture2D(pD->pDev1, &d, initData, &tex);
+        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, initData, &tex);
         if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
         break;
     }
@@ -471,7 +471,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         cd.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         cd.MiscFlags        = D3D11_RESOURCE_MISC_SHARED;
         ID3D11Texture2D *comp = NULL;
-        if (SUCCEEDED(ID3D11Device1_CreateTexture2D(pD->pDev1, &cd, NULL, &comp)) &&
+        if (SUCCEEDED(ID3D11Device5_CreateTexture2D(pD->pDev, &cd, NULL, &comp)) &&
             comp) {
             r->pPresentCompanion = (ID3D11Resource *)comp;
             if (!tritonRegisterSharedBlob(pD, r, r->pPresentCompanion,
@@ -496,10 +496,10 @@ tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
     if (!r->pPresentCompanion || !r->pResource)
         return;
     if (r->SampleDesc.Count > 1)
-        ID3D11DeviceContext1_ResolveSubresource(pD->pCtx1, r->pPresentCompanion, 0,
+        ID3D11DeviceContext4_ResolveSubresource(pD->pCtx, r->pPresentCompanion, 0,
                                                 r->pResource, 0, r->Format);
     else
-        ID3D11DeviceContext1_CopySubresourceRegion(pD->pCtx1, r->pPresentCompanion,
+        ID3D11DeviceContext4_CopySubresourceRegion(pD->pCtx, r->pPresentCompanion,
                                                    0, 0, 0, 0, r->pResource, 0,
                                                    NULL);
 }
@@ -715,7 +715,7 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
         return;
     }
 
-    void *imported = tritonSharedBridgeOpenRes(pD->pDev1, res_id, &desc);
+    void *imported = tritonSharedBridgeOpenRes(pD->pDev, res_id, &desc);
     if (!imported) {
         TR_LOG("shared: open res_id=%u failed", res_id);
         tritonSetCreateError(pD, E_FAIL);
@@ -748,7 +748,7 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
     if (Flags & D3D10_DDI_MAP_FLAG_DONOTWAIT) mapFlags |= D3D11_MAP_FLAG_DO_NOT_WAIT;
 
     D3D11_MAPPED_SUBRESOURCE m = {};
-    HRESULT hr = ID3D11DeviceContext1_Map(pD->pCtx1, r->pResource, Subresource,
+    HRESULT hr = ID3D11DeviceContext4_Map(pD->pCtx, r->pResource, Subresource,
                                           (D3D11_MAP)DDIMap, mapFlags, &m);
     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         /* DO_NOT_WAIT + GPU busy: propagate to runtime so the app gets the
@@ -781,7 +781,7 @@ tritonResourceUnmap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource, UINT
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
     if (!pD || !r || !r->pResource) return;
-    ID3D11DeviceContext1_Unmap(pD->pCtx1, r->pResource, Subresource);
+    ID3D11DeviceContext4_Unmap(pD->pCtx, r->pResource, Subresource);
 }
 
 /* No side-effect-free busy query reaches the host: probing with a Map/Unmap
@@ -881,6 +881,6 @@ tritonReleaseResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
     (void)hRes;
     (void)h;
-    if (pD && pD->pCtx1)
-        ID3D11DeviceContext1_Flush(pD->pCtx1);
+    if (pD && pD->pCtx)
+        ID3D11DeviceContext4_Flush(pD->pCtx);
 }
