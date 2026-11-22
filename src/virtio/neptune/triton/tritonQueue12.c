@@ -13,7 +13,6 @@
 
 #include "npt_env.h"
 
-#include "virtio/virtio-gpu/virtio_wddm_uapi.h"   /* VIOGPU_CMD_GATE / VIOGPU_DMA_PRIVATE */
 
 /* Arm a GPU-true gate on the queue's drain fence reaching `value`;
  * returns the KMD gate token via *kmd_token_out (FALSE on failure). */
@@ -95,8 +94,14 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     if (p->pUMCallbacks && p->pUMCallbacks->pfnCreateContextVirtualCb) {
         D3DDDICB_CREATECONTEXTVIRTUAL ctx;
         memset(&ctx, 0, sizeof(ctx));
-        ctx.NodeOrdinal = 0;
-        ctx.EngineAffinity = 1;
+        /* A virtual context: the kernel driver takes commands tied to a
+         * virtio fence on it, which is all a queue submits to the kernel.
+         * Each queue gets a node of its own while there are any, as a gate
+         * the host holds would stand in front of every other context on
+         * its node. */
+        ctx.NodeOrdinal = TRITON12_QUEUE_NODE_FIRST +
+            ((UINT)InterlockedIncrement(&p->QueueNodeNext) - 1) %
+            TRITON12_QUEUE_NODE_COUNT;
         HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
             pArgs->hRTCommandQueue, &ctx);
         TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb -> 0x%08lx "
@@ -122,14 +127,6 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
         return hr;
     }
     q->DrainValue = 0;
-    /* Event for the present-fence arm in t12Present.  Not fatal if it fails:
-     * the arm is simply skipped and flips fall back to today's ungated
-     * behaviour rather than the queue failing to create. */
-    q->hPresentArmEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!q->hPresentArmEvent)
-        TR_LOG("12.CreateCommandQueue: present-arm event create FAILED %lu "
-               "(flips not render-gated on this queue)",
-               (unsigned long)GetLastError());
     /* 1 ms slice timer for the present wait's value poll (see triton12.h).
      * Not fatal: without it the wait falls back to the event wake plus the
      * process timer resolution. */
@@ -239,10 +236,6 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
         ID3D12CommandQueue_Release(q->pQueue);
         q->pQueue = NULL;
     }
-    if (q->hPresentArmEvent) {
-        CloseHandle(q->hPresentArmEvent);
-        q->hPresentArmEvent = NULL;
-    }
     if (q->hPresentPaceTimer) {
         CloseHandle(q->hPresentPaceTimer);
         q->hPresentPaceTimer = NULL;
@@ -264,16 +257,15 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
  * fence on the inner queue -- rides the wire ring FIFO-after the ECL, so
  * it completes on the host GPU timeline after the batch; (2) arm a KMD
  * event-ring fence that fires a gate token when the host retires it at
- * that completion; (3) submit a VIOGPU_CMD_GATE{token} DMA packet on the
- * queue's kernel context.  The KMD parks the packet until the token
- * fires, so dxgkrnl's fence packets (and CPU waiters/GetCompletedValue)
- * only observe values the GPU truly reached.
+ * that completion; (3) submit a command tied to that fence on the queue's
+ * kernel context.  The kernel driver completes the command when the host
+ * signals the fence, so dxgkrnl's fence packets (and CPU
+ * waiters/GetCompletedValue) only observe values the GPU truly reached.
  */
 BOOL
 triton12QueueGate(PTRITON12_QUEUE q)
 {
-    if (!q->pDrainFence || !q->hKMContext || !q->pDev ||
-        !q->pDev->KTCallbacks.pfnSubmitCommandCb) {
+    if (!q->pDrainFence || !q->hKMContext || !q->pDev) {
         static LONG miss;
         if (miss < 4) { InterlockedIncrement(&miss);
             TR_LOG("12.QueueGate: UNGATED queue %p (no fence/ctx/cb)", (void *)q); }
@@ -297,42 +289,20 @@ triton12QueueGate(PTRITON12_QUEUE q)
         return FALSE;
     }
 
-    /* GATE packet: VIOGPU_COMMAND_HDR + token, carried by value in the
-     * submission's private data (the KMD's mirror path; GPU VAs are not
-     * CPU-mappable, and the packet needs no DMA content). */
-    VIOGPU_DMA_PRIVATE priv;
-    memset(&priv, 0, sizeof(priv));
-    priv.magic = VIOGPU_DMA_PRIV_MAGIC;
-    priv.bodySize = sizeof(VIOGPU_COMMAND_HDR) + sizeof(UINT64);
-    VIOGPU_COMMAND_HDR *hdr = (VIOGPU_COMMAND_HDR *)priv.body;
-    hdr->type = VIOGPU_CMD_GATE;
-    hdr->size = sizeof(UINT64);
-    hdr->flags = 0;
-    hdr->ring_idx = 0;
-    memcpy(priv.body + sizeof(VIOGPU_COMMAND_HDR), &kmdToken, sizeof(UINT64));
-
-    D3DDDICB_SUBMITCOMMAND sub;
-    memset(&sub, 0, sizeof(sub));
-    /* A zero-length submission never becomes a real packet on the
-     * context queue -- dxgkrnl then sees the context idle at the app's
-     * queue::Signal and CPU-writes the monitored-fence value instantly,
-     * bypassing the gate entirely.  Point Commands at the KMD's shmem
-     * window base -- a GPU VA reserved in every process -- with a
-     * nominal length: the KMD never dereferences it. */
-    sub.Commands = 0x700000000ull;
-    sub.CommandLength = 64;
-    sub.BroadcastContextCount = 1;
-    sub.BroadcastContext[0] = q->hKMContext;
-    sub.pPrivateDriverData = &priv;
-    sub.PrivateDriverDataSize = sizeof(priv);
-
-    hr = q->pDev->KTCallbacks.pfnSubmitCommandCb(q->pDev->hRTDevice.handle,
-                                                 &sub);
-    if (FAILED(hr)) {
+    /* The gate itself: a command of the queue's kernel context which the
+     * kernel driver completes when the host signals the fence the arm
+     * submitted.  What dxgkrnl queues on the context after it (the
+     * monitored-fence signals of the runtime, a present) runs then. */
+    const struct wddm_exec_context_virtual ctx = {
+        .d3d = (uintptr_t)q->hKMContext,
+    };
+    NTSTATUS status = wddm_virtgpu_submit_fence(q->pDev->Km.pWddm, &ctx,
+                                                kmdToken, NULL, 0);
+    if (!NT_SUCCESS(status)) {
         static LONG subFail;
         if (subFail < 8) { InterlockedIncrement(&subFail);
-            TR_LOG("12.QueueGate: SubmitCommandCb FAILED 0x%08lx -- fences "
-                   "will run EARLY for this batch", (unsigned long)hr); }
+            TR_LOG("12.QueueGate: fence command FAILED 0x%08lx -- fences "
+                   "will run EARLY for this batch", (unsigned long)status); }
         return FALSE;
     }
     static LONG gateOk;

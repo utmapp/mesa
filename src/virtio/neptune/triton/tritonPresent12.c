@@ -7,8 +7,7 @@
  * with the backbuffer's shared-blob KM allocation and the presenting
  * queue's kernel context.  Presentable committed resources (PRIMARY
  * heap flag) get their KM allocation via the same shared-bridge blob
- * export + pfnAllocateCb flow as Triton D3D11 primaries
- * (tritonKmFillSharedExchange); the host exports its resources through
+ * export + pfnAllocateCb flow as Triton D3D11 primaries; the host exports its resources through
  * ID3D12Device::CreateSharedHandle natively.
  */
 
@@ -22,7 +21,6 @@
 #include "npt_common.h"   /* npt_log: stderr mirrors for rare present-path
                            * failures, so launcher-spawned games (no ODS
                            * listener) still leave evidence */
-#include "tritonPresentTiming.h"
 
 void
 triton12DeallocateKM(PTRITON12_DEVICE p, HANDLE hRTResource,
@@ -61,8 +59,6 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     if (!p->pUMCallbacks || !p->pUMCallbacks->pfnAllocateCb || !pSurf)
         return FALSE;
 
-    tritonKmEnsureRuntimeCtx(&p->Km);
-
     TRITON_KM_SHARED_DESC d;
     memset(&d, 0, sizeof(d));
     d.Width          = r->Desc.Width;
@@ -78,14 +74,17 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     d.CpuAccessFlags = 0;
     d.MiscFlags      = D3D11_RESOURCE_MISC_SHARED;
 
-    VIOGPU_CREATE_ALLOCATION_EXCHANGE ax;
-    if (!tritonKmFillSharedExchange(&ax, pSurf, &d, primary))
+    TRITON_ALLOC_PRIVATE ap;
+    if (!tritonKmFillSharedAlloc(&ap, pSurf, &d, primary))
         return FALSE;
+    const VIRTIO_WDDM_CreateResource resPriv = {
+        .tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG,
+    };
 
     D3D12DDI_ALLOCATION_INFO_0022 ai;
     memset(&ai, 0, sizeof(ai));
-    ai.pPrivateDriverData    = &ax;
-    ai.PrivateDriverDataSize = sizeof(ax);
+    ai.pPrivateDriverData    = &ap;
+    ai.PrivateDriverDataSize = sizeof(ap);
     if (primary) {
         ai.Flags = D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY;
         /* The D3D12 runtime names no video present source for a resource
@@ -96,6 +95,8 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
 
     D3D12DDICB_ALLOCATE_0022 cb;
     memset(&cb, 0, sizeof(cb));
+    cb.pPrivateDriverData    = &resPriv;
+    cb.PrivateDriverDataSize = sizeof(resPriv);
     cb.hResource        = r->hRTResource.handle;
     cb.NumAllocations   = 1;
     cb.pAllocationInfo  = &ai;
@@ -131,24 +132,12 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     ReleaseSRWLockExclusive(&p->KmAllocLock);
     tritonKmRequestResidency(&p->Km, ai.hAllocation);
     TR_LOG_HOT("12.shared: exporter blob_id=0x%llx alloc=0x%x %llux%u primary=%d",
-           (unsigned long long)ax.OptionsShared.blob_id, ai.hAllocation,
+           (unsigned long long)ap.Kmd.base.blob.id, ai.hAllocation,
            (unsigned long long)r->Desc.Width, r->Desc.Height, primary);
     return TRUE;
 }
 
 /* ---------- residency-only KM allocation ---------- */
-
-/* Unique-per-live-allocation cookie (virtio_wddm_uapi.h): pid<<32 | counter keeps
- * bits 62/63 clear for the KMD's namespaces; bit 31 of the counter word
- * separates this minter from the transport's (npt_mint_alloc_cookie) in
- * the same process. */
-static ULONGLONG
-t12MintAllocCookie(void)
-{
-    static volatile LONG counter;
-    return ((ULONGLONG)GetCurrentProcessId() << 32) | 0x80000000ull |
-           ((ULONG)InterlockedIncrement(&counter) & 0x7fffffffu);
-}
 
 D3DKMT_HANDLE
 triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource)
@@ -158,47 +147,13 @@ triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource)
     if (!p->pUMCallbacks || !p->pUMCallbacks->pfnAllocateCb)
         return 0;
 
-    tritonKmEnsureRuntimeCtx(&p->Km);
-
-    /* The EX form carries a lookup cookie, which is the only way the KMD
-     * pairs this allocation's in-create open with the right object: a
-     * plain exchange falls back to its KMT-handle map, and dxgkrnl reuses
-     * handle values while a deferred-release allocation still owns the
-     * old binding, so the open lands on the wrong, still-live allocation
-     * and its eventual teardown frees the device-allocation dxgkrnl holds
-     * for this one (bugcheck 0x3B in VioGpu3DCloseAllocation).  Thousands
-     * of these come and go per frame, which is what makes the reuse
-     * window real. */
-    VIOGPU_CREATE_ALLOCATION_EXCHANGE_EX ax;
-    memset(&ax, 0, sizeof(ax));
-    ax.Base.Type = VIOGPU_RESOURCE_TYPE_BLOB;
-    /* RESIDENCY_ONLY keeps the KMD from minting a res_id or creating a host
-     * resource for this allocation; one page of guest address space is the
-     * whole cost, and nothing ever renders with it. */
-    ax.Base.OptionsBlob.blob_mem   = VIOGPU_BLOB_MEM_GUEST;
-    ax.Base.OptionsBlob.blob_flags = VIOGPU_BLOB_FLAG_RESIDENCY_ONLY;
-    ax.Base.OptionsBlob.blob_id    = 0;
-    ax.Base.Size                   = 4096;
-    ax.LookupCookie                = t12MintAllocCookie();
-
-    D3D12DDI_ALLOCATION_INFO_0022 ai;
-    memset(&ai, 0, sizeof(ai));
-    ai.pPrivateDriverData    = &ax;
-    ai.PrivateDriverDataSize = sizeof(ax);
-
-    D3D12DDICB_ALLOCATE_0022 cb;
-    memset(&cb, 0, sizeof(cb));
-    cb.hResource       = hRTResource;
-    cb.NumAllocations  = 1;
-    cb.pAllocationInfo = &ai;
-
-    HRESULT hr = p->pUMCallbacks->pfnAllocateCb(p->hRTDevice, &cb);
-    if (FAILED(hr) || !ai.hAllocation) {
-        TR_LOG("12.residency: pfnAllocateCb failed hr=0x%08lx",
-               (unsigned long)hr);
-        return 0;
-    }
-    return ai.hAllocation;
+    /* TODO: the kernel driver has no allocation without a host resource
+     * yet (the C++ driver's VIOGPU_BLOB_FLAG_RESIDENCY_ONLY).  Without a
+     * placeholder the runtime's residency calls for the resource fail. */
+    static LONG seen;
+    if (InterlockedExchange(&seen, 1) == 0)
+        TR_LOG("12.residency: no placeholder allocations on this kernel driver");
+    return 0;
 }
 
 BOOL
@@ -264,57 +219,9 @@ triton12InstallPresentDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
 
 /* ---------- list-table pfnPresent ---------- */
 
-/* Present-stage timing (NPT_DEBUG=present_timing), reported every
- * TRITON12_PT_REPORT presents: sig (Signal + completed-value read), arm
- * (SetEventOnCompletion, including the SUBMIT_PRESENT_FENCE escape its
- * override issues), wait (the value poll), plus how many presents found the
- * value already complete, how many the KMD gated, how many hit the deadline,
- * and the largest single wait.  The clock and the enable are shared with the
- * D3D11 path in tritonPresentTiming.h. */
-#define TRITON12_PT_REPORT 256
-
-static struct {
-    LONG64 n, already, gated, timeouts, sig_us, arm_us, wait_us, wait_max_us;
-} g_pt12;
-
-static void
-t12PtAccount(double sig, double arm, double wait, BOOL already, BOOL gated,
-             BOOL timedOut)
-{
-    if (!NPT_DEBUG(PRESENT_TIMING))
-        return;
-    InterlockedAdd64(&g_pt12.sig_us, (LONG64)sig);
-    InterlockedAdd64(&g_pt12.arm_us, (LONG64)arm);
-    InterlockedAdd64(&g_pt12.wait_us, (LONG64)wait);
-    if (already)
-        InterlockedIncrement64(&g_pt12.already);
-    if (gated)
-        InterlockedIncrement64(&g_pt12.gated);
-    if (timedOut)
-        InterlockedIncrement64(&g_pt12.timeouts);
-    triton_pt_max(&g_pt12.wait_max_us, (LONG64)wait);
-    LONG64 n = InterlockedIncrement64(&g_pt12.n);
-    if (n % TRITON12_PT_REPORT == 0) {
-        LONG64 sigT  = InterlockedExchange64(&g_pt12.sig_us, 0);
-        LONG64 armT  = InterlockedExchange64(&g_pt12.arm_us, 0);
-        LONG64 waitT = InterlockedExchange64(&g_pt12.wait_us, 0);
-        LONG64 alr   = InterlockedExchange64(&g_pt12.already, 0);
-        LONG64 gat   = InterlockedExchange64(&g_pt12.gated, 0);
-        LONG64 to    = InterlockedExchange64(&g_pt12.timeouts, 0);
-        LONG64 wmax  = InterlockedExchange64(&g_pt12.wait_max_us, 0);
-        TR_LOG("12.PT n=%lld avg_us sig=%lld arm=%lld wait=%lld "
-               "wait_max=%lld already=%lld gated=%lld timeouts=%lld /%d",
-               n, sigT / TRITON12_PT_REPORT, armT / TRITON12_PT_REPORT,
-               waitT / TRITON12_PT_REPORT, wmax, alr, gat, to,
-               TRITON12_PT_REPORT);
-    }
-}
-
 /* Wait until the drain fence reaches v, polling its completed value on the
  * queue's high-resolution 1 ms slices (Sleep(1) quantizes to the process
- * timer resolution).  No completion event is registered: the
- * SUBMIT_PRESENT_FENCE escape behind SetEventOnCompletion stamps this
- * thread's present token, which only the flip arm in t12Present may do.
+ * timer resolution); this is only the fallback where no gate can be had.
  * Returns FALSE when the deadline passes first. */
 static BOOL
 t12PollDrain(PTRITON12_QUEUE q, UINT64 v, DWORD timeoutMs)
@@ -588,123 +495,29 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
         }
     }
 
-    /* A blt present is not gated here.  Its kernel packet never consumes
-     * the thread token the arm stamps (the KMD parks only flip packets on
-     * it), so arming would leave a stale stamp on this thread for a later
-     * flip to consume, and the frame's last writes sit in the open list
-     * the runtime executes between this DDI and the kernel present, after
-     * any arm issued now.  Its order comes from the queue gate instead:
-     * that ExecuteCommandLists submits a gate packet parked until the GPU
-     * has retired the list, and the KMD runs one DMA packet at a time, so
-     * the blt packet's host copy cannot start before the frame is done.
+    /* The runtime submits the kernel present on the queue's kernel context
+     * (pOut->hContext) when this returns.
      *
-     * Arm the render->flip token for this frame, then wait for it.
+     * A blt present needs nothing more here: the frame's last writes sit in
+     * the open list the runtime executes between this DDI and the kernel
+     * present, and that ExecuteCommandLists submits a gate behind which
+     * the present is queued.
      *
-     * ARM.  Without this the KMD's TakeThreadToken() finds no stamp for the
-     * flip that follows, gates it on token 0 -- which always reads retired --
-     * and promotes the scanout immediately.  The D3D11 path arms the same
-     * token (tritonPresentFlushAndGate in tritonDxgi.c).
-     *
-     * Pairing is per-thread: the runtime calls pfnPresentCb on THIS thread
-     * as soon as this DDI returns and DxgkDdiPresent runs synchronously in
-     * it, so the arm issued here is the stamp that flip consumes (see the
-     * token block in viogpu_adapter.h).
-     *
-     * WAIT.  Arming alone is not enough for a windowed title, because it is
-     * DWM-composited rather than direct-scanout: every scanout carries the
-     * desktop primary, never the workload's own surface.  The consumer of
-     * this backbuffer is dwm.exe sampling it as a shared texture from another
-     * process, and the frame-ready signal it acts on is pfnPresentCb itself,
-     * so no scanout-side gate can order that handoff.  The producer must not
-     * report the frame until the GPU has finished it -- the same conclusion
-     * the D3D11 path reached for composited surfaces.
-     *
-     * Completion is judged solely by GetCompletedValue -- a per-fence
-     * feedback-slot read the host publishes on a ~100 us cadence, the same
-     * contract as the D3D11 gate in tritonPresentFlushAndGate.  The KMD
-     * completion event is only a wake hint: its delivery chain (host SEOC ->
-     * eventfd -> sync worker -> virtio -> DPC -> waiter pool -> SetEvent)
-     * carries a multi-ms floor, which polling the value on 1 ms slices
-     * undercuts.  The wait is bounded so a lost completion degrades to a
-     * late frame rather than a hung present. */
-    if (!blt && q->pQueue && q->pDrainFence && q->hPresentArmEvent) {
-        UINT64 v;
-        const double t0 = TRITON_PT_NOW();
-        HRESULT shr = t12DrainSignal(q, &v);
-        HRESULT ehr = shr;
-        UINT64 done = SUCCEEDED(shr)
-            ? ID3D12Fence_GetCompletedValue(q->pDrainFence) : v;
-        double t1 = TRITON_PT_NOW();
-        double t2 = t1;
-        BOOL already = TRUE, gated = FALSE, timedOut = FALSE;
-        if (SUCCEEDED(shr) && done < v) {
-            already = FALSE;
-            /* Drain a stale fire first: waits below exit on the VALUE with
-             * their one-shot registration still outstanding, and that late
-             * fire leaves this auto-reset event signalled for someone else's
-             * frame -- the exact pooled-event bug the D3D11 gate hit.  The
-             * event is only armed/waited from this queue's present, so a
-             * 0-timeout drain is safe. */
-            WaitForSingleObject(q->hPresentArmEvent, 0);
-            ehr = ID3D12Fence_SetEventOnCompletion(q->pDrainFence, v,
-                                                   q->hPresentArmEvent);
-            t2 = TRITON_PT_NOW();
-            /* Packet gate: ask the KMD to park the flip present's own DMA
-             * packet on the token the arm just stamped, so the frame-ready
-             * signal dxgkrnl/DWM key on stays GPU-true while this thread
-             * returns and keeps building the next frame.  NOT_FOUND (no
-             * stamp: the arm hit its fast path, or an older KMD) falls back
-             * to the CPU wait below for this frame. */
-            if (SUCCEEDED(ehr) && q->pDev) {
-                VIOGPU_ESCAPE esc;
-                memset(&esc, 0, sizeof(esc));
-                esc.Type = VIOGPU_PRESENT_GATE_HINT;
-                esc.DataLength = 0;
-                gated = SUCCEEDED(tritonKmEscape(&q->pDev->Km, &esc));
-            }
-            const ULONGLONG deadline = GetTickCount64() + 1000;
-            while (!gated && SUCCEEDED(ehr) &&
-                   ID3D12Fence_GetCompletedValue(q->pDrainFence) < v) {
-                if (GetTickCount64() >= deadline) {
-                    timedOut = TRUE;
-                    break;
-                }
-                /* Wake on the completion event or the 1 ms slice, whichever
-                 * lands first.  The 5 ms cap is a backstop for a swallowed
-                 * timer set; a stale timer fire only costs one extra value
-                 * check. */
-                if (q->hPresentPaceTimer) {
-                    LARGE_INTEGER due;
-                    due.QuadPart = -10000;   /* 1 ms, relative */
-                    HANDLE hs[2] = { q->hPresentArmEvent,
-                                     q->hPresentPaceTimer };
-                    if (SetWaitableTimer(q->hPresentPaceTimer, &due, 0, NULL,
-                                         NULL, FALSE))
-                        WaitForMultipleObjects(2, hs, FALSE, 5);
-                    else
-                        WaitForSingleObject(q->hPresentArmEvent, 1);
-                } else {
-                    WaitForSingleObject(q->hPresentArmEvent, 1);
-                }
-            }
-        }
-        t12PtAccount(t1 - t0, t2 - t1, TRITON_PT_NOW() - t2, already, gated,
-                     timedOut);
-        if (n <= 8 || (n & 255) == 0 || timedOut)
-            TR_LOG("12.PresentArm #%ld: tid=%lu v=%llu signal=0x%08lx "
-                   "arm=0x%08lx already=%d gated=%d%s", (long)n,
-                   GetCurrentThreadId(), (unsigned long long)v,
-                   (unsigned long)shr, (unsigned long)ehr, (int)already,
-                   (int)gated,
-                   timedOut ? " DEADLINE (presented anyway)" : "");
-        if (timedOut)
-            npt_log("present arm DEADLINE #%ld v=%llu done=%llu gated=%d",
-                    (long)n, (unsigned long long)v,
+     * A flip present gets a gate of its own now, so that the scheduler
+     * holds the flip, and the frame-ready signal DWM acts on for a
+     * composited window, until the GPU has finished what this queue was
+     * given.  This thread does not wait.  Only where the gate cannot be had
+     * does it wait here for the drain value, with a bound, so that a lost
+     * completion is a late frame and not a hung present. */
+    if (!blt && q->pQueue && q->pDrainFence) {
+        if (!triton12QueueGate(q) &&
+            !t12PollDrain(q, t12Load64(&q->DrainVisible), 1000))
+            npt_log("present: flip frame not done after 1s (v=%llu "
+                    "done=%llu); presenting anyway",
+                    (unsigned long long)t12Load64(&q->DrainVisible),
                     (unsigned long long)
-                        ID3D12Fence_GetCompletedValue(q->pDrainFence),
-                    (int)gated);
+                        ID3D12Fence_GetCompletedValue(q->pDrainFence));
     }
-
     if (n <= 8 || (n & 255) == 0)
         TR_LOG("12.Present #%ld: src=0x%x dst=0x%x ctx=%p surfaces=%u "
                "flipInterval=%d", (long)n,

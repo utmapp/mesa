@@ -26,6 +26,9 @@ struct triton_host_caps12;
 typedef struct TRITON12_ADAPTER
 {
     D3D12DDI_HRTADAPTER     hRTAdapter;
+    /* A copy: OpenAdapter's argument block is only an input. */
+    D3DDDI_ADAPTERCALLBACKS AdapterCallbacks;
+    CONST D3DDDI_ADAPTERCALLBACKS *pAdapterCallbacks;
     /* Runtime handles of the filled COMMAND_LIST_3D tables (num=0
      * direct, num=1 bundle), captured in pfnFillDDITable.
      * pfnCreateCommandList must hand the right one back through
@@ -40,9 +43,10 @@ typedef struct TRITON12_ADAPTER
      * GetCaps; every host-backed cap answer translates out of it. */
     INIT_ONCE               HostCapsOnce;
     struct triton_host_caps12 *pHostCaps12;
-    /* The inner device the snapshot stood up.  The first CreateDevice
-     * adopts it instead of creating the same device again; CloseAdapter
-     * releases it otherwise. */
+    /* The device the snapshot stood up.  No device adopts it, but it keeps
+     * the process's own transport up until CloseAdapter, which a later
+     * adapter's snapshot reuses: releasing it at once made each D3D12
+     * device creation ~85 ms slower (D3DMetal). */
     ID3D12Device           *pCapsDev;
     /* Whether a texture on a CPU-visible custom heap can be given a CPU
      * address: the host backend takes the ROW_MAJOR layout, the only one
@@ -57,6 +61,11 @@ typedef struct TRITON12_ADAPTER
  * bounds the registry walk; overflow degrades to "not ordered against the
  * extras", never to incorrect behaviour. */
 #define TRITON12_MAX_QUEUES 16
+
+/* Nodes of the kernel driver for the queues' virtual contexts.  Its nodes
+ * 3..63 are for virtual contexts; the Neptune transport uses the first. */
+#define TRITON12_QUEUE_NODE_FIRST 8
+#define TRITON12_QUEUE_NODE_COUNT 56
 
 struct npt_ring;
 
@@ -111,6 +120,7 @@ typedef struct TRITON12_DEVICE
     BOOL                         QueueLockInit;
     struct TRITON12_QUEUE       *Queues[TRITON12_MAX_QUEUES];
     UINT                         QueueCount;
+    volatile LONG                QueueNodeNext;
 
     /* ---- tile-mapping decode edge (see t12UpdateTileMappings) ----
      *
@@ -238,12 +248,6 @@ typedef struct TRITON12_QUEUE
      * actually sent: a Wait on a value whose Signal is not yet in the
      * ring is never resolved by the host's in-order submission. */
     UINT64                       DrainVisible;
-    /* Auto-reset event the present-fence arm in t12Present waits on, so the
-     * frame is not reported to the compositor until the GPU has finished it.
-     * One per queue rather than one per frame -- each arm mints its own
-     * single-use proxy token, so reusing the handle is safe, and a
-     * per-present CreateEvent would churn a handle on every frame. */
-    HANDLE                       hPresentArmEvent;
     /* High-resolution 1 ms slice timer for the present wait.  The drain
      * fence's completed value is published through its feedback slot on a
      * ~100 us host cadence -- a faster path than the KMD completion event

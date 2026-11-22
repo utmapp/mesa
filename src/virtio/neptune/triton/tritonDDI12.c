@@ -28,6 +28,65 @@ npt_d3d12_create_device_internal(IUnknown *pAdapter,
                                  REFIID riid,
                                  void **ppDevice);
 
+HRESULT
+npt_d3d12_create_device_ddi(const struct npt_wddm_runtime *rt,
+                            D3D_FEATURE_LEVEL MinimumFeatureLevel,
+                            REFIID riid,
+                            void **ppDevice);
+
+/* The Neptune transport runs on the runtime's kernel device and creates
+ * allocations of its own on it (its shared memory).  For those the D3D12
+ * runtime has only the core layer's callbacks: see wddm_d3dddi_hooks. */
+static HRESULT
+t12KmAllocate(void *data, D3DDDICB_ALLOCATE *pAlloc)
+{
+    PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
+    if (!p->pUMCallbacks || !p->pUMCallbacks->pfnAllocateCb ||
+        pAlloc->NumAllocations != 1 || !pAlloc->pAllocationInfo)
+        return E_NOTIMPL;
+
+    D3DDDI_ALLOCATIONINFO *in = pAlloc->pAllocationInfo;
+    D3D12DDI_ALLOCATION_INFO_0022 ai;
+    memset(&ai, 0, sizeof(ai));
+    ai.pSystemMem            = in->pSystemMem;
+    ai.pPrivateDriverData    = in->pPrivateDriverData;
+    ai.PrivateDriverDataSize = in->PrivateDriverDataSize;
+    if (in->Flags.Primary) {
+        ai.VidPnSourceId = in->VidPnSourceId;
+        ai.Flags = D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY;
+    }
+
+    D3D12DDICB_ALLOCATE_0022 cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.pPrivateDriverData    = pAlloc->pPrivateDriverData;
+    cb.PrivateDriverDataSize = pAlloc->PrivateDriverDataSize;
+    cb.hResource             = pAlloc->hResource;
+    cb.NumAllocations        = 1;
+    cb.pAllocationInfo       = &ai;
+
+    HRESULT hr = p->pUMCallbacks->pfnAllocateCb(p->hRTDevice, &cb);
+    if (SUCCEEDED(hr)) {
+        in->hAllocation     = ai.hAllocation;
+        pAlloc->hKMResource = cb.hKMResource;
+    }
+    return hr;
+}
+
+static HRESULT
+t12KmDeallocate(void *data, const D3DDDICB_DEALLOCATE *pDealloc)
+{
+    PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
+    if (!p->pUMCallbacks || !p->pUMCallbacks->pfnDeallocateCb)
+        return E_NOTIMPL;
+
+    D3D12DDICB_DEALLOCATE_0022 da;
+    memset(&da, 0, sizeof(da));
+    da.hResource      = pDealloc->hResource;
+    da.NumAllocations = pDealloc->NumAllocations;
+    da.HandleList     = pDealloc->HandleList;
+    return p->pUMCallbacks->pfnDeallocateCb(p->hRTDevice, &da);
+}
+
 /* ---------- adapter funcs ---------- */
 
 static SIZE_T APIENTRY
@@ -57,27 +116,31 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     p->hRTDevice    = pArgs->hRTDevice;
     p->KTCallbacks  = *pArgs->pKTCallbacks;
     tritonKmInit(&p->Km, pAdapter->hRTAdapter.handle, pArgs->hRTDevice.handle,
-                 &p->KTCallbacks);
+                 pAdapter->pAdapterCallbacks, &p->KTCallbacks);
     p->pUMCallbacks = pArgs->p12UMCallbacks_0022;
+    p->Km.Runtime.hooks = (struct wddm_d3dddi_hooks){
+        .data       = p,
+        .allocate   = t12KmAllocate,
+        .deallocate = t12KmDeallocate,
+    };
 
-    /* The caps snapshot (GetCaps) already stood up this exact device;
-     * adopt it rather than create a second host device.  A later
-     * CreateDevice on the same adapter creates its own. */
-    ID3D12Device *dev = (ID3D12Device *)InterlockedExchangePointer(
-        (PVOID volatile *)&pAdapter->pCapsDev, NULL);
-    if (dev) {
-        TR_LOG("12.CreateDevice: adopting the caps-snapshot device (%p)",
-               (void *)dev);
-    } else {
-        HRESULT hr = npt_d3d12_create_device_internal(
-            NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev);
-        if (FAILED(hr)) {
-            TR_LOG("12.CreateDevice: inner device create failed 0x%08lx",
-                   (unsigned long)hr);
-            return hr;
-        }
-        TR_LOG("12.CreateDevice: inner Neptune ID3D12Device up (%p)", (void *)dev);
+    /* The host device, on a Neptune transport of its own which runs on the
+     * runtime's kernel device: the queues' kernel contexts, the allocations
+     * which are presented and the transport's fences are then all of one
+     * kernel device, which is what lets the scheduler order them.  The
+     * device the caps snapshot made runs on the process's transport and is
+     * not adopted. */
+    ID3D12Device *dev = NULL;
+    HRESULT hr = npt_d3d12_create_device_ddi(
+        &p->Km.Runtime, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device,
+        (void **)&dev);
+    if (FAILED(hr) || !dev) {
+        TR_LOG("12.CreateDevice: inner device create failed 0x%08lx",
+               (unsigned long)hr);
+        tritonKmDestroy(&p->Km);
+        return FAILED(hr) ? hr : E_FAIL;
     }
+    TR_LOG("12.CreateDevice: inner Neptune ID3D12Device up (%p)", (void *)dev);
     p->pDev = dev;
 
     /* Host tiled-resource support, which picks the reserved-resource
@@ -211,8 +274,6 @@ triton12HostCapsInit(PINIT_ONCE once, PVOID param, PVOID *ctx)
         dev && npt_d3d12_host_takes_row_major_texture(dev);
     TR_LOG("caps[d3d12]: textures on CPU-visible heaps %s",
            pAdapter->CpuVisibleTextures ? "ROW_MAJOR" : "opaque");
-    /* Published only once the probe above is done with it: CreateDevice
-     * adopts pCapsDev without waiting for this snapshot. */
     pAdapter->pCapsDev = dev;
     pAdapter->pHostCaps12 = s;
     return TRUE;
@@ -1410,6 +1471,8 @@ HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPENADAPTER *pOpenData)
         return E_OUTOFMEMORY;
 
     pAdapter->hRTAdapter  = pOpenData->hRTAdapter;
+    pAdapter->AdapterCallbacks  = *pOpenData->pAdapterCallbacks;
+    pAdapter->pAdapterCallbacks = &pAdapter->AdapterCallbacks;
 
     /* Latch the host capset bits: every host-backend-dependent cap
      * answer (SM6/DXIL, FL 12_0) gates on them. */
