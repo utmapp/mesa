@@ -101,24 +101,6 @@ tritonDestroyQuery(D3D10DDI_HDEVICE hDev, D3D10DDI_HQUERY hQuery)
 }
 
 void APIENTRY
-tritonQueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_QUERY  q  = (PTRITON_QUERY)(hQuery.pDrvPrivate);
-    if (!pD || !q || !q->pQuery) return;
-    ID3D11DeviceContext1_Begin(pD->pCtx1, (ID3D11Asynchronous *)q->pQuery);
-}
-
-void APIENTRY
-tritonQueryEnd(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_QUERY  q  = (PTRITON_QUERY)(hQuery.pDrvPrivate);
-    if (!pD || !q || !q->pQuery) return;
-    ID3D11DeviceContext1_End(pD->pCtx1, (ID3D11Asynchronous *)q->pQuery);
-}
-
-void APIENTRY
 tritonQueryGetData(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery,
                    VOID *pData, UINT DataSize, UINT Flags)
 {
@@ -145,16 +127,6 @@ tritonQueryGetData(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery,
         tritonSetError(pD, DXGI_DDI_ERR_WASSTILLDRAWING);
     else if (FAILED(hr))
         tritonSetError(pD, D3DDDIERR_DEVICEREMOVED);
-}
-
-void APIENTRY
-tritonSetPredication(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hPred, BOOL PredicateValue)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_QUERY  q  = hPred.pDrvPrivate ? (PTRITON_QUERY)(hPred.pDrvPrivate) : NULL;
-    if (!pD) return;
-    ID3D11DeviceContext1_SetPredication(pD->pCtx1,
-        q ? (ID3D11Predicate *)q->pQuery : NULL, PredicateValue);
 }
 
 /* ---------- Format / multisample / counter checks ---------- */

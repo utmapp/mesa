@@ -12,6 +12,7 @@
  */
 
 #include "triton.h"
+#include "tritonDdiGen.h"
 #include "triton_log.h"
 /* npt_log for the DestroyDevice drain timeout: unbuffered WriteFile, so the
  * report survives a run with no debugger attached and output redirected. */

@@ -7,7 +7,7 @@ take, and the unwrapping of the handles.
 
     triton_ddi_gen.py --outdir DIR
 
-writes tritonUnwrap.h, tritonConvert.h and tritonDdiGen.c.  The entry points
+writes tritonUnwrap.h, tritonConvert.h, tritonDdiGen.h and tritonDdiGen.c.  The entry points
 are written in the macros of tritonDdiMacros.h.  What cannot be described here
 (creating and opening resources, shaders, queries, presentation) stays
 hand-written, and may still use the generated conversions.
@@ -32,6 +32,8 @@ UNWRAPS = [
     ("D3D10DDI_HSHADERRESOURCEVIEW", "ID3D11ShaderResourceView", "TRITON_SRVIEW", "p->pSRV", True),
     ("D3D11DDI_HUNORDEREDACCESSVIEW", "ID3D11UnorderedAccessView", "TRITON_UAVIEW", "p->pUAV", True),
     ("D3D10DDI_HSAMPLER", "ID3D11SamplerState", "TRITON_SAMPLER", "p->pState", True),
+    ("D3D10DDI_HQUERY", "ID3D11Asynchronous", "TRITON_QUERY", "(ID3D11Asynchronous *)p->pQuery", True),
+    ("D3D10DDI_HQUERY", "ID3D11Predicate", "TRITON_QUERY", "(ID3D11Predicate *)p->pQuery", True),
 ]
 
 # ---------------------------------------------------------------------------
@@ -42,6 +44,7 @@ STRUCTS = {
     "VIEWPORT": ("D3D10_DDI", "D3D11",
                  ["TopLeftX", "TopLeftY", "Width", "Height", "MinDepth", "MaxDepth"]),
     "RECT": ("D3D10_DDI", "D3D11", ["left", "top", "right", "bottom"]),
+    "BOX": ("D3D10_DDI", "D3D11", ["left", "top", "front", "right", "bottom", "back"]),
 }
 
 # ---------------------------------------------------------------------------
@@ -51,6 +54,7 @@ STRUCTS = {
 #   ("unused", arg)
 #   ("skip_if", condition, comment)         leave when the condition holds
 #   ("convert_many", SUFFIX, in, out, count, max)
+#   ("convert_opt", SUFFIX, in, out)        in may be NULL; out is a pointer or NULL
 #   ("unwrap", HANDLE_TYPE, OUT_TYPE, in, out)
 #   ("unwrap_many", HANDLE_TYPE, OUT_TYPE, in, out, count, max)   in may be NULL (unbinds)
 #   ("copy_many_or_zero", TYPE, in, out, count, max)   in may be NULL
@@ -61,6 +65,8 @@ STRUCTS = {
 HDEV = ("D3D10DDI_HDEVICE", "hDevice")
 CTX = "ID3D11DeviceContext1"
 VP_MAX = "D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE"
+# D3D11_1_DDI_COPY_FLAGS has TILEABLE, which D3D11_COPY_FLAGS does not.
+COPY_FLAGS = "CopyFlags & (D3D11_COPY_NO_OVERWRITE | D3D11_COPY_DISCARD)"
 
 FUNCS = [
     ("SetViewports",
@@ -223,6 +229,91 @@ FUNCS = [
       ("invoke", CTX, "hDevice", "CSSetUnorderedAccessViews",
        ["StartSlot", "NumViews", "Views", "pUAVInitialCounts"])]),
 
+    ("ResourceUpdateSubresourceUP",
+     [HDEV, ("D3D10DDI_HRESOURCE", "hDstResource"), ("UINT", "DstSubresource"),
+      ("const D3D10_DDI_BOX *", "pDstBox"), ("const VOID *", "pSysMemUP"),
+      ("UINT", "RowPitch"), ("UINT", "DepthPitch")],
+     [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
+      ("require", "Dst"),
+      ("convert_opt", "BOX", "pDstBox", "DstBox"),
+      ("invoke", CTX, "hDevice", "UpdateSubresource",
+       ["Dst", "DstSubresource", "DstBox", "pSysMemUP", "RowPitch", "DepthPitch"])]),
+
+    ("ResourceUpdateSubresourceUP_11_1",
+     [HDEV, ("D3D10DDI_HRESOURCE", "hDstResource"), ("UINT", "DstSubresource"),
+      ("const D3D10_DDI_BOX *", "pDstBox"), ("const VOID *", "pSysMemUP"),
+      ("UINT", "RowPitch"), ("UINT", "DepthPitch"), ("UINT", "CopyFlags")],
+     [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
+      ("require", "Dst"),
+      ("convert_opt", "BOX", "pDstBox", "DstBox"),
+      ("invoke", CTX, "hDevice", "UpdateSubresource1",
+       ["Dst", "DstSubresource", "DstBox", "pSysMemUP", "RowPitch", "DepthPitch",
+        COPY_FLAGS])]),
+
+    ("ResourceCopy",
+     [HDEV, ("D3D10DDI_HRESOURCE", "hDstResource"), ("D3D10DDI_HRESOURCE", "hSrcResource")],
+     [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
+      ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
+      ("require", "Dst"),
+      ("require", "Src"),
+      ("invoke", CTX, "hDevice", "CopyResource", ["Dst", "Src"])]),
+
+    ("ResourceCopyRegion",
+     [HDEV, ("D3D10DDI_HRESOURCE", "hDstResource"), ("UINT", "DstSubresource"),
+      ("UINT", "DstX"), ("UINT", "DstY"), ("UINT", "DstZ"),
+      ("D3D10DDI_HRESOURCE", "hSrcResource"), ("UINT", "SrcSubresource"),
+      ("const D3D10_DDI_BOX *", "pSrcBox")],
+     [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
+      ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
+      ("require", "Dst"),
+      ("require", "Src"),
+      ("convert_opt", "BOX", "pSrcBox", "SrcBox"),
+      ("invoke", CTX, "hDevice", "CopySubresourceRegion",
+       ["Dst", "DstSubresource", "DstX", "DstY", "DstZ", "Src", "SrcSubresource",
+        "SrcBox"])]),
+
+    ("ResourceCopyRegion_11_1",
+     [HDEV, ("D3D10DDI_HRESOURCE", "hDstResource"), ("UINT", "DstSubresource"),
+      ("UINT", "DstX"), ("UINT", "DstY"), ("UINT", "DstZ"),
+      ("D3D10DDI_HRESOURCE", "hSrcResource"), ("UINT", "SrcSubresource"),
+      ("const D3D10_DDI_BOX *", "pSrcBox"), ("UINT", "CopyFlags")],
+     [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
+      ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
+      ("require", "Dst"),
+      ("require", "Src"),
+      ("convert_opt", "BOX", "pSrcBox", "SrcBox"),
+      ("invoke", CTX, "hDevice", "CopySubresourceRegion1",
+       ["Dst", "DstSubresource", "DstX", "DstY", "DstZ", "Src", "SrcSubresource",
+        "SrcBox", COPY_FLAGS])]),
+
+    ("ResourceResolveSubresource",
+     [HDEV, ("D3D10DDI_HRESOURCE", "hDstResource"), ("UINT", "DstSubresource"),
+      ("D3D10DDI_HRESOURCE", "hSrcResource"), ("UINT", "SrcSubresource"),
+      ("DXGI_FORMAT", "ResolveFormat")],
+     [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
+      ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
+      ("require", "Dst"),
+      ("require", "Src"),
+      ("invoke", CTX, "hDevice", "ResolveSubresource",
+       ["Dst", "DstSubresource", "Src", "SrcSubresource", "ResolveFormat"])]),
+
+    ("QueryBegin",
+     [HDEV, ("D3D10DDI_HQUERY", "hQuery")],
+     [("unwrap", "D3D10DDI_HQUERY", "ID3D11Asynchronous", "hQuery", "Query"),
+      ("require", "Query"),
+      ("invoke", CTX, "hDevice", "Begin", ["Query"])]),
+
+    ("QueryEnd",
+     [HDEV, ("D3D10DDI_HQUERY", "hQuery")],
+     [("unwrap", "D3D10DDI_HQUERY", "ID3D11Asynchronous", "hQuery", "Query"),
+      ("require", "Query"),
+      ("invoke", CTX, "hDevice", "End", ["Query"])]),
+
+    ("SetPredication",
+     [HDEV, ("D3D10DDI_HQUERY", "hQuery"), ("BOOL", "PredicateValue")],
+     [("unwrap", "D3D10DDI_HQUERY", "ID3D11Predicate", "hQuery", "Predicate"),
+      ("invoke", CTX, "hDevice", "SetPredication", ["Predicate", "PredicateValue"])]),
+
     ("SetResourceMinLOD",
      [HDEV, ("D3D10DDI_HRESOURCE", "hResource"), ("FLOAT", "MinLOD")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hResource", "Resource"),
@@ -233,7 +324,30 @@ FUNCS = [
 # The same entry point for each shader stage.
 STAGES = [("Vs", "VS"), ("Ps", "PS"), ("Gs", "GS"), ("Hs", "HS"), ("Ds", "DS"), ("Cs", "CS")]
 
+CB_MAX = "D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT"
+
 for ddi, api in STAGES:
+    # The D3D10 form and the D3D11.1 form, which adds a range of constants
+    # for each buffer.
+    FUNCS.append((
+        "Cs_" + api + "_Set10",
+        [HDEV, ("UINT", "StartSlot"), ("UINT", "NumBuffers"),
+         ("const D3D10DDI_HRESOURCE *", "phBuffers")],
+        [("range", "StartSlot", "NumBuffers", CB_MAX),
+         ("unwrap_many", "D3D10DDI_HRESOURCE", "ID3D11Buffer", "phBuffers", "Buffers",
+          "NumBuffers", CB_MAX),
+         ("invoke", CTX, "hDevice", api + "SetConstantBuffers",
+          ["StartSlot", "NumBuffers", "Buffers"])]))
+    FUNCS.append((
+        "Cs_" + api + "_Set11_1",
+        [HDEV, ("UINT", "StartSlot"), ("UINT", "NumBuffers"),
+         ("const D3D10DDI_HRESOURCE *", "phBuffers"),
+         ("const UINT *", "pFirstConstant"), ("const UINT *", "pNumConstants")],
+        [("range", "StartSlot", "NumBuffers", CB_MAX),
+         ("unwrap_many", "D3D10DDI_HRESOURCE", "ID3D11Buffer", "phBuffers", "Buffers",
+          "NumBuffers", CB_MAX),
+         ("invoke", CTX, "hDevice", api + "SetConstantBuffers1",
+          ["StartSlot", "NumBuffers", "Buffers", "pFirstConstant", "pNumConstants"])]))
     FUNCS.append((
         ddi + "SetShaderResources",
         [HDEV, ("UINT", "StartSlot"), ("UINT", "NumViews"),
@@ -289,6 +403,21 @@ def gen_convert():
     return "\n".join(out)
 
 
+def decl_of(name, args):
+    return "void APIENTRY\ntriton%s(%s)" % (
+        name, ", ".join("%s%s%s" % (t, "" if t.endswith("*") else " ", n) for t, n in args))
+
+
+def gen_protos():
+    # Included where the entry points are put into the DDI tables, so that a
+    # signature which does not match the table's does not compile.
+    out = [HEADER, "#ifndef TRITON_DDI_GEN_H\n#define TRITON_DDI_GEN_H\n"]
+    for name, args, _ in FUNCS:
+        out.append(decl_of(name, args) + ";\n")
+    out.append("#endif /* TRITON_DDI_GEN_H */\n")
+    return "\n".join(out)
+
+
 def gen_funcs():
     unwrap_handles = {(h, t) for h, t, _, _, _ in UNWRAPS}
     out = [HEADER,
@@ -296,11 +425,10 @@ def gen_funcs():
            '#include "tritonDdiMacros.h"',
            '#include "tritonUnwrap.h"',
            '#include "tritonConvert.h"',
+           '#include "tritonDdiGen.h"',
            ""]
     for name, args, body in FUNCS:
-        decl = ", ".join("%s%s%s" % (t, "" if t.endswith("*") else " ", n)
-                         for t, n in args)
-        out.append("void APIENTRY\ntriton%s(%s)\n{" % (name, decl))
+        out.append(decl_of(name, args) + "\n{")
         for step in body:
             kind = step[0]
             if kind == "unused":
@@ -313,6 +441,13 @@ def gen_funcs():
                 inp, outp, _ = STRUCTS[suffix]
                 out.append("    CONVERT_MANY(%s, %s, %s, %s, %s, %s,\n                 %s);"
                            % (suffix, inp, outp, inn, outn, count, mx))
+            elif kind == "convert_opt":
+                _, suffix, inn, outn = step
+                inp, outp, _ = STRUCTS[suffix]
+                out.append("    %s_%s %s_ = { 0 };" % (outp, suffix, outn))
+                out.append("    const %s_%s *%s = NULL;" % (outp, suffix, outn))
+                out.append("    if (%s) {\n        CONVERT_DISPATCH(%s, %s, %s, %s, &%s_);\n        %s = &%s_;\n    }"
+                           % (inn, suffix, inp, outp, inn, outn, outn, outn))
             elif kind == "unwrap":
                 _, handle, typ, inn, outn = step
                 assert (handle, typ) in unwrap_handles, (handle, typ)
@@ -349,6 +484,7 @@ def main():
     a = ap.parse_args()
     for fname, text in (("tritonUnwrap.h", gen_unwrap()),
                         ("tritonConvert.h", gen_convert()),
+                        ("tritonDdiGen.h", gen_protos()),
                         ("tritonDdiGen.c", gen_funcs())):
         with open(os.path.join(a.outdir, fname), "w") as f:
             f.write(text)
