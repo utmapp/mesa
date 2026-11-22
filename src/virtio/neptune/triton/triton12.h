@@ -413,8 +413,8 @@ BOOL triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
                                 BOOL primary, ID3D12Resource *pSurf);
 
 /* Give a resource a KM allocation that names no memory, so runtime-serviced
- * residency operations accept it (see VIOGPU_BLOB_FLAG_RESIDENCY_ONLY in
- * virtio_wddm_uapi.h).  Returns FALSE when the resource already has one or the
+ * residency operations accept it (a VIRTIO_WDDM_ALLOCATE_BLOB with mem 0, no
+ * flags and no format: the kernel driver makes no host resource for it).  Returns FALSE when the resource already has one or the
  * allocation callback is unavailable. */
 BOOL triton12RegisterResidencyAlloc(PTRITON12_DEVICE p, PTRITON12_RESOURCE r);
 /* Free a KM allocation this driver minted with pfnAllocateCb (shared blob

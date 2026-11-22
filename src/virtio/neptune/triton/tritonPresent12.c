@@ -147,13 +147,43 @@ triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource)
     if (!p->pUMCallbacks || !p->pUMCallbacks->pfnAllocateCb)
         return 0;
 
-    /* TODO: the kernel driver has no allocation without a host resource
-     * yet (the C++ driver's VIOGPU_BLOB_FLAG_RESIDENCY_ONLY).  Without a
-     * placeholder the runtime's residency calls for the resource fail. */
-    static LONG seen;
-    if (InterlockedExchange(&seen, 1) == 0)
-        TR_LOG("12.residency: no placeholder allocations on this kernel driver");
-    return 0;
+    /* A blob without memory: the kernel driver makes an allocation which
+     * exists for dxgkrnl only, with no resource on the host and nothing on
+     * the wire.  One page of the segment's address space is the whole cost;
+     * thousands of these come and go while a title loads. */
+    VIRTIO_WDDM_CreateAllocation ap;
+    memset(&ap, 0, sizeof(ap));
+    ap.base.blob.tag  = VIRTIO_WDDM_ALLOCATE_BLOB_TAG;
+    ap.base.blob.size = 4096;
+    ap.modifier       = 0x00ffffffffffffffull; /* DRM_FORMAT_MOD_INVALID */
+    const VIRTIO_WDDM_CreateResource resPriv = {
+        .tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG,
+    };
+
+    D3D12DDI_ALLOCATION_INFO_0022 ai;
+    memset(&ai, 0, sizeof(ai));
+    ai.pPrivateDriverData    = &ap;
+    ai.PrivateDriverDataSize = sizeof(ap);
+
+    D3D12DDICB_ALLOCATE_0022 cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.pPrivateDriverData    = &resPriv;
+    cb.PrivateDriverDataSize = sizeof(resPriv);
+    cb.hResource       = hRTResource;
+    cb.NumAllocations  = 1;
+    cb.pAllocationInfo = &ai;
+
+    HRESULT hr = p->pUMCallbacks->pfnAllocateCb(p->hRTDevice, &cb);
+    if (FAILED(hr) || !ai.hAllocation) {
+        /* Once: thousands of creates take this path while a title loads,
+         * and a debug string per create stalls them. */
+        static LONG once;
+        if (!InterlockedExchange(&once, 1))
+            TR_LOG("12.residency: pfnAllocateCb failed hr=0x%08lx",
+                   (unsigned long)hr);
+        return 0;
+    }
+    return ai.hAllocation;
 }
 
 BOOL
@@ -451,8 +481,12 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
         }
     }
 
-    pOut->hSrcAllocation = src ? src->hKMAllocation : 0;
-    pOut->hDstAllocation = dst ? dst->hKMAllocation : 0;
+    /* A residency placeholder names no memory, and the kernel driver refuses
+     * to present it: such a surface presents nothing, as before it had one. */
+    pOut->hSrcAllocation =
+        src && !src->ResidencyOnlyAlloc ? src->hKMAllocation : 0;
+    pOut->hDstAllocation =
+        dst && !dst->ResidencyOnlyAlloc ? dst->hKMAllocation : 0;
     pOut->hContext       = q->hKMContext;
     pOut->AddedGpuWork   = FALSE;
     pOut->BackBufferMultiplicity = 1;
