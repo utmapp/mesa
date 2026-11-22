@@ -25,6 +25,15 @@ triton_src = files(
   'tritonHostCaps.c',
 )
 
+# The entry points which only convert their arguments and call the host API,
+# with the conversions and the unwrapping of handles they use.
+triton_ddi_gen = custom_target(
+  'triton_ddi_gen',
+  input : 'gen/triton_ddi_gen.py',
+  output : ['tritonUnwrap.h', 'tritonConvert.h', 'tritonDdiGen.c'],
+  command : [prog_python, '@INPUT@', '--outdir', '@OUTDIR@'],
+)
+
 triton_incs = [
   npt_incs,
   inc_winddk,
@@ -47,7 +56,7 @@ umd_version_rc = import('windows').compile_resources(
 
 libneptune_umd = shared_library(
   'neptune_umd',
-  [npt_common_src, triton_src, umd_version_rc,
+  [npt_common_src, triton_src, triton_ddi_gen, umd_version_rc,
    files('../npt_entry_d3d11.c', '../npt_entry_dxgi.c',
          '../npt_entry_d3d12.c')],
   include_directories : triton_incs,

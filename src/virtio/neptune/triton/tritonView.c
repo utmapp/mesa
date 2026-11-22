@@ -278,29 +278,6 @@ tritonDestroyRenderTargetView(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRENDERTARGETVI
 }
 
 void APIENTRY
-tritonClearRenderTargetView(D3D10DDI_HDEVICE hDevice,
-                            D3D10DDI_HRENDERTARGETVIEW hRTV,
-                            FLOAT color[4])
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_RTVIEW v  = (PTRITON_RTVIEW)(hRTV.pDrvPrivate);
-    if (!pD || !v || !v->pRTV) return;
-    ID3D11DeviceContext1_ClearRenderTargetView(pD->pCtx1, v->pRTV, color);
-}
-
-void APIENTRY
-tritonClearDepthStencilView(D3D10DDI_HDEVICE hDevice,
-                            D3D10DDI_HDEPTHSTENCILVIEW hDSV,
-                            UINT Flags, FLOAT Depth, UINT8 Stencil)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_DSVIEW v  = (PTRITON_DSVIEW)(hDSV.pDrvPrivate);
-    if (!pD || !v || !v->pDSV) return;
-    /* DDI uses identical bit layout to D3D11_CLEAR_DEPTH/_STENCIL. */
-    ID3D11DeviceContext1_ClearDepthStencilView(pD->pCtx1, v->pDSV, Flags, Depth, Stencil);
-}
-
-void APIENTRY
 tritonFlush(D3D10DDI_HDEVICE hDevice)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
@@ -787,96 +764,8 @@ tritonDestroyUAV(D3D10DDI_HDEVICE hDev, D3D11DDI_HUNORDEREDACCESSVIEW hUAV)
     v->pResource = NULL;
 }
 
-void APIENTRY
-tritonClearUAVUint(D3D10DDI_HDEVICE hDevice, D3D11DDI_HUNORDEREDACCESSVIEW hUAV,
-                   const UINT Values[4])
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_UAVIEW v  = (PTRITON_UAVIEW)(hUAV.pDrvPrivate);
-    if (!pD || !v || !v->pUAV) return;
-    ID3D11DeviceContext1_ClearUnorderedAccessViewUint(pD->pCtx1, v->pUAV, Values);
-}
-
-void APIENTRY
-tritonClearUAVFloat(D3D10DDI_HDEVICE hDevice, D3D11DDI_HUNORDEREDACCESSVIEW hUAV,
-                    const FLOAT Values[4])
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_UAVIEW v  = (PTRITON_UAVIEW)(hUAV.pDrvPrivate);
-    if (!pD || !v || !v->pUAV) return;
-    ID3D11DeviceContext1_ClearUnorderedAccessViewFloat(pD->pCtx1, v->pUAV, Values);
-}
-
-void APIENTRY
-tritonCopyStructureCount(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hDstBuffer,
-                         UINT DstAlignedByteOffset, D3D11DDI_HUNORDEREDACCESSVIEW hSrcUAV)
-{
-    PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_RESOURCE d  = (PTRITON_RESOURCE)(hDstBuffer.pDrvPrivate);
-    PTRITON_UAVIEW   v  = (PTRITON_UAVIEW)(hSrcUAV.pDrvPrivate);
-    if (!pD || !d || !v || !d->pResource || !v->pUAV) return;
-    ID3D11DeviceContext1_CopyStructureCount(
-        pD->pCtx1, (ID3D11Buffer *)d->pResource, DstAlignedByteOffset, v->pUAV);
-}
-
-/* ---------- Per-stage SRV bind ---------- */
-
-#define TR_SRV_SETTER(stage, ctx_method)                                                 \
-void APIENTRY                                                                 \
-triton ## stage ## SetShaderResources(D3D10DDI_HDEVICE hDevice, UINT Start, UINT N,      \
-                                      const D3D10DDI_HSHADERRESOURCEVIEW *ph)            \
-{                                                                                        \
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);                           \
-    if (!pD) return;                                                                     \
-    if (Start > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT ||                          \
-        N > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT - Start) return;                \
-    ID3D11ShaderResourceView *a[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {};      \
-    for (UINT i = 0; i < N; ++i) {                                                       \
-        PTRITON_SRVIEW v = ph                                                            \
-            ? (PTRITON_SRVIEW)(ph[i].pDrvPrivate)                                        \
-            : NULL;                                                                      \
-        a[i] = v ? v->pSRV : NULL;                                                       \
-    }                                                                                    \
-    ID3D11DeviceContext1_##ctx_method(pD->pCtx1, Start, N, a);                           \
-}
-
-TR_SRV_SETTER(Vs, VSSetShaderResources)
-TR_SRV_SETTER(Ps, PSSetShaderResources)
-TR_SRV_SETTER(Gs, GSSetShaderResources)
-TR_SRV_SETTER(Hs, HSSetShaderResources)
-TR_SRV_SETTER(Ds, DSSetShaderResources)
-TR_SRV_SETTER(Cs, CSSetShaderResources)
-
-#undef TR_SRV_SETTER
-
-void APIENTRY
-tritonCsSetUAVs(D3D10DDI_HDEVICE hDevice, UINT Start, UINT N,
-                const D3D11DDI_HUNORDEREDACCESSVIEW *ph, const UINT *pInitial)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD) return;
-    if (N > D3D11_1_UAV_SLOT_COUNT || Start >= D3D11_1_UAV_SLOT_COUNT ||
-        N + Start > D3D11_1_UAV_SLOT_COUNT)
-        return;
-    ID3D11UnorderedAccessView *a[D3D11_1_UAV_SLOT_COUNT] = {};
-    for (UINT i = 0; i < N; ++i) {
-        PTRITON_UAVIEW v = ph
-            ? (PTRITON_UAVIEW)(ph[i].pDrvPrivate)
-            : NULL;
-        a[i] = v ? v->pUAV : NULL;
-    }
-    ID3D11DeviceContext1_CSSetUnorderedAccessViews(pD->pCtx1, Start, N, a, pInitial);
-}
-
-void APIENTRY
-tritonGenerateMips(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADERRESOURCEVIEW hSRV)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_SRVIEW v  = (PTRITON_SRVIEW)(hSRV.pDrvPrivate);
-    if (!pD || !v || !v->pSRV) return;
-    ID3D11DeviceContext1_GenerateMips(pD->pCtx1, v->pSRV);
-}
-
+/* The clears, CopyStructureCount, GenerateMips and the binding of shader
+ * resource and unordered access views are generated: gen/triton_ddi_gen.py. */
 /* ---------- WDDM 2.0 view sizes (creates are above) ---------- */
 
 TR_CALC_PRIVATE_SIZE(tritonCalcPrivateSRVSize_WDDM2_0, TRITON_SRVIEW,
