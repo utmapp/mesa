@@ -323,10 +323,13 @@ typedef struct TRITON_RESOURCE {
      * consumers leave it 0 and release their opened allocation by
      * resource (IsOpened). */
     D3DKMT_HANDLE          hKMAllocation;
-    /* The runtime resource hKMAllocation was minted against
-     * (ALLOCATE.hResource); travels with hKMAllocation through identity
-     * rotation, since freeing it takes that handle. */
-    HANDLE                 hKMAllocResource;
+    /* An allocation was minted on this resource's runtime handle
+     * (ALLOCATE.hResource, tritonRegisterSharedBlob).  Not rotated with
+     * hKMAllocation: the runtime keeps an allocation with the resource it
+     * was minted on, and DestroyResource frees it by that resource, so it
+     * is this flag, not whichever allocation rotation left here, which says
+     * whether there is one to free. */
+    BOOL                   AllocMinted;
 
     /* TRUE when the resource is shared (creator) or opened (consumer). */
     BOOL                   IsShared;

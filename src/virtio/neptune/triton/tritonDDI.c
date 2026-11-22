@@ -831,20 +831,6 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
 
 /* ---------- pfnCreateDevice ---------- */
 
-static BOOL tritonIsCompositorProcess(void)
-{
-    WCHAR path[MAX_PATH];
-    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (!n || n >= MAX_PATH)
-        return FALSE;
-    const WCHAR *base = path;
-    for (const WCHAR *c = path; *c; c++) {
-        if (*c == L'\\' || *c == L'/')
-            base = c + 1;
-    }
-    return _wcsicmp(base, L"dwm.exe") == 0;
-}
-
 static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
                                            D3D10DDIARG_CREATEDEVICE *pArgs)
 {
@@ -868,14 +854,6 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
 
     TR_LOG("CreateDevice: Interface=0x%08x Version=0x%08x Flags=0x%08x",
            pArgs->Interface, pArgs->Version, pArgs->Flags);
-
-    /* BRING-UP: the present path of this driver is being rebuilt on the new
-     * kernel driver.  Until it can carry the desktop, the compositor is sent
-     * to the software rasterizer, as it is when no UMD is installed. */
-    if (tritonIsCompositorProcess()) {
-        TR_LOG("CreateDevice: refusing dwm.exe (bring-up)");
-        return E_FAIL;
-    }
 
     /* Install the device-funcs table for the requested interface.
      * Higher-tier fillers chain-call the lower-tier ones. */
