@@ -178,6 +178,7 @@ npt_ring_store_tail(struct npt_ring *ring)
     * on ARM, where nothing would then order it ahead of the submit path's
     * later loads.  seq_cst (STLR) publishes it promptly. */
 #if (defined(__x86_64__) || defined(__i386__)) && \
+    !defined(_M_ARM64EC) && !defined(__arm64ec__) && \
     __has_builtin(__builtin_ia32_sfence)
    __builtin_ia32_sfence();
    atomic_store_explicit(ring->tail, ring->cur, memory_order_relaxed);
@@ -216,9 +217,9 @@ npt_ring_has_space(const struct npt_ring *ring, uint32_t size)
  * a busy recording thread would pay on every submit, so x86/x64 builds
  * read the TSC, its rate calibrated once against QPC.  Native arm64
  * Windows reads QPC in user mode, so keeps it. */
-#if defined(_WIN32) && (defined(__x86_64__) || defined(__i386__) || \
-                        defined(_M_IX86) || \
-                        (defined(_M_X64) && !defined(_M_ARM64EC)))
+#if defined(_WIN32) && !defined(_M_ARM64EC) && !defined(__arm64ec__) && \
+    (defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || \
+     defined(_M_X64))
 #define NPT_RING_TICKS_TSC 1
 #ifdef _MSC_VER
 #include <intrin.h>

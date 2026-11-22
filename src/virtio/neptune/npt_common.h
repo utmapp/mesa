@@ -60,12 +60,8 @@ static inline int tss_set(tss_t key, void *value) {
 static inline void tss_delete(tss_t key) { FlsFree(key); }
 #define likely(x)   (x)
 #define unlikely(x) (x)
-static inline bool util_is_power_of_two_nonzero(unsigned v) { return v && !(v & (v - 1)); }
-/* 1-based highest-set-bit, 0 for v==0. */
-static inline unsigned util_last_bit(unsigned v) {
-   unsigned long idx;
-   return _BitScanReverse(&idx, v) ? (unsigned)idx + 1u : 0u;
-}
+/* util_is_power_of_two_nonzero, util_last_bit */
+#include "util/bitscan.h"
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
