@@ -279,6 +279,14 @@ npt_renderer_create_vtest(void);
 struct npt_renderer *
 npt_renderer_create_virtgpu(void);
 
+#if defined(_WIN32) && !defined(__WINE__)
+struct npt_wddm_runtime;
+
+/* On the D3D runtime's kernel device, through its callbacks. */
+struct npt_renderer *
+npt_renderer_create_virtgpu_ddi(const struct npt_wddm_runtime *rt);
+#endif
+
 #ifdef _WIN32
 /* The running program's .exe file name in UTF-8, sent as the host context's
  * debug name: the host's D3D backend picks its per-application profile

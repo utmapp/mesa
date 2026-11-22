@@ -360,6 +360,12 @@ npt_renderer_create_virtgpu(void)
 }
 
 struct npt_renderer *
+npt_renderer_create_virtgpu_ddi(const struct npt_wddm_runtime *rt)
+{
+   return npt_vgw32_create(rt);
+}
+
+struct npt_renderer *
 npt_renderer_create_vtest(void)
 {
    return NULL;

@@ -105,6 +105,15 @@ struct npt_device {
     * one path that consumes it (skip an INFINITE thread join that can
     * stall on a server-side-closed X11 connection). */
    _Atomic bool shutting_down;
+
+   /* Nonzero for a device made by npt_device_create_ddi: it belongs to one
+    * D3D runtime device and is counted here, not by the process singleton.
+    * See npt_device_ref. */
+   atomic_int private_refs;
+   /* Set before any thread can see the device, never changed: whether
+    * private_refs counts it (npt_device_create_ddi) or the singleton does.
+    * A count of zero does not tell the two apart during teardown. */
+   bool is_private;
 };
 
 /*
@@ -138,6 +147,30 @@ struct npt_device {
 
 struct npt_device *
 npt_device_create(void);
+
+struct npt_wddm_runtime;
+
+/* A device of its own for one D3D runtime device (native Windows only): the
+ * transport runs on the runtime's kernel device through rt, which must
+ * outlive it.  Holds one reference; drop it with npt_device_unref.  Unlike
+ * the process singleton, which every D3D device made through the D3D11* /
+ * D3D12* entry points shares, each runtime device has its own kernel device
+ * and so its own virtio context and rings. */
+struct npt_device *
+npt_device_create_ddi(const struct npt_wddm_runtime *rt);
+
+/* Reference counting that works for both kinds of device: a private one is
+ * counted itself, the singleton through npt_device_acquire/release. */
+void
+npt_device_ref(struct npt_device *dev);
+
+void
+npt_device_unref(struct npt_device *dev);
+
+/* Caches the host's workaround flags (npt_host_workaround_flags) from dev's
+ * primary ring once a reply on it came back. */
+void
+npt_device_note_workaround_flags(struct npt_device *dev);
 
 struct npt_renderer_shmem *
 npt_device_alloc_data(struct npt_device *dev, size_t size, size_t *out_offset);

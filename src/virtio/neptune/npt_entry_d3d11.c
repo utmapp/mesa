@@ -51,10 +51,13 @@ npt_d3d11_create_device_and_swap_chain_internal(IDXGIAdapter *pAdapter,
                               D3D_FEATURE_LEVEL *pFeatureLevel,
                               ID3D11DeviceContext **ppImmediateContext);
 
-HRESULT
-npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
+/* Creates the host device on dev.  Takes one reference on dev from the
+ * caller: device_ref_holds carries it onto the wrapper, and it is dropped
+ * here on failure. */
+static HRESULT
+npt_d3d11_create_device_on(struct npt_device *dev,
+                  IDXGIAdapter *pAdapter,
                   D3D_DRIVER_TYPE DriverType,
-                  HMODULE Software,
                   UINT Flags,
                   const D3D_FEATURE_LEVEL *pFeatureLevels,
                   UINT FeatureLevels,
@@ -63,15 +66,6 @@ npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
                   D3D_FEATURE_LEVEL *pFeatureLevel,
                   ID3D11DeviceContext **ppImmediateContext)
 {
-   /* Guest-side spec check: Software is stripped on the wire, so the
-    * host can no longer enforce the `|| Software` clause itself. */
-   if (pAdapter && (DriverType != D3D_DRIVER_TYPE_UNKNOWN || Software))
-      return NPT_E_INVALIDARG;
-
-   npt_com_init();
-   /* Top-level: device_ref_holds carries the acquire onto the wrapper. */
-   struct npt_device *dev = npt_device_acquire();
-   if (!dev) return NPT_E_FAIL;
 
    ID3D11Device *raw_device = NULL;
    ID3D11DeviceContext *raw_context = NULL;
@@ -97,9 +91,10 @@ npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
          npt_com_send_release(dev, (uint64_t)(uintptr_t)raw_device);
       if (raw_context)
          npt_com_send_release(dev, (uint64_t)(uintptr_t)raw_context);
-      npt_device_release();
+      npt_device_unref(dev);
       return NPT_FAILED(hr) ? hr : NPT_E_FAIL;
    }
+   npt_device_note_workaround_flags(dev);
 
    ID3D11Device *device_wrapper = (ID3D11Device *)
       npt_com_get_or_wrap_or_release(dev, &NPT_IID_ID3D11Device,
@@ -107,7 +102,7 @@ npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
    if (!device_wrapper) {
       if (raw_context)
          npt_com_send_release(dev, (uint64_t)(uintptr_t)raw_context);
-      npt_device_release();
+      npt_device_unref(dev);
       return NPT_E_OUTOFMEMORY;
    }
    /* Counter so multiple entry-point calls collapsing onto one
@@ -141,6 +136,81 @@ npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
    if (pFeatureLevel) *pFeatureLevel = fl;
    return hr;
 }
+
+HRESULT
+npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
+                  D3D_DRIVER_TYPE DriverType,
+                  HMODULE Software,
+                  UINT Flags,
+                  const D3D_FEATURE_LEVEL *pFeatureLevels,
+                  UINT FeatureLevels,
+                  UINT SDKVersion,
+                  ID3D11Device **ppDevice,
+                  D3D_FEATURE_LEVEL *pFeatureLevel,
+                  ID3D11DeviceContext **ppImmediateContext)
+{
+   /* Guest-side spec check: Software is stripped on the wire, so the
+    * host can no longer enforce the `|| Software` clause itself. */
+   if (pAdapter && (DriverType != D3D_DRIVER_TYPE_UNKNOWN || Software))
+      return NPT_E_INVALIDARG;
+
+   npt_com_init();
+   /* Top-level: device_ref_holds carries the acquire onto the wrapper. */
+   struct npt_device *dev = npt_device_acquire();
+   if (!dev) return NPT_E_FAIL;
+
+   return npt_d3d11_create_device_on(dev, pAdapter, DriverType, Flags,
+                                     pFeatureLevels, FeatureLevels,
+                                     SDKVersion, ppDevice, pFeatureLevel,
+                                     ppImmediateContext);
+}
+
+#if defined(_WIN32) && !defined(__WINE__)
+/* For the WDDM user-mode driver: a host device on a transport of its own,
+ * which runs on the D3D runtime's kernel device (rt, which must outlive
+ * the returned device).  *ppNptDevice is the transport's device, for the
+ * driver's own kernel plumbing; it lives as long as the returned wrappers. */
+HRESULT
+npt_d3d11_create_device_ddi(const struct npt_wddm_runtime *rt,
+                            UINT Flags,
+                            const D3D_FEATURE_LEVEL *pFeatureLevels,
+                            UINT FeatureLevels,
+                            UINT SDKVersion,
+                            ID3D11Device **ppDevice,
+                            D3D_FEATURE_LEVEL *pFeatureLevel,
+                            ID3D11DeviceContext **ppImmediateContext,
+                            struct npt_device **ppNptDevice);
+
+HRESULT
+npt_d3d11_create_device_ddi(const struct npt_wddm_runtime *rt,
+                            UINT Flags,
+                            const D3D_FEATURE_LEVEL *pFeatureLevels,
+                            UINT FeatureLevels,
+                            UINT SDKVersion,
+                            ID3D11Device **ppDevice,
+                            D3D_FEATURE_LEVEL *pFeatureLevel,
+                            ID3D11DeviceContext **ppImmediateContext,
+                            struct npt_device **ppNptDevice)
+{
+   /* The device lives as long as the wrappers: without the device wrapper
+    * *ppNptDevice would be freed before the caller saw it. */
+   if (!ppDevice)
+      return NPT_E_INVALIDARG;
+
+   npt_com_init();
+   struct npt_device *dev = npt_device_create_ddi(rt);
+   if (!dev) return NPT_E_FAIL;
+
+   HRESULT hr = npt_d3d11_create_device_on(dev, NULL,
+                                           D3D_DRIVER_TYPE_HARDWARE, Flags,
+                                           pFeatureLevels, FeatureLevels,
+                                           SDKVersion, ppDevice,
+                                           pFeatureLevel, ppImmediateContext);
+   if (ppNptDevice)
+      *ppNptDevice = NPT_FAILED(hr) ? NULL : dev;
+   return hr;
+}
+#endif
 
 HRESULT
 npt_d3d11on12_create_device_internal(IUnknown *pDevice,

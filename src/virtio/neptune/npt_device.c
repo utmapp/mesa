@@ -277,11 +277,26 @@ static uint32_t g_npt_device_use_count;  /* protected by g_npt_device_mutex */
  *
  * The Wine path passes prebuilt DXBC and never calls this, so it returns 0
  * there. */
+static atomic_uint npt_wa_cached;
+
+/* A device whose first reply came back: the host has written the flags in
+ * its primary ring.  Devices of the D3D runtime are not the singleton the
+ * reader below looks at. */
+void
+npt_device_note_workaround_flags(struct npt_device *dev)
+{
+   if (!dev || !dev->ring || !dev->ring->wa_word)
+      return;
+   uint32_t w = atomic_load_explicit(dev->ring->wa_word, memory_order_acquire);
+   if (w & NPT_WA_FLAGS_PRESENT)
+      atomic_store_explicit(&npt_wa_cached, w, memory_order_relaxed);
+}
+
 uint32_t
 npt_host_workaround_flags(void)
 {
-   static atomic_uint cached = 0;
-   uint32_t c = atomic_load_explicit(&cached, memory_order_relaxed);
+   atomic_uint *const cached = &npt_wa_cached;
+   uint32_t c = atomic_load_explicit(cached, memory_order_relaxed);
    if (c & NPT_WA_FLAGS_PRESENT)
       return c & ~(uint32_t)NPT_WA_FLAGS_PRESENT;
 #if !defined(__WINE__)
@@ -289,7 +304,7 @@ npt_host_workaround_flags(void)
    if (dev && dev->ring && dev->ring->wa_word) {
       uint32_t w = atomic_load_explicit(dev->ring->wa_word, memory_order_acquire);
       if (w & NPT_WA_FLAGS_PRESENT) {
-         atomic_store_explicit(&cached, w, memory_order_relaxed);
+         atomic_store_explicit(cached, w, memory_order_relaxed);
          return w & ~(uint32_t)NPT_WA_FLAGS_PRESENT;
       }
    }
@@ -299,26 +314,56 @@ npt_host_workaround_flags(void)
 
 static void npt_device_destroy(struct npt_device *dev);
 
+static struct npt_device *
+npt_device_create_on(struct npt_renderer *renderer, bool is_private);
+
 struct npt_device *
 npt_device_create(void)
 {
-   struct npt_device *dev = npt_alloc(sizeof(*dev));
-   if (!dev)
-      return NULL;
+   struct npt_renderer *renderer = NULL;
 
    /* virtgpu inside a VM, vtest otherwise.  NPT_DEBUG=force_vtest skips
     * the virtgpu probe so the guest can be tested over a local
     * virgl_test_server (Neptune capset) Unix socket even when a
     * /dev/dri/renderDxxx is present. */
    if (!NPT_DEBUG(FORCE_VTEST))
-      dev->renderer = npt_renderer_create_virtgpu();
-   if (!dev->renderer)
-      dev->renderer = npt_renderer_create_vtest();
-   if (!dev->renderer) {
+      renderer = npt_renderer_create_virtgpu();
+   if (!renderer)
+      renderer = npt_renderer_create_vtest();
+   if (!renderer) {
       npt_log("failed to create renderer");
-      free(dev);
       return NULL;
    }
+
+   return npt_device_create_on(renderer, false);
+}
+
+#if defined(_WIN32) && !defined(__WINE__)
+struct npt_device *
+npt_device_create_ddi(const struct npt_wddm_runtime *rt)
+{
+   struct npt_renderer *renderer = npt_renderer_create_virtgpu_ddi(rt);
+   if (!renderer) {
+      npt_log("failed to create renderer on the runtime's device");
+      return NULL;
+   }
+
+   return npt_device_create_on(renderer, true);
+}
+#endif
+
+/* Takes the renderer: destroys it on failure. */
+static struct npt_device *
+npt_device_create_on(struct npt_renderer *renderer, bool is_private)
+{
+   struct npt_device *dev = npt_alloc(sizeof(*dev));
+   if (!dev) {
+      npt_renderer_destroy(renderer);
+      return NULL;
+   }
+   dev->renderer = renderer;
+   dev->is_private = is_private;
+   atomic_store(&dev->private_refs, is_private ? 1 : 0);
 
    atomic_store(&dev->next_ring_id, 1);
    npt_wrapper_cache_init(&dev->wrapper_cache);
@@ -568,6 +613,27 @@ npt_device_release(void)
 }
 
 #endif /* __WINE__ */
+
+void
+npt_device_ref(struct npt_device *dev)
+{
+   if (dev->is_private)
+      atomic_fetch_add_explicit(&dev->private_refs, 1, memory_order_relaxed);
+   else
+      npt_device_acquire();
+}
+
+void
+npt_device_unref(struct npt_device *dev)
+{
+   if (dev->is_private) {
+      if (atomic_fetch_sub_explicit(&dev->private_refs, 1,
+                                    memory_order_acq_rel) == 1)
+         npt_device_destroy(dev);
+   } else {
+      npt_device_release();
+   }
+}
 
 struct npt_renderer_shmem *
 npt_device_alloc_data(struct npt_device *dev, size_t size, size_t *out_offset)

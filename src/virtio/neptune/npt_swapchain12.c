@@ -1057,7 +1057,7 @@ npt_guest_swapchain12_create(void *queue_unknown,
     * side effect of the wrapper graph pinning the device wrapper; make it a
     * reference this object owns, so the device cannot be destroyed underneath a
     * live swapchain no matter how the graph is refactored. */
-   npt_device_acquire();
+   npt_device_ref(dev);
    atomic_fetch_add_explicit(&com->base.device_ref_holds, 1,
                              memory_order_relaxed);
 
