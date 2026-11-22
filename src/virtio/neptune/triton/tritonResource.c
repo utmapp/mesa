@@ -13,7 +13,6 @@
 #include "tritonSharedBridge.h"
 #include "npt_shared_texture.h"          /* shared format + export helpers */
 
-#include "virtio/virtio-gpu/virtio_wddm_uapi.h"   /* VIOGPU resource / shared-allocation ABI */
 
 /* tritonQuery.c; the DDI table in tritonDDI.c carries the same prototype. */
 void APIENTRY tritonCheckFormatSupport(D3D10DDI_HDEVICE, DXGI_FORMAT, UINT *);
@@ -131,10 +130,6 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     if (!pD->KTCallbacks.pfnAllocateCb)
         return FALSE;
 
-    /* The KMD's deferred blob create / ctx attach need this device's
-     * virtio context. */
-    tritonKmEnsureRuntimeCtx(&pD->Km);
-
     TRITON_KM_SHARED_DESC d;
     memset(&d, 0, sizeof(d));
     d.Width          = r->Width;
@@ -151,14 +146,18 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     d.CpuAccessFlags = d3d11Cpu;
     d.MiscFlags      = d3d11Misc;
 
-    VIOGPU_CREATE_ALLOCATION_EXCHANGE ax;
-    if (!tritonKmFillSharedExchange(&ax, pTex, &d, primary))
+    TRITON_ALLOC_PRIVATE ap;
+    if (!tritonKmFillSharedAlloc(&ap, pTex, &d, primary))
         return FALSE;
+
+    const VIRTIO_WDDM_CreateResource resPriv = {
+        .tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG,
+    };
 
     D3DDDI_ALLOCATIONINFO2 ai;
     memset(&ai, 0, sizeof(ai));
-    ai.pPrivateDriverData    = &ax;
-    ai.PrivateDriverDataSize = sizeof(ax);
+    ai.pPrivateDriverData    = &ap;
+    ai.PrivateDriverDataSize = sizeof(ap);
     if (primary) {
         ai.Flags.Primary = 1;
         ai.VidPnSourceId = pPrimary->VidPnSourceId;
@@ -166,6 +165,8 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
 
     D3DDDICB_ALLOCATE cb;
     memset(&cb, 0, sizeof(cb));
+    cb.pPrivateDriverData    = &resPriv;
+    cb.PrivateDriverDataSize = sizeof(resPriv);
     cb.hResource        = r->hRTResource.handle;
     cb.NumAllocations   = 1;
     cb.pAllocationInfo2 = &ai;
@@ -179,9 +180,9 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     r->hKMAllocResource = cb.hResource;
     r->IsShared      = pTex == r->pResource;
     tritonKmRequestResidency(&pD->Km, ai.hAllocation);
-    TR_LOG_HOT("shared: exporter blob_id=0x%llx alloc=0x%x %ux%u primary=%d",
-               ax.OptionsShared.blob_id, ai.hAllocation, r->Width, r->Height,
-               primary);
+    TR_LOG_HOT("shared: exporter blob_id=0x%llx res_id=%u alloc=0x%x %ux%u primary=%d",
+               (unsigned long long)ap.Kmd.base.blob.id, ap.Kmd.res_id,
+               ai.hAllocation, r->Width, r->Height, primary);
     return TRUE;
 }
 
@@ -222,8 +223,6 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
     r->hKMAllocResource = NULL;
     r->IsShared         = FALSE;
     r->IsOpened         = FALSE;
-    r->hImportAlloc     = 0;
-    r->hImportResKmt    = 0;
 
     /* Non-primary TEXTURE2D with MISC_SHARED: emulate the shared handle.
      * Display primaries take the host-swapchain route below.
@@ -512,14 +511,6 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
     if (!r) return;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
 
-    /* Consumer: drop the transport-context attach rig before the host
-     * texture; the imported texture keeps the dmabuf alive on its own. */
-    if ((r->hImportAlloc || r->hImportResKmt) && pD && pD->pDev1) {
-        tritonSharedBridgeReleaseImportRes(pD->pDev1, r->hImportAlloc,
-                                           r->hImportResKmt);
-        r->hImportAlloc = 0;
-        r->hImportResKmt = 0;
-    }
 
     if (r->pResource) {
         ID3D11Resource_Release(r->pResource);
@@ -577,8 +568,8 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
  * process receives the exporter's per-allocation private data (the
  * VIOGPU_CREATE_ALLOCATION_EXCHANGE it passed to pfnAllocateCb),
  * round-tripped by the runtime, plus the KM allocation handle.  The
- * virtio res_id bound to the exporter's dmabuf is queried from the KMD
- * (VIOGPU_RES_INFO), attached to this process's transport context, and
+ * virtio res_id bound to the exporter's dmabuf, which the KMD wrote into
+ * that private data, is attached to this process's transport context and
  * imported on this device -- the imported texture aliases the
  * exporter's memory.  PFND3D10DDI_OPENRESOURCE is VOID, so failure MUST
  * be signalled via pfnSetErrorCb or the runtime leaves a NULL resource
@@ -603,143 +594,132 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
         tritonSetCreateError(pD, E_NOTIMPL);
         return;
     }
-    const VIOGPU_CREATE_ALLOCATION_EXCHANGE *ax =
-        (const VIOGPU_CREATE_ALLOCATION_EXCHANGE *)
-            pArgs->pOpenAllocationInfo[0].pPrivateDriverData;
-    if (!ax ||
-        pArgs->pOpenAllocationInfo[0].PrivateDriverDataSize < sizeof(*ax) ||
-        (ax->Type != VIOGPU_RESOURCE_TYPE_SHARED &&
-         ax->Type != VIOGPU_RESOURCE_TYPE_3D)) {
-        TR_LOG("OpenResource: not an openable texture (type=%d)",
-               ax ? (int)ax->Type : -1);
-        tritonSetCreateError(pD, E_NOTIMPL);
-        return;
-    }
+    /* Two kinds of allocation can be opened as a texture: one Triton made
+     * for a shared or presentable texture, whose private data describes it,
+     * and a standard allocation of the kernel driver (a GDI redirection,
+     * shadow or staging surface), which is a virgl 3D resource. */
+    const void  *priv     = pArgs->pOpenAllocationInfo[0].pPrivateDriverData;
+    const UINT   privSize = pArgs->pOpenAllocationInfo[0].PrivateDriverDataSize;
+    const VIRTIO_WDDM_CreateAllocation *k =
+        (const VIRTIO_WDDM_CreateAllocation *)priv;
+    const TRITON_ALLOC_PRIVATE *ap = (const TRITON_ALLOC_PRIVATE *)priv;
 
-    /* A KMD standard allocation (GDI redirection / shadow / staging
-     * surface) is a classic TYPE_3D resource; the host backs its vrend
-     * metal texture with shared memory laid out with row stride
-     * align(width*4, 256).  Synthesize the shared-texture description
-     * with the same constants so DWM can sample window content.  Keep
-     * the stride rule in lockstep with virglrenderer's
-     * VIRGL_METAL_SHM_ROW_ALIGN. */
-    VIOGPU_RESOURCE_SHARED_TEXTURE_OPTIONS synth3d;
-    const VIOGPU_RESOURCE_SHARED_TEXTURE_OPTIONS *so;
-    if (ax->Type == VIOGPU_RESOURCE_TYPE_3D) {
-        ULONG dxgi3d;
-        switch (ax->Options3D.format) {
+    struct triton_shared_texture_desc desc;
+    memset(&desc, 0, sizeof(desc));
+    /* The virtio resource id: the kernel driver minted it when the
+     * exporter's allocation bound the blob, and attached the resource to
+     * this device's virtio context when the runtime opened the allocation
+     * here, which is the context the Neptune transport of this device runs
+     * on. */
+    uint32_t res_id = 0;
+
+    if (priv && privSize >= sizeof(*ap) &&
+        k->base.tag == VIRTIO_WDDM_ALLOCATE_BLOB_TAG &&
+        ap->Magic == TRITON_ALLOC_MAGIC && ap->Size == sizeof(*ap)) {
+        desc.blob_id          = k->base.blob.id;
+        desc.plane_count      = k->num_planes;
+        desc.texture_layout   = ap->TextureLayout;
+        desc.modifier         = k->modifier;
+        desc.allocation_size  = ap->ExportSize;
+        for (UINT i = 0; i < k->num_planes && i < TRITON_SHARED_MAX_PLANES; i++) {
+            desc.planes[i].offset = k->planes[i].offset;
+            desc.planes[i].pitch  = k->planes[i].stride;
+        }
+        desc.width            = ap->Width;
+        desc.height           = ap->Height;
+        desc.mip_levels       = ap->MipLevels;
+        desc.array_size       = ap->ArraySize;
+        desc.format           = ap->Format;
+        desc.sample_count     = ap->SampleCount;
+        desc.usage            = ap->Usage;
+        desc.bind_flags       = ap->BindFlags;
+        desc.cpu_access_flags = ap->CpuAccessFlags;
+        desc.misc_flags       = ap->MiscFlags;
+        /* Written into the private data by the kernel driver when it made
+         * the allocation (DxgkDdiCreateAllocation), which is the private
+         * data the runtime hands an opener; no exporter chooses it. */
+        res_id = k->res_id;
+    } else if (priv && privSize >= sizeof(*k) &&
+               k->base.tag == VIRTIO_WDDM_ALLOCATE_3D_TAG) {
+        /* The host backs the virgl texture of a standard allocation with
+         * shared memory laid out with row stride align(width*4, 256).
+         * Synthesize the description with the same constants so DWM can
+         * sample window content.  Keep the stride rule in lockstep with
+         * virglrenderer's VIRGL_METAL_SHM_ROW_ALIGN. */
+        UINT32 dxgi3d;
+        switch (k->base._3d.format) {
         case 1:   dxgi3d = DXGI_FORMAT_B8G8R8A8_UNORM; break; /* VIRGL B8G8R8A8 */
         case 2:   dxgi3d = DXGI_FORMAT_B8G8R8X8_UNORM; break; /* VIRGL B8G8R8X8 */
         case 67:  dxgi3d = DXGI_FORMAT_R8G8B8A8_UNORM; break; /* VIRGL R8G8B8A8 */
         case 134: dxgi3d = DXGI_FORMAT_R8G8B8A8_UNORM; break; /* VIRGL R8G8B8X8 */
         default:
             TR_LOG("OpenResource: 3D allocation with unmapped virgl format %u",
-                   (unsigned)ax->Options3D.format);
+                   (unsigned)k->base._3d.format);
             tritonSetCreateError(pD, E_NOTIMPL);
             return;
         }
-        const ULONGLONG stride3d =
-            (((ULONGLONG)ax->Options3D.width * 4ull) + 255ull) & ~255ull;
-        memset(&synth3d, 0, sizeof(synth3d));
-        synth3d.width            = ax->Options3D.width;
-        synth3d.height           = ax->Options3D.height;
-        synth3d.mip_levels       = 1;
-        synth3d.array_size       = 1;
-        synth3d.format           = dxgi3d;
-        synth3d.sample_count     = 1;
-        synth3d.usage            = 0; /* D3D11_USAGE_DEFAULT */
-        synth3d.bind_flags       = 0x28; /* SHADER_RESOURCE | RENDER_TARGET */
-        synth3d.plane_count      = 1;
-        synth3d.allocation_size  = stride3d * ax->Options3D.height;
-        synth3d.planes[0].offset = 0;
-        synth3d.planes[0].pitch  = stride3d;
-        so = &synth3d;
+        const UINT64 stride3d =
+            (((UINT64)k->base._3d.width * 4ull) + 255ull) & ~255ull;
+        desc.width            = k->base._3d.width;
+        desc.height           = k->base._3d.height;
+        desc.mip_levels       = 1;
+        desc.array_size       = 1;
+        desc.format           = dxgi3d;
+        desc.sample_count     = 1;
+        desc.usage            = 0; /* D3D11_USAGE_DEFAULT */
+        desc.bind_flags       = 0x28; /* SHADER_RESOURCE | RENDER_TARGET */
+        desc.plane_count      = 1;
+        desc.allocation_size  = stride3d * k->base._3d.height;
+        desc.planes[0].offset = 0;
+        desc.planes[0].pitch  = stride3d;
+        /* The kernel driver writes the resource id into an allocation's
+         * private data at DxgkDdiCreateAllocation whatever its tag: for a
+         * standard allocation, into the private data its
+         * DxgkDdiGetStandardAllocationDriverData made, which the runtime
+         * hands an opener as it does a blob's. */
+        res_id = k->res_id;
     } else {
-        so = &ax->OptionsShared;
+        TR_LOG("OpenResource: not an openable texture (%u bytes of private data)",
+               privSize);
+        tritonSetCreateError(pD, E_NOTIMPL);
+        return;
     }
 
     memset(r, 0, sizeof(*r));
     r->hRTResource        = hRTResource;
-    r->Format             = (DXGI_FORMAT)so->format;
-    r->Width              = so->width;
-    r->Height             = so->height;
+    r->Format             = (DXGI_FORMAT)desc.format;
+    r->Width              = desc.width;
+    r->Height             = desc.height;
     r->Depth              = 1;
-    r->MipLevels          = so->mip_levels ? so->mip_levels : 1;
-    r->ArraySize          = so->array_size ? so->array_size : 1;
-    r->BindFlags          = so->bind_flags;
-    r->MiscFlags          = so->misc_flags;
-    r->SampleDesc.Count   = so->sample_count ? so->sample_count : 1;
+    r->MipLevels          = desc.mip_levels ? desc.mip_levels : 1;
+    r->ArraySize          = desc.array_size ? desc.array_size : 1;
+    r->BindFlags          = desc.bind_flags;
+    r->MiscFlags          = desc.misc_flags;
+    r->SampleDesc.Count   = desc.sample_count ? desc.sample_count : 1;
     r->SampleDesc.Quality = 0;
     r->IsShared           = TRUE;
     /* Consumer: hKMAllocation stays 0 (the exporter frees the blob's
      * allocation); this device's open of it is closed by resource at
      * DestroyResource once the open has succeeded (IsOpened, set below). */
 
-    /* The KMD attaches opened allocations to this device's virtio
-     * context; make sure it exists first. */
-    tritonKmEnsureRuntimeCtx(&pD->Km);
-
-    /* The res_id was minted by the KMD when the exporter's allocation
-     * bound the blob; recover it from the opened allocation. */
-    VIOGPU_ESCAPE esc;
-    memset(&esc, 0, sizeof(esc));
-    esc.Type                   = VIOGPU_RES_INFO;
-    esc.DataLength             = sizeof(esc.ResourceInfo);
-    esc.ResourceInfo.ResHandle = pArgs->pOpenAllocationInfo[0].hAllocation;
-    HRESULT hr = tritonKmEscape(&pD->Km, &esc);
-    if (FAILED(hr) || !esc.ResourceInfo.IsCreated || !esc.ResourceInfo.Id) {
-        TR_LOG("OpenResource: RES_INFO failed hr=0x%08lx created=%d id=%u",
-               hr, esc.ResourceInfo.IsCreated, esc.ResourceInfo.Id);
+    if (!res_id) {
+        TR_LOG("OpenResource: no resource id for allocation 0x%x",
+               pArgs->pOpenAllocationInfo[0].hAllocation);
         tritonSetCreateError(pD, E_FAIL);
         return;
     }
-    const uint32_t res_id = esc.ResourceInfo.Id;
-
-    /* Attach the resource to this process's transport context before the
-     * open names it.  Same-process opens resolve without the attach, so a
-     * failure here is not fatal. */
-    if (!tritonSharedBridgeImportRes(pD->pDev1, res_id, so->allocation_size,
-                                     &r->hImportAlloc, &r->hImportResKmt))
-        TR_LOG("OpenResource: transport attach failed for res_id=%u "
-               "(same-process open may still succeed)", res_id);
-
-    struct triton_shared_texture_desc desc;
-    memset(&desc, 0, sizeof(desc));
-    desc.blob_id          = so->blob_id;
-    desc.create_ctx_id    = so->create_ctx_id;
-    desc.plane_count      = so->plane_count;
-    desc.texture_layout   = so->texture_layout;
-    desc.modifier         = so->modifier;
-    desc.allocation_size  = so->allocation_size;
-    for (UINT i = 0; i < so->plane_count && i < TRITON_SHARED_MAX_PLANES; i++) {
-        desc.planes[i].offset = so->planes[i].offset;
-        desc.planes[i].pitch  = so->planes[i].pitch;
-    }
-    desc.width            = so->width;
-    desc.height           = so->height;
-    desc.mip_levels       = so->mip_levels;
-    desc.array_size       = so->array_size;
-    desc.format           = so->format;
-    desc.sample_count     = so->sample_count;
-    desc.usage            = so->usage;
-    desc.bind_flags       = so->bind_flags;
-    desc.cpu_access_flags = so->cpu_access_flags;
-    desc.misc_flags       = so->misc_flags;
 
     void *imported = tritonSharedBridgeOpenRes(pD->pDev1, res_id, &desc);
     if (!imported) {
         TR_LOG("shared: open res_id=%u failed", res_id);
-        if (r->hImportAlloc || r->hImportResKmt) {
-            tritonSharedBridgeReleaseImportRes(pD->pDev1, r->hImportAlloc,
-                                               r->hImportResKmt);
-            r->hImportAlloc = 0;
-            r->hImportResKmt = 0;
-        }
         tritonSetCreateError(pD, E_FAIL);
         return;
     }
     r->pResource = (ID3D11Resource *)imported;
     r->IsOpened  = TRUE;
+    /* Residency is per device under WDDM 2.0: the creator's does not cover
+     * this one. */
+    tritonKmRequestResidency(&pD->Km, pArgs->pOpenAllocationInfo[0].hAllocation);
     TR_LOG_HOT("shared: consumer opened res_id=%u %ux%u", res_id,
                r->Width, r->Height);
 }

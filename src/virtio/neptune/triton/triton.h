@@ -47,16 +47,19 @@ struct triton_host_caps11;
 
 typedef struct TRITON_ADAPTER {
     D3D10DDI_HRTADAPTER          hRTAdapter;
+    /* A copy: OpenAdapter's argument block is only an input. */
+    D3DDDI_ADAPTERCALLBACKS      AdapterCallbacks;
+    const D3DDDI_ADAPTERCALLBACKS *pAdapterCallbacks;
     /* Host feature snapshot (tritonHostCaps.h), taken on the first
      * GetCaps; every host-backed cap answer translates out of it. */
     INIT_ONCE                    HostCapsOnce;
     struct triton_host_caps11   *pHostCaps11;
-    /* The inner device (+ immediate context, feature level) the snapshot
-     * stood up.  The first CreateDevice whose requested level it covers
-     * adopts it; CloseAdapter releases it otherwise. */
+    /* The device (+ immediate context) the snapshot stood up.  No device
+     * adopts it, but it keeps the process's own transport up until
+     * CloseAdapter, which a later adapter's snapshot reuses: releasing it
+     * at once made each D3D11 device creation ~65 ms slower (D3DMetal). */
     ID3D11Device                *pCapsDev;
     ID3D11DeviceContext         *pCapsCtx;
-    D3D_FEATURE_LEVEL            CapsFeatureLevel;
 } TRITON_ADAPTER, *PTRITON_ADAPTER;
 
 struct TRITON_SHADER;
@@ -331,12 +334,6 @@ typedef struct TRITON_RESOURCE {
     /* TRUE for a resource made by OpenResource: DestroyResource releases
      * the runtime resource's opened allocations by hRTResource. */
     BOOL                   IsOpened;
-
-    /* Consumer-side import rig: WDDM handles of the transport-device
-     * TYPE_IMPORT allocation that keeps the blob attached to this
-     * process's transport context (0 when not a consumer). */
-    D3DKMT_HANDLE          hImportAlloc;
-    D3DKMT_HANDLE          hImportResKmt;
 
     ID3D11Resource        *pResource;
 

@@ -365,6 +365,39 @@ npt_renderer_create_virtgpu_ddi(const struct npt_wddm_runtime *rt)
    return npt_vgw32_create(rt);
 }
 
+static struct npt_adapter_probe g_adapter_probe;
+
+/* One-shot adapter and host capability probe, on a throwaway D3DKMT device:
+ * the UMD is asked for its DDI versions and caps before the runtime has
+ * created a device. */
+static void
+npt_adapter_probe_impl(void)
+{
+   struct npt_virtgpu *gpu = calloc(1, sizeof(*gpu));
+   if (!gpu)
+      return;
+   InitializeCriticalSection(&gpu->sync_cs);
+
+   struct npt_capset capset;
+   if (npt_vgw32_open(gpu, NULL, &capset)) {
+      g_adapter_probe.viogpu = true;
+      /* The Rust kernel driver is WDDM 2 only. */
+      g_adapter_probe.wddm2 = true;
+      g_adapter_probe.host_ok = true;
+      g_adapter_probe.caps_flags = capset.caps_flags;
+   }
+
+   npt_vgw32_destroy(&gpu->base);
+}
+
+const struct npt_adapter_probe *
+npt_adapter_probe(void)
+{
+   static _Atomic int state;
+   NPT_CALL_ONCE(state, npt_adapter_probe_impl());
+   return &g_adapter_probe;
+}
+
 struct npt_renderer *
 npt_renderer_create_vtest(void)
 {

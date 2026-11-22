@@ -86,17 +86,6 @@ struct triton_shared_texture_desc {
 bool tritonSharedBridgeExportBlob(void *pResourceWrapper,
                                   struct triton_shared_texture_desc *desc);
 
-/* Consumer: attach the VM-global virtio resource \p res_id to this
- * process's transport context so the host worker receives its dmabuf
- * (Venus-style import).  Returns opaque WDDM handles for the release
- * call. */
-bool tritonSharedBridgeImportRes(void *pDeviceWrapper, uint32_t res_id,
-                                 uint64_t size, uint32_t *out_alloc,
-                                 uint32_t *out_res_kmt);
-
-void tritonSharedBridgeReleaseImportRes(void *pDeviceWrapper, uint32_t alloc,
-                                        uint32_t res_kmt);
-
 /* Consumer: import the texture backed by \p res_id on the device
  * behind \p pDeviceWrapper (an ID3D11Device* Neptune COM wrapper),
  * rebuilding it from \p desc, and return its ID3D11Texture2D* COM

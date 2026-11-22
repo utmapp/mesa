@@ -83,32 +83,6 @@ tritonSharedBridgeExportBlob(void *pResourceWrapper,
    return true;
 }
 
-bool
-tritonSharedBridgeImportRes(void *pDeviceWrapper, uint32_t res_id,
-                            uint64_t size, uint32_t *out_alloc,
-                            uint32_t *out_res_kmt)
-{
-   if (!pDeviceWrapper || !res_id || !out_alloc || !out_res_kmt)
-      return false;
-   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
-   if (!dev || !dev->renderer)
-      return false;
-   return npt_renderer_import_res(dev->renderer, res_id, size,
-                                  out_alloc, out_res_kmt);
-}
-
-void
-tritonSharedBridgeReleaseImportRes(void *pDeviceWrapper, uint32_t alloc,
-                                   uint32_t res_kmt)
-{
-   if (!pDeviceWrapper)
-      return;
-   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
-   if (!dev || !dev->renderer)
-      return;
-   npt_renderer_release_import_res(dev->renderer, alloc, res_kmt);
-}
-
 void *
 tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
                           const struct triton_shared_texture_desc *opts)

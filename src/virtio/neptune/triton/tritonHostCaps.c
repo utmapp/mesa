@@ -12,7 +12,8 @@
  * the cost stays measured.
  */
 
-#include "triton12.h"
+#include "triton.h"
+#include <d3d12.h>
 #include "triton_log.h"
 #include "tritonHostCaps.h"
 

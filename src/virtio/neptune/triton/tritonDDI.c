@@ -38,6 +38,20 @@ npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
                                  D3D_FEATURE_LEVEL *pFeatureLevel,
                                  ID3D11DeviceContext **ppImmediateContext);
 
+/* The same, on a transport of its own that runs on the runtime's kernel
+ * device.  *ppNptDevice is that transport's device. */
+struct npt_device;
+extern HRESULT
+npt_d3d11_create_device_ddi(const struct npt_wddm_runtime *rt,
+                            UINT Flags,
+                            const D3D_FEATURE_LEVEL *pFeatureLevels,
+                            UINT FeatureLevels,
+                            UINT SDKVersion,
+                            ID3D11Device **ppDevice,
+                            D3D_FEATURE_LEVEL *pFeatureLevel,
+                            ID3D11DeviceContext **ppImmediateContext,
+                            struct npt_device **ppNptDevice);
+
 /* Forward declarations of handlers implemented in other translation
  * units. APIENTRY signatures keep the function-table installs free of
  * casts where possible. */
@@ -817,6 +831,20 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
 
 /* ---------- pfnCreateDevice ---------- */
 
+static BOOL tritonIsCompositorProcess(void)
+{
+    WCHAR path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (!n || n >= MAX_PATH)
+        return FALSE;
+    const WCHAR *base = path;
+    for (const WCHAR *c = path; *c; c++) {
+        if (*c == L'\\' || *c == L'/')
+            base = c + 1;
+    }
+    return _wcsicmp(base, L"dwm.exe") == 0;
+}
+
 static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
                                            D3D10DDIARG_CREATEDEVICE *pArgs)
 {
@@ -840,6 +868,14 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
 
     TR_LOG("CreateDevice: Interface=0x%08x Version=0x%08x Flags=0x%08x",
            pArgs->Interface, pArgs->Version, pArgs->Flags);
+
+    /* BRING-UP: the present path of this driver is being rebuilt on the new
+     * kernel driver.  Until it can carry the desktop, the compositor is sent
+     * to the software rasterizer, as it is when no UMD is installed. */
+    if (tritonIsCompositorProcess()) {
+        TR_LOG("CreateDevice: refusing dwm.exe (bring-up)");
+        return E_FAIL;
+    }
 
     /* Install the device-funcs table for the requested interface.
      * Higher-tier fillers chain-call the lower-tier ones. */
@@ -876,7 +912,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     p->pAdapter     = pAdapter;
     p->KTCallbacks  = *pArgs->pKTCallbacks;
     tritonKmInit(&p->Km, pAdapter->hRTAdapter.handle, pArgs->hRTDevice.handle,
-                 &p->KTCallbacks);
+                 pAdapter->pAdapterCallbacks, &p->KTCallbacks);
     p->hRTCoreLayer   = pArgs->hRTCoreLayer;
     /* The CREATEDEVICE callbacks are a union: every member aliases the
      * same pointer. Every D3D*DDI_CORELAYER_DEVICECALLBACKS version shares
@@ -910,28 +946,16 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     ID3D11DeviceContext *raw_ctx = NULL;
     HRESULT hr = S_OK;
     D3D_FEATURE_LEVEL hostLevel = requested;
-    /* The caps snapshot (GetCaps) already stood up a device at the
-     * host's highest level; adopt it when it covers the requested level
-     * rather than create a second host device.  A later CreateDevice on
-     * the same adapter creates its own. */
-    if (pAdapter->pCapsDev && requested <= pAdapter->CapsFeatureLevel) {
-        raw_dev = (ID3D11Device *)InterlockedExchangePointer(
-            (PVOID volatile *)&pAdapter->pCapsDev, NULL);
-        if (raw_dev) {
-            raw_ctx = (ID3D11DeviceContext *)InterlockedExchangePointer(
-                (PVOID volatile *)&pAdapter->pCapsCtx, NULL);
-            hostLevel = pAdapter->CapsFeatureLevel;
-            TR_LOG("CreateDevice: adopting the caps-snapshot device (%p, host fl 0x%x)",
-                   (void *)raw_dev, (unsigned)pAdapter->CapsFeatureLevel);
-        }
-    }
-    if (!raw_dev)
-        hr = npt_d3d11_create_device_internal(
-            NULL /* pAdapter */, D3D_DRIVER_TYPE_HARDWARE, NULL,
-            0 /* Flags */, &requested, 1, D3D11_SDK_VERSION,
-            &raw_dev, &hostLevel, &raw_ctx);
+    /* A host device on a transport of its own, which runs on this runtime
+     * device: its virtio context is this kernel device's, so the scheduler
+     * sees the driver's rendering and its presents as one device's work.
+     * The device the caps snapshot (GetCaps) stood up cannot be adopted for
+     * that reason: it predates the runtime device and has its own. */
+    hr = npt_d3d11_create_device_ddi(&p->Km.Runtime, 0 /* Flags */, &requested,
+                                     1, D3D11_SDK_VERSION, &raw_dev,
+                                     &hostLevel, &raw_ctx, NULL);
     if (FAILED(hr) || !raw_dev || !raw_ctx) {
-        TR_LOG("CreateDevice: npt_d3d11_create_device_internal failed 0x%08lx", hr);
+        TR_LOG("CreateDevice: npt_d3d11_create_device_ddi failed 0x%08lx", hr);
         if (raw_dev) ID3D11Device_Release(raw_dev);
         if (raw_ctx) ID3D11DeviceContext_Release(raw_ctx);
         return FAILED(hr) ? hr : E_FAIL;
@@ -1027,22 +1051,19 @@ static HRESULT APIENTRY tritonCloseAdapter(D3D10DDI_HADAPTER hAdapter)
  * finalization enforces the depth-stencil-family MSAA consistency rule
  * (satisfied via MULTISAMPLE_LOAD reporting, see tritonQuery.c) and
  * queries GPU-VA caps that must match the KMD's GpuMmu configuration.
- * The KMD reports WDDMv2.2 unconditionally, so the full 2.0-2.3 range
- * is offered whenever the probe sees WDDM2 (dxgkrnl validates each tier's
- * features -- offer/reclaim v2, sync tokens, shader-cache sessions --
- * against the KMD's reported version, satisfied at 2.2).  The runtime
- * picks the highest; NPT_DEBUG=wddm2_0_only clamps for triage.
+ * The kernel driver is WDDM 2.9, so the full 2.0-2.3 range is offered
+ * whenever the probe sees it (dxgkrnl validates each tier's features --
+ * offer/reclaim v2, sync tokens, shader-cache sessions -- against the
+ * kernel driver's version).  The runtime picks the highest; NPT_DEBUG=wddm2_0_only clamps for triage.
  *
- * The 2.3 UMD DDI is deliberately offered ABOVE the KMD's 2.2.  It adds
- * no device-funcs entry of its own -- the CREATEDEVICE union skips from
- * pWDDM2_2DeviceFuncs to pWDDM2_6DeviceFuncs, so 2.3 reuses the 2.2
- * struct -- but the runtime's per-format requirement tables
+ * The 2.3 UMD DDI is the highest offered.  It adds no device-funcs entry
+ * of its own -- the CREATEDEVICE union skips from pWDDM2_2DeviceFuncs to
+ * pWDDM2_6DeviceFuncs, so 2.3 reuses the 2.2 struct -- but the runtime's
+ * per-format requirement tables
  * (CD3D11FormatHelper::TypedUnorderedAccessViewSupport) only consult the
  * driver's typed-UAV format bits at driverVersion >= 7, which is the 2.3
  * DDI; at 2.2 and below BGRA8 typed UAV is table-blocked outright no
- * matter what the format mask says.  The KMD side must NOT follow:
- * registering 2.3 kernel-side routes every flip through the
- * unimplemented MPO3 flip DDI and bugchecks 0xD1. */
+ * matter what the format mask says. */
 static UINT32 tritonSelectVersions(UINT64 *pVersions)
 {
     struct triton_adapter_probe probe;
@@ -1105,7 +1126,6 @@ static BOOL CALLBACK tritonHostCapsInit(PINIT_ONCE once, PVOID param, PVOID *ctx
     tritonHostCaps11Snapshot(s, &dev, &devCtx);
     pAdapter->pCapsDev = dev;
     pAdapter->pCapsCtx = devCtx;
-    pAdapter->CapsFeatureLevel = s->featureLevel;
     pAdapter->pHostCaps11 = s;
     return TRUE;
 }
@@ -1367,6 +1387,8 @@ HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
     if (!pAdapter) return E_OUTOFMEMORY;
 
     pAdapter->hRTAdapter  = pOpenData->hRTAdapter;
+    pAdapter->AdapterCallbacks  = *pOpenData->pAdapterCallbacks;
+    pAdapter->pAdapterCallbacks = &pAdapter->AdapterCallbacks;
 
     pOpenData->hAdapter.pDrvPrivate = pAdapter;
 
