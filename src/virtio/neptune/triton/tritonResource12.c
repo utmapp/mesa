@@ -278,20 +278,25 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                          D3D12DDI_HRTRESOURCE hRTResource,
                          const D3D12DDIARG_CREATERESOURCE_0003 *pResDesc,
                          const D3D12DDI_CLEAR_VALUES *pClearValues,
-                         D3D12DDI_HRESOURCE hResource)
+                         D3D12DDI_HRESOURCE hResource,
+                         const TRITON12_SHARE_REF *pShare)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
     if (!p || !p->pDev)
         return E_INVALIDARG;
-    if (h)
+    if (h) {
         memset(h, 0, sizeof(*h));
+        h->Share = *pShare;
+    }
     if (r) {
         memset(r, 0, sizeof(*r));
         if (pResDesc)
             r->Desc = *pResDesc;
         r->hRTResource = hRTResource;
+        /* The allocations made for it below carry the key of this entry. */
+        r->Share = *pShare;
     }
 
     /* Layout-compatible: DXGI_FORMAT + union{FLOAT[4], {FLOAT,UINT8}}. */
@@ -632,13 +637,27 @@ t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
                          const D3D12DDI_CLEAR_VALUES *pClearValues,
                          D3D12DDI_HRESOURCE hResource)
 {
+    PTRITON12_DEVICE p = triton12Device(hDevice);
+    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
+    PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
+    /* What has a heap of its own has a kernel resource which can be shared
+     * and opened again (tritonShare12.c); a placed resource has not. */
+    TRITON12_SHARE_REF share = { 0, 0 };
+    if (p && pHeapDesc)
+        triton12ShareReserve(p, &share);
+
     const HRESULT hr = t12CreateHeapAndResourceCore(
         hDevice, pHeapDesc, hHeap, hRTResource, pResDesc, pClearValues,
-        hResource);
-    if (SUCCEEDED(hr) && pHeapDesc) {
-        PTRITON12_DEVICE p = triton12Device(hDevice);
-        PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
-        PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
+        hResource, &share);
+    if (FAILED(hr)) {
+        triton12ShareRelease(p, &share);
+        if (h)
+            h->Share = share;
+        if (r)
+            r->Share = share;
+        return hr;
+    }
+    if (pHeapDesc) {
         if (p && r && r->pResource) {
             if (!r->hKMAllocation)
                 triton12RegisterResidencyAlloc(p, r);
@@ -646,9 +665,10 @@ t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
             /* Heap-only create: no covering buffer rode along, so the
              * heap carries the placeholder itself. */
             h->hKMAllocation =
-                triton12AllocResidencyOnly(p, hRTResource.handle);
+                triton12AllocResidencyOnly(p, hRTResource.handle, &h->Share);
             h->hRTAllocResource = hRTResource.handle;
         }
+        triton12SharePublish(p, &share, h, r);
     }
     return hr;
 }
@@ -669,9 +689,17 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
         r->pResource = NULL;
     }
     /* The KM allocation owns the virtio blob; deallocating it unrefs the
-     * host resource once every opener has closed. */
-    if (r)
+     * host resource once every opener has closed.  An opened resource's
+     * allocation is the runtime's. */
+    if (r && !r->OpenedAlloc)
         triton12DeallocateKM(p, r->hRTResource.handle, &r->hKMAllocation);
+    /* A heap and its resource share one entry. */
+    if (h && r)
+        r->Share.Serial = 0;
+    if (h)
+        triton12ShareRelease(p, &h->Share);
+    else if (r)
+        triton12ShareRelease(p, &r->Share);
     if (h) {
         /* h->pResource is a borrow of r->pResource (committed) -- the
          * release above covers it. */
@@ -1066,9 +1094,32 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
                        D3D12DDI_HHEAP hHeap, D3D12DDI_HRTRESOURCE hRTResource,
                        D3D12DDI_HRESOURCE hResource)
 {
-    (void)hDevice; (void)pOpen; (void)hHeap; (void)hRTResource; (void)hResource;
-    TR_LOG("12.OpenHeapAndResource -- NOTIMPL");
-    return E_NOTIMPL;
+    PTRITON12_DEVICE p = triton12Device(hDevice);
+    PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
+    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
+    if (!p || !h || !r)
+        return E_INVALIDARG;
+    memset(h, 0, sizeof(*h));
+    memset(r, 0, sizeof(*r));
+    r->hRTResource = hRTResource;
+
+    /* A heap or resource of this device, opened on it again: the same host
+     * objects.  Anything else would have to be imported on the host, which
+     * can not be done yet; the runtime removes the device for any failure
+     * here. */
+    if (pOpen->NumAllocations < 1 || !pOpen->pOpenAllocationInfo ||
+        !triton12ShareOpen(p, pOpen->pOpenAllocationInfo[0].pPrivateDriverData,
+                           pOpen->pOpenAllocationInfo[0].PrivateDriverDataSize,
+                           h, r)) {
+        TR_LOG("12.OpenHeapAndResource: %u allocation(s), not shared from "
+               "this device -- NOTIMPL", pOpen->NumAllocations);
+        return E_NOTIMPL;
+    }
+    if (r->pResource) {
+        r->hKMAllocation = pOpen->pOpenAllocationInfo[0].hAllocation;
+        r->OpenedAlloc = TRUE;
+    }
+    return S_OK;
 }
 
 /* ---------- fences ---------- */

@@ -11,6 +11,7 @@ triton_src = files(
   'tritonList12.c',
   'tritonPipeline12.c',
   'tritonPresent12.c',
+  'tritonShare12.c',
   'tritonResource.c',
   'tritonView.c',
   'tritonState.c',

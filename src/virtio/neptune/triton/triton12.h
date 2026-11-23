@@ -97,6 +97,14 @@ typedef struct TRITON12_DEVICE
      * an unserialised second caller would free the export the first one
      * just minted. */
     SRWLOCK                      KmAllocLock;
+    /* What the allocations of this device's heaps and committed resources
+     * name, for pfnOpenHeapAndResource (tritonShare12.c). */
+    SRWLOCK                      ShareLock;
+    struct TRITON12_SHARE_ENTRY *Share;
+    UINT                         ShareCap;
+    UINT                         ShareFree;   /* index + 1 */
+    UINT64                       ShareSerial;
+    UINT64                       ShareId;
     /* Escapes, runtime virtio context and residency requests on the
      * runtime's kernel device (tritonKm.h); its lock is QueueLock. */
     TRITON_KM                    Km;
@@ -148,6 +156,28 @@ typedef struct TRITON12_DESCRIPTOR_HEAP
     ID3D12DescriptorHeap        *pHeap;
 } TRITON12_DESCRIPTOR_HEAP, *PTRITON12_DESCRIPTOR_HEAP;
 
+/* The entry of the device's share table a heap or resource belongs to.
+ * Serial 0: none. */
+typedef struct TRITON12_SHARE_REF
+{
+    UINT32                       Slot;
+    UINT64                       Serial;
+} TRITON12_SHARE_REF;
+
+/* The end of the private data of every allocation this driver makes: which
+ * entry of which device's share table the allocation belongs to. */
+#pragma pack(push, 1)
+typedef struct TRITON12_SHARE_KEY
+{
+    UINT32                       Magic;
+    UINT32                       Pid;
+    UINT64                       Device;
+    UINT32                       Slot;
+    UINT32                       Reserved;
+    UINT64                       Serial;
+} TRITON12_SHARE_KEY;
+#pragma pack(pop)
+
 typedef struct TRITON12_HEAP
 {
     ID3D12Heap                  *pHeap;      /* standalone heap, or NULL */
@@ -165,6 +195,9 @@ typedef struct TRITON12_HEAP
     /* The runtime resource hKMAllocation was minted against: the handle
      * pfnDeallocateCb must be given to release it. */
     HANDLE                       hRTAllocResource;
+    /* The share entry of this heap; the same one as its resource's, when
+     * it was created or opened with one. */
+    TRITON12_SHARE_REF           Share;
 } TRITON12_HEAP, *PTRITON12_HEAP;
 
 typedef struct TRITON12_RESOURCE
@@ -212,6 +245,10 @@ typedef struct TRITON12_RESOURCE
      * a present source a companion in its place where the source's shape
      * allows one. */
     BOOL                         ResidencyOnlyAlloc;
+    /* hKMAllocation is the allocation of an opened resource: the runtime's
+     * to close, and nothing to replace with an export. */
+    BOOL                         OpenedAlloc;
+    TRITON12_SHARE_REF           Share;
 } TRITON12_RESOURCE, *PTRITON12_RESOURCE;
 
 typedef struct TRITON12_QUERYHEAP
@@ -456,7 +493,31 @@ HRESULT triton12CreateCompanion(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
 /* The bare allocation, for objects with no TRITON12_RESOURCE (standalone
  * heaps).  Returns 0 on failure. */
 D3DKMT_HANDLE triton12AllocResidencyOnly(PTRITON12_DEVICE p,
-                                         HANDLE hRTResource);
+                                         HANDLE hRTResource,
+                                         const TRITON12_SHARE_REF *share);
+
+/* ---------- heaps and resources opened again (tritonShare12.c) ---------- */
+
+void triton12ShareInit(PTRITON12_DEVICE p);
+void triton12ShareFini(PTRITON12_DEVICE p);
+/* A new entry for a heap, a committed resource or both, with nothing in it
+ * yet; ref stays empty when there is no memory for one. */
+void triton12ShareReserve(PTRITON12_DEVICE p, TRITON12_SHARE_REF *ref);
+/* Put the host objects of h and r into the entry: from here on it can be
+ * opened. */
+void triton12SharePublish(PTRITON12_DEVICE p, const TRITON12_SHARE_REF *ref,
+                          PTRITON12_HEAP h, PTRITON12_RESOURCE r);
+/* One user of the entry less; the last one frees it.  Clears ref. */
+void triton12ShareRelease(PTRITON12_DEVICE p, TRITON12_SHARE_REF *ref);
+/* The key for the private data of an allocation of ref's heap or resource
+ * (all zero for an empty ref). */
+void triton12ShareKey(PTRITON12_DEVICE p, const TRITON12_SHARE_REF *ref,
+                      TRITON12_SHARE_KEY *key);
+/* Fill the zeroed h and r of an open from the entry which the private data
+ * of the opened allocation names.  FALSE when it names none of this
+ * device. */
+BOOL triton12ShareOpen(PTRITON12_DEVICE p, const void *priv, UINT privSize,
+                       PTRITON12_HEAP h, PTRITON12_RESOURCE r);
 
 /* ---------- tiled resources: standard tile geometry ---------- */
 

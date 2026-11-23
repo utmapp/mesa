@@ -171,6 +171,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     InitializeCriticalSection(&p->QueueLock);
     InitializeCriticalSection(&p->ScratchLock);
     InitializeSRWLock(&p->KmAllocLock);
+    triton12ShareInit(p);
     p->QueueLockInit = TRUE;
     p->Km.pLock = &p->QueueLock;
 
@@ -192,6 +193,8 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
             p->pScratchAlloc[i] = NULL;
         }
     }
+    /* Before the device: the entries hold its children. */
+    triton12ShareFini(p);
     if (p->pDev) {
         ID3D12Device_Release(p->pDev);
         p->pDev = NULL;
