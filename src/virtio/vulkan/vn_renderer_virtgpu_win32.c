@@ -1234,7 +1234,12 @@ virtgpu_init_context(struct virtgpu *gpu)
       return VK_ERROR_INITIALIZATION_FAILED;
    }
 
-   status = wddm_create_hw_queue(gpu->wddm, &gpu->ctx, false, &gpu->hw_queue);
+   /* Without the GPU timeout: the scheduler declares the node of the hardware
+    * queues hung when it has pending submissions and none, of any process,
+    * completes for two seconds, and a batch is done when the host's GPU is.
+    * Without it the scheduler asks the kernel driver whether the engine is
+    * responsive instead. */
+   status = wddm_create_hw_queue(gpu->wddm, &gpu->ctx, true, &gpu->hw_queue);
    if (!NT_SUCCESS(status)) {
       if (VN_DEBUG(INIT))
          vn_log(gpu->instance, "failed to create hw queue: 0x%lx", status);
