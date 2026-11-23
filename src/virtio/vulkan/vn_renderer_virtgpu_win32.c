@@ -1232,7 +1232,9 @@ virtgpu_init_context(struct virtgpu *gpu)
       return VK_ERROR_INITIALIZATION_FAILED;
    }
 
-   status = wddm_create_hw_queue(gpu->wddm, &gpu->ctx, false, &gpu->hw_queue);
+   /* A submission completes only after the host GPU finishes. Allow long
+    * batches by requesting the kernel driver's responsiveness check. */
+   status = wddm_create_hw_queue(gpu->wddm, &gpu->ctx, true, &gpu->hw_queue);
    if (!NT_SUCCESS(status)) {
       if (VN_DEBUG(INIT))
          vn_log(gpu->instance, "failed to create hw queue: 0x%lx", status);
