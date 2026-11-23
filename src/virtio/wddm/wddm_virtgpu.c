@@ -137,64 +137,6 @@ wddm_virtgpu_exec(struct wddm_device *wddm,
 }
 
 NTSTATUS
-wddm_virtgpu_submit(struct wddm_device *wddm,
-                    const struct wddm_exec_context_virtual *ctx,
-                    bool use_ring_idx,
-                    uint8_t ring_idx,
-                    const void *cmd,
-                    size_t cmd_size,
-                    const D3DKMT_HANDLE *written_primaries,
-                    uint32_t num_primaries)
-{
-   if (cmd_size > WDDM_VIRTGPU_MAX_COMMAND_SIZE)
-      return STATUS_INVALID_PARAMETER;
-
-   struct {
-      VIRTIO_WDDM_SubmitCommand submit;
-      VIRTIO_WDDM_CommandHeader hdr;
-      uint8_t command[WDDM_VIRTGPU_MAX_COMMAND_SIZE];
-   } priv;
-
-   priv.submit.tag = VIRTIO_WDDM_SUBMIT_COMMAND_VIRTUAL_TAG;
-   wddm_virtgpu_command_header(&priv.hdr, use_ring_idx, ring_idx, cmd_size);
-   memcpy(priv.command, cmd, cmd_size);
-
-   /* There is no DMA buffer, but the length must not be zero: dxgkrnl
-    * completes a zero-length command by itself, without calling the kernel
-    * driver, and the private data would never be seen. */
-   const uint32_t priv_size =
-      (uint32_t)(sizeof(priv.submit) + sizeof(priv.hdr) + cmd_size);
-   return wddm_submit_command(wddm, ctx, 0, priv_size, &priv, priv_size,
-                              num_primaries, written_primaries);
-}
-
-NTSTATUS
-wddm_virtgpu_submit_fence(struct wddm_device *wddm,
-                          const struct wddm_exec_context_virtual *ctx,
-                          uint64_t virtio_fence,
-                          const D3DKMT_HANDLE *written_primaries,
-                          uint32_t num_primaries)
-{
-   struct {
-      VIRTIO_WDDM_SubmitCommand submit;
-      VIRTIO_WDDM_CommandHeader hdr;
-      uint64_t fence_id;
-   } priv = {
-      .submit = {
-         .tag = VIRTIO_WDDM_SUBMIT_COMMAND_VIRTUAL_TAG,
-      },
-      .hdr = {
-         .id = VIRTIO_WDDM_COMMAND_ID_FENCE,
-         .size = sizeof(priv.fence_id),
-      },
-      .fence_id = virtio_fence,
-   };
-
-   return wddm_submit_command(wddm, ctx, 0, sizeof(priv), &priv, sizeof(priv),
-                              num_primaries, written_primaries);
-}
-
-NTSTATUS
 wddm_virtgpu_submit_hw(const struct wddm_device *wddm,
                        struct wddm_virtgpu_hw_queue *queue,
                        bool use_ring_idx,

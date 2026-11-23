@@ -61,6 +61,8 @@ typedef struct TRITON12_ADAPTER
  * bounds the registry walk; overflow degrades to "not ordered against the
  * extras", never to incorrect behaviour. */
 #define TRITON12_MAX_QUEUES 16
+/* At most this many of the device's event rings are its gate rings. */
+#define TRITON12_MAX_GATE_RINGS 32
 
 struct npt_ring;
 
@@ -115,6 +117,11 @@ typedef struct TRITON12_DEVICE
     BOOL                         QueueLockInit;
     struct TRITON12_QUEUE       *Queues[TRITON12_MAX_QUEUES];
     UINT                         QueueCount;
+    /* Event rings set aside for the queues' gates (npt_event_gate_arm),
+     * each to the queue which fewest queues use (GateRingUsers, under
+     * QueueLock): a gate carries its own arm, so queues may share one. */
+    UINT                         GateRings;
+    UINT                         GateRingUsers[TRITON12_MAX_GATE_RINGS];
 
     /* ---- tile-mapping decode edge (see t12UpdateTileMappings) ----
      *
@@ -228,11 +235,22 @@ typedef struct TRITON12_QUEUE
     D3D12DDI_HRTCOMMANDQUEUE     hRTCommandQueue;
     HANDLE                       hKMContext;
     /* Monitored-fence gate state: the runtime services app fences through
-     * dxgkrnl packets on hKMContext, which complete when the context's
-     * prior DMA completes.  Per ECL batch we Signal pDrainFence on the
-     * inner host queue and submit a VIOGPU_CMD_GATE DMA packet
-     * that the KMD parks until the host GPU truly reached DrainValue --
-     * making every fence the app observes GPU-true.  See tritonQueue12.c. */
+     * dxgkrnl packets on hKMContext, which run when the context is not
+     * waiting.  Per ECL batch we Signal pDrainFence on the inner host queue,
+     * submit the GATE_WAIT to GateQueue (the payload of a submission the
+     * host answers when the GPU truly reached DrainValue; GateLock keeps
+     * the queue's submissions in order), and have hKMContext wait for that
+     * queue's progress fence -- making every fence the app observes
+     * GPU-true.  The gates of a queue complete in order, so each queue has
+     * a hardware queue of its own (and the context that one is on).  See
+     * tritonQueue12.c. */
+    struct wddm_exec_context_virtual            GateCtx;
+    struct wddm_virtgpu_hw_queue   GateQueue;
+    BOOL                         HasGateCtx;
+    BOOL                         HasGateQueue;
+    SRWLOCK                      GateLock;
+    /* The queue's gate ring + 1; 0: none, the queue is not gated. */
+    UINT                         GateRingPlus1;
     ID3D12Fence                 *pDrainFence;
     /* Guards DrainValue and the Signal that publishes it (t12DrainSignal). */
     SRWLOCK                      DrainLock;
@@ -362,7 +380,7 @@ void triton12InstallQueueDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 void triton12InstallQueueFuncs(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *t);
 /* Park the queue's kernel context behind the GPU completion of everything
  * submitted to its host queue so far (see tritonQueue12.c).  FALSE when no
- * gate packet was submitted, so nothing holds the context back. */
+ * gate was submitted, so nothing holds the context back. */
 BOOL triton12QueueGate(PTRITON12_QUEUE q);
 void triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 void triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);

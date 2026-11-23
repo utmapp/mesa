@@ -103,12 +103,11 @@ NTSTATUS
 wddm_virtgpu_blob_unmap(struct wddm_device *wddm, D3DKMT_HANDLE alloc,
                         void *ptr);
 
-/* The largest command a submission or an exec takes, through either submit path. */
+/* The largest command a submission or an exec takes. */
 #define WDDM_VIRTGPU_MAX_COMMAND_SIZE (4096 - 32)
 
 /* Send a command to the host at once, bypassing the scheduler.  The fence of
- * the virtio command is returned; wddm_virtgpu_submit_fence makes a context
- * wait for it. */
+ * the virtio command is returned. */
 NTSTATUS
 wddm_virtgpu_exec(struct wddm_device *wddm,
                   const struct wddm_exec_context_virtual *ctx,
@@ -117,26 +116,6 @@ wddm_virtgpu_exec(struct wddm_device *wddm,
                   const void *cmd,
                   size_t cmd_size,
                   uint64_t *virtio_fence);
-
-/* Submit a command through the scheduler: the context's work that follows
- * runs once the host has completed it. */
-NTSTATUS
-wddm_virtgpu_submit(struct wddm_device *wddm,
-                    const struct wddm_exec_context_virtual *ctx,
-                    bool use_ring_idx,
-                    uint8_t ring_idx,
-                    const void *cmd,
-                    size_t cmd_size,
-                    const D3DKMT_HANDLE *written_primaries,
-                    uint32_t num_primaries);
-
-/* Submit a wait for a wddm_virtgpu_exec fence through the scheduler. */
-NTSTATUS
-wddm_virtgpu_submit_fence(struct wddm_device *wddm,
-                          const struct wddm_exec_context_virtual *ctx,
-                          uint64_t virtio_fence,
-                          const D3DKMT_HANDLE *written_primaries,
-                          uint32_t num_primaries);
 
 /* Submit a command to a hardware queue; *id receives the value its progress
  * fence takes when the kernel driver is done with it.  The kernel driver

@@ -32,6 +32,9 @@ typedef struct TRITON_KM {
      * queue (made the first time an allocation is to be made resident). */
     struct wddm_device            *pWddm;
     struct wddm_paging_queue       Paging;
+    /* The node of the hardware queues: the kernel driver's first graphics
+     * engine (its adapter info's engine ranges). */
+    UINT32                         HwNode;
     /* Runtime.callbacks.pAdapterCallbacks points here, for the device's
      * lifetime. */
     D3DDDI_ADAPTERCALLBACKS        AdapterCallbacks;

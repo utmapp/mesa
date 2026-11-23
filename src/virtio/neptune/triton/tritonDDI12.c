@@ -34,6 +34,8 @@ npt_d3d12_create_device_ddi(const struct npt_wddm_runtime *rt,
                             REFIID riid,
                             void **ppDevice);
 
+UINT npt_d3d12_reserve_gate_rings(void *device_wrapper);
+
 /* The Neptune transport runs on the runtime's kernel device and creates
  * allocations of its own on it (its shared memory).  For those the D3D12
  * runtime has only the core layer's callbacks: see wddm_d3dddi_hooks. */
@@ -142,6 +144,9 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     }
     TR_LOG("12.CreateDevice: inner Neptune ID3D12Device up (%p)", (void *)dev);
     p->pDev = dev;
+    /* Before anything on the device arms an event: the queues' gates get
+     * rings of their own (GateRings in triton12.h). */
+    p->GateRings = npt_d3d12_reserve_gate_rings(dev);
 
     /* Host tiled-resource support, which picks the reserved-resource
      * path in tritonResource12.c: a nonzero tier means the host honours

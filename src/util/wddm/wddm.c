@@ -1205,52 +1205,6 @@ wddm_submit_command_to_hw_queue(const struct wddm_device *device,
 }
 
 uint32_t
-wddm_submit_command(const struct wddm_device *device,
-                    const struct wddm_exec_context_virtual *ctx,
-                    uint64_t cmd_buf, uint32_t cmd_length,
-                    const void *priv, uint32_t priv_size,
-                    uint32_t num_primaries,
-                    const uint32_t *written_primaries)
-{
-   if (num_primaries > D3DDDI_MAX_WRITTEN_PRIMARIES)
-      return STATUS_INVALID_PARAMETER;
-
-   if (device->d3dddi) {
-      D3DDDICB_SUBMITCOMMAND submit = {
-         .Commands = cmd_buf,
-         .CommandLength = cmd_length,
-         .BroadcastContextCount = 1,
-         .BroadcastContext = {
-            (HANDLE) ctx->d3d,
-         },
-         .pPrivateDriverData = (void *)priv,
-         .PrivateDriverDataSize = priv_size,
-         .NumPrimaries = num_primaries,
-      };
-      for (uint32_t i = 0; i < num_primaries; i++)
-         submit.WrittenPrimaries[i] = written_primaries[i];
-      return hr_to_nt(
-         device->d3dddi->pKTCallbacks->pfnSubmitCommandCb(
-            device->d3dddi->hRTDevice, &submit));
-   } else {
-      D3DKMT_SUBMITCOMMAND submit = {
-         .Commands = cmd_buf,
-         .CommandLength = cmd_length,
-         .BroadcastContextCount = 1,
-         .BroadcastContext = {
-            ctx->kmt,
-         },
-         .pPrivateDriverData = (void *)priv,
-         .PrivateDriverDataSize = priv_size,
-         .NumPrimaries = num_primaries,
-      };
-      for (uint32_t i = 0; i < num_primaries; i++)
-         submit.WrittenPrimaries[i] = written_primaries[i];
-      return device->d3dkmt.cb.submit_command(&submit);
-   }
-}
-
-uint32_t
 wddm_allocate_bo(const struct wddm_device *device,
                  void *res_priv, uint32_t res_priv_size,
                  void *alloc_priv, uint32_t alloc_priv_size,

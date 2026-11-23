@@ -15,10 +15,17 @@
 #include "npt_wddm_node.h"
 
 
-/* Arm a GPU-true gate on the queue's drain fence reaching `value`;
- * returns the KMD gate token via *kmd_token_out (FALSE on failure). */
-extern BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT64 value,
-                                   UINT64 *kmd_token_out);
+/* Arm a GPU-true gate on the queue's drain fence reaching `value`: `submit`
+ * sends the fenced submission, the GATE_WAIT as its payload, on the ring it
+ * is given (FALSE on failure). */
+extern BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring,
+                                   UINT64 value,
+                                   bool (*submit)(void *data,
+                                                  uint32_t ring_idx,
+                                                  const void *cmd,
+                                                  size_t size),
+                                   void *data);
+extern void npt_d3d12_fence_roundtrip(void *fence_wrapper);
 
 /* Ring identity + decode position for the tile-mapping edge below.  Declared
  * here for the same reason as the gate above: npt_com.h / npt_ring.h carry
@@ -95,12 +102,10 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     if (p->pUMCallbacks && p->pUMCallbacks->pfnCreateContextVirtualCb) {
         D3DDDICB_CREATECONTEXTVIRTUAL ctx;
         memset(&ctx, 0, sizeof(ctx));
-        /* A virtual context: the kernel driver takes commands tied to a
-         * virtio fence on it, which is all a queue submits to the kernel.
-         * Each queue gets a node of its own while there are any, as a gate
-         * the host holds would stand in front of every other context on
-         * its node. */
-        ctx.NodeOrdinal = npt_wddm_held_node();
+        /* A virtual context: the queue submits nothing to the kernel on
+         * it, the runtime's fence signals and presents are all it carries,
+         * behind the waits of the gate. */
+        ctx.NodeOrdinal = NPT_WDDM_VIRTUAL_NODE;
         HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
             pArgs->hRTCommandQueue, &ctx);
         TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb -> 0x%08lx "
@@ -111,6 +116,38 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
             return chr;
         }
         q->hKMContext = ctx.hContext;
+    }
+
+    /* The gate's hardware queue.  Without it the queue's fences can not be
+     * gated, which fails the create like a missing drain fence below. */
+    NTSTATUS status = wddm_create_context_virtual(p->Km.pWddm, p->Km.HwNode,
+                                                  true, false, &q->GateCtx);
+    if (NT_SUCCESS(status)) {
+        q->HasGateCtx = TRUE;
+        status = wddm_create_hw_queue(p->Km.pWddm, &q->GateCtx, true,
+                                      &q->GateQueue.hw);
+    }
+    if (!NT_SUCCESS(status)) {
+        TR_LOG("12.CreateCommandQueue: gate queue create FAILED 0x%08lx",
+               (unsigned long)status);
+        t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
+        return E_FAIL;
+    }
+    q->HasGateQueue = TRUE;
+
+    /* A gate ring (see GateRings in triton12.h): the one fewest queues use.
+     * A gate carries its own arm, so queues may share one, but a ring's
+     * fences retire in order, so a long batch holds up its ring's other
+     * queues. */
+    if (p->GateRings && p->QueueLockInit) {
+        EnterCriticalSection(&p->QueueLock);
+        UINT best = 0;
+        for (UINT i = 1; i < p->GateRings && i < TRITON12_MAX_GATE_RINGS; i++)
+            if (p->GateRingUsers[i] < p->GateRingUsers[best])
+                best = i;
+        p->GateRingUsers[best]++;
+        q->GateRingPlus1 = best + 1;
+        LeaveCriticalSection(&p->QueueLock);
     }
 
     /* Per-queue drain fence for the monitored-fence gates (see
@@ -126,6 +163,10 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
         return hr;
     }
     q->DrainValue = 0;
+    InitializeSRWLock(&q->GateLock);
+    /* The gate's payload names the drain fence and does not travel on its
+     * ring: the host must have it first. */
+    npt_d3d12_fence_roundtrip(q->pDrainFence);
     /* 1 ms slice timer for the present wait's value poll (see triton12.h).
      * Not fatal: without it the wait falls back to the event wake plus the
      * process timer resolution. */
@@ -209,6 +250,8 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
         LeaveCriticalSection(&p->QueueLock);
     }
 
+    /* The context which waits on the gate's progress fence first, then the
+     * gate queue and its context (a queue before its context). */
     if (q->hKMContext && p && p->pUMCallbacks &&
         p->pUMCallbacks->pfnDestroyContextCb) {
         D3DDDICB_DESTROYCONTEXT dc;
@@ -217,6 +260,17 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
         p->pUMCallbacks->pfnDestroyContextCb(q->hRTCommandQueue, &dc);
         q->hKMContext = NULL;
     }
+    if (p && q->HasGateQueue)
+        wddm_destroy_hw_queue(p->Km.pWddm, NULL, &q->GateQueue.hw);
+    if (p && q->HasGateCtx)
+        wddm_destroy_context_virtual(p->Km.pWddm, &q->GateCtx);
+    q->HasGateQueue = q->HasGateCtx = FALSE;
+    if (p && q->GateRingPlus1 && p->QueueLockInit) {
+        EnterCriticalSection(&p->QueueLock);
+        p->GateRingUsers[q->GateRingPlus1 - 1]--;
+        LeaveCriticalSection(&p->QueueLock);
+    }
+    q->GateRingPlus1 = 0;
     if (q->pCopyList) {
         ID3D12GraphicsCommandList_Release(q->pCopyList);
         q->pCopyList = NULL;
@@ -254,20 +308,48 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
  *
  * The gate restores the WDDM contract: (1) Signal the per-queue drain
  * fence on the inner queue -- rides the wire ring FIFO-after the ECL, so
- * it completes on the host GPU timeline after the batch; (2) arm a KMD
- * event-ring fence that fires a gate token when the host retires it at
- * that completion; (3) submit a command tied to that fence on the queue's
- * kernel context.  The kernel driver completes the command when the host
- * signals the fence, so dxgkrnl's fence packets (and CPU
- * waiters/GetCompletedValue) only observe values the GPU truly reached.
+ * it completes on the host GPU timeline after the batch; (2) submit the
+ * GATE_WAIT as the payload of a submission to the gate's hardware queue,
+ * on a gate ring, which the host answers at that completion; (3) have the queue's kernel context wait for the
+ * progress fence of that hardware queue to take the submission's id.
+ * dxgkrnl's fence packets (and CPU waiters/GetCompletedValue) then only
+ * observe values the GPU truly reached.
+ *
+ * The gate's hardware queue has no GPU timeout, so its submission may take
+ * as long as the GPU does, and a context which waits is not an engine which
+ * hangs.  (A command tied to the host's fence on the queue's own context
+ * was: dxgkrnl took it for a hung engine after two seconds.)  The limit left
+ * is the host's: it answers a gate whose value the GPU has not reached in 30
+ * seconds anyway, and the fences behind it complete then.
  */
+struct t12_gate_submit {
+    PTRITON12_QUEUE q;
+    uint64_t id;
+};
+
+static bool
+t12GateSubmit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
+{
+    struct t12_gate_submit *g = (struct t12_gate_submit *)data;
+    /* The queue's submissions take ids in order: one at a time. */
+    AcquireSRWLockExclusive(&g->q->GateLock);
+    const NTSTATUS status = wddm_virtgpu_submit_hw(g->q->pDev->Km.pWddm,
+                                                   &g->q->GateQueue, true,
+                                                   (uint8_t)ring_idx, cmd,
+                                                   size, &g->id);
+    ReleaseSRWLockExclusive(&g->q->GateLock);
+    return NT_SUCCESS(status);
+}
+
 BOOL
 triton12QueueGate(PTRITON12_QUEUE q)
 {
-    if (!q->pDrainFence || !q->hKMContext || !q->pDev) {
+    if (!q->pDrainFence || !q->hKMContext || !q->pDev || !q->HasGateQueue ||
+        !q->GateRingPlus1) {
         static LONG miss;
         if (miss < 4) { InterlockedIncrement(&miss);
-            TR_LOG("12.QueueGate: UNGATED queue %p (no fence/ctx/cb)", (void *)q); }
+            TR_LOG("12.QueueGate: UNGATED queue %p (no fence, context, gate "
+                   "queue or gate ring)", (void *)q); }
         return FALSE;
     }
 
@@ -279,8 +361,9 @@ triton12QueueGate(PTRITON12_QUEUE q)
         return FALSE;
     }
 
-    UINT64 kmdToken = 0;
-    if (!npt_d3d12_ecl_gate_arm(q->pDrainFence, v, &kmdToken)) {
+    struct t12_gate_submit gate = { .q = q };
+    if (!npt_d3d12_ecl_gate_arm(q->pDrainFence, q->GateRingPlus1 - 1, v,
+                                t12GateSubmit, &gate)) {
         static LONG armFail;
         if (armFail < 8) { InterlockedIncrement(&armFail);
             TR_LOG("12.QueueGate: gate arm FAILED v=%llu -- fences will run "
@@ -288,26 +371,24 @@ triton12QueueGate(PTRITON12_QUEUE q)
         return FALSE;
     }
 
-    /* The gate itself: a command of the queue's kernel context which the
-     * kernel driver completes when the host signals the fence the arm
-     * submitted.  What dxgkrnl queues on the context after it (the
-     * monitored-fence signals of the runtime, a present) runs then. */
-    const struct wddm_exec_context_virtual ctx = {
-        .d3d = (uintptr_t)q->hKMContext,
-    };
-    NTSTATUS status = wddm_virtgpu_submit_fence(q->pDev->Km.pWddm, &ctx,
-                                                kmdToken, NULL, 0);
+    /* The gate itself: what dxgkrnl queues on the context after this wait
+     * (the monitored-fence signals of the runtime, a present) runs when the
+     * host has answered the submission. */
+    struct wddm_exec_context_virtual ctx = { .d3d = (uintptr_t)q->hKMContext };
+    NTSTATUS status = wddm_wait_syncs_from_gpu(q->pDev->Km.pWddm, &ctx, 1,
+                                               &q->GateQueue.hw.progress_fence.handle,
+                                               &gate.id);
     if (!NT_SUCCESS(status)) {
         static LONG subFail;
         if (subFail < 8) { InterlockedIncrement(&subFail);
-            TR_LOG("12.QueueGate: fence command FAILED 0x%08lx -- fences "
-                   "will run EARLY for this batch", (unsigned long)status); }
+            TR_LOG("12.QueueGate: wait FAILED 0x%08lx -- fences will run "
+                   "EARLY for this batch", (unsigned long)status); }
         return FALSE;
     }
     static LONG gateOk;
     if (gateOk < 8) { InterlockedIncrement(&gateOk);
-        TR_LOG("12.QueueGate: GATED v=%llu kmdToken=%llu",
-               (unsigned long long)v, (unsigned long long)kmdToken); }
+        TR_LOG("12.QueueGate: GATED v=%llu id=%llu",
+               (unsigned long long)v, (unsigned long long)gate.id); }
     return TRUE;
 }
 
@@ -450,7 +531,7 @@ t12SignalFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
     /* Forward to the inner queue so the host GPU timeline carries the
      * signal.  No CPU wait here: the runtime services app fences through
      * dxgkrnl monitored-fence packets on the queue's kernel context,
-     * which the per-ECL gate packets (t12QueueGate) hold to real GPU
+     * which the per-ECL gates (triton12QueueGate) hold to real GPU
      * completion.  (In practice the runtime never calls this DDI on this
      * driver -- kernel packets carry the fence model -- but the forward
      * keeps the host timeline correct if it ever does.) */

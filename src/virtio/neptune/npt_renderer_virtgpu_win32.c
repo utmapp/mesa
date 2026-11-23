@@ -44,17 +44,6 @@
 
 #define NPT_DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffull
 
-uint32_t
-npt_wddm_held_node(void)
-{
-   static volatile LONG next;
-   const uint32_t n = (uint32_t)InterlockedIncrement(&next) - 1;
-
-   /* Process ids are multiples of four. */
-   return NPT_WDDM_HELD_NODE_FIRST +
-          ((GetCurrentProcessId() >> 2) + n) % NPT_WDDM_HELD_NODE_COUNT;
-}
-
 /* A hardware queue and the context it is on.  A queue completes its
  * submissions in order, so one the host holds is in front of everything
  * behind it: what has to be answered at once and what waits for the GPU go
@@ -313,30 +302,6 @@ npt_vgw32_submit_fence_sync(struct npt_renderer *r, uint32_t ring_idx,
    return true;
 }
 
-/* The fence of a gate: an empty fenced submit on ring_idx, which the host
- * holds until the GATE_WAIT armed for the ring is satisfied.  The token is
- * the virtio fence id; the caller ties a scheduler command of a context of
- * its own to it (wddm_virtgpu_submit_fence). */
-static uint64_t
-npt_vgw32_arm_gate_fence(struct npt_renderer *r, uint32_t ring_idx)
-{
-   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
-
-   uint64_t virtio_fence = 0;
-   EnterCriticalSection(&gpu->sync.cs);
-   NTSTATUS status = wddm_virtgpu_exec(gpu->wddm, &gpu->sync.ctx, true,
-                                       (uint8_t)ring_idx, NULL, 0,
-                                       &virtio_fence);
-   LeaveCriticalSection(&gpu->sync.cs);
-   if (!NT_SUCCESS(status)) {
-      npt_log("virtgpu: arm_gate_fence (ring %u) failed 0x%lx", ring_idx,
-              status);
-      npt_vgw32_check_lost(gpu, status);
-      return 0;
-   }
-   return virtio_fence;
-}
-
 static uint64_t
 npt_vgw32_fence_sync_completed(struct npt_renderer *r)
 {
@@ -504,7 +469,6 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    gpu->base.ops.destroy = npt_vgw32_destroy;
    gpu->base.ops.submit_cmd = npt_vgw32_submit_cmd;
    gpu->base.ops.submit_cmd_sync = npt_vgw32_submit_cmd_sync;
-   gpu->base.ops.arm_gate_fence = npt_vgw32_arm_gate_fence;
    if (gpu->frame.has_queue) {
       gpu->base.ops.submit_fence_sync = npt_vgw32_submit_fence_sync;
       gpu->base.ops.fence_sync_completed = npt_vgw32_fence_sync_completed;

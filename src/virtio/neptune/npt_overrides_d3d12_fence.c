@@ -306,26 +306,51 @@ dev12_CreateFence_override(void *self, UINT64 InitialValue,
 /*
  * Cross-TU entry for the D3D12 DDI (tritonQueue12.c): arm a GPU-true gate
  * on `fence_wrapper` (an ID3D12Fence npt wrapper -- the per-queue drain
- * fence) reaching `value`.  Wires up: KMD event-ring fence + token
- * (npt_event_gate_arm) and the host-side SetEventOnCompletion that
- * fires the proxy when the drain value completes on the GPU.  The caller
- * embeds *kmd_token_out in a VIOGPU_CMD_GATE DMA packet on the queue's
- * kernel context so dxgkrnl's monitored-fence packets wait for it.
+ * fence) reaching `value`.  `submit` sends the fenced submission, the
+ * GATE_WAIT as its payload, on the ring it is given, on a hardware queue of
+ * the caller; the host answers it when the drain value completes on the GPU
+ * (npt_event_gate_arm).
+ * `gate_ring` is the caller's own (npt_d3d12_reserve_gate_rings).
  */
-BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT64 value, UINT64 *kmd_token_out);
+BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
+                            bool (*submit)(void *data, uint32_t ring_idx,
+                                           const void *cmd, size_t size),
+                            void *data);
 
 BOOL
-npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT64 value, UINT64 *kmd_token_out)
+npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
+                       bool (*submit)(void *data, uint32_t ring_idx,
+                                      const void *cmd, size_t size),
+                       void *data)
 {
    struct npt_device *dev = npt_com_self_device(fence_wrapper);
    if (!dev)
       return 0;
-   uint64_t kmd = npt_event_gate_arm(dev, npt_com_self_id(fence_wrapper),
-                                     value);
-   if (!kmd)
-      return 0;
-   *kmd_token_out = kmd;
-   return 1;
+   return npt_event_gate_arm(dev, gate_ring, npt_com_self_id(fence_wrapper),
+                             value, submit, data);
+}
+
+/* Cross-TU entry for the D3D12 DDI (tritonDDI12.c): sets the gate rings of
+ * the device behind `device_wrapper` aside, before any arm on it; returns
+ * how many there are (0: no gates).  Command queues share them. */
+UINT npt_d3d12_reserve_gate_rings(void *device_wrapper);
+
+UINT
+npt_d3d12_reserve_gate_rings(void *device_wrapper)
+{
+   struct npt_device *dev = npt_com_self_device(device_wrapper);
+   return dev ? npt_event_reserve_gate_rings(dev) : 0;
+}
+
+/* The host knows the fence once this returns: a hardware-queue payload which
+ * names it does not travel on its ring. */
+void npt_d3d12_fence_roundtrip(void *fence_wrapper);
+
+void
+npt_d3d12_fence_roundtrip(void *fence_wrapper)
+{
+   (void)npt_call_ID3D12Fence_GetCompletedValue(
+      npt_com_self_ring(fence_wrapper), npt_com_self_id(fence_wrapper));
 }
 
 void

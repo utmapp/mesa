@@ -218,16 +218,6 @@ struct npt_renderer_ops {
                                       void *direct_event, bool *direct_ok);
 
    /*
-    * Monitored-fence gate (Windows KMD only): submit an empty fenced
-    * SUBMIT_3D on ring_idx whose retirement fires a KMD-internal token
-    * instead of a UM event (VIOGPU_ARM_GATE).  Returns the token (the
-    * D3D12 DDI embeds it in a VIOGPU_CMD_GATE DMA packet on the queue's
-    * kernel context), 0 on failure/unsupported.
-    */
-   uint64_t (*arm_gate_fence)(struct npt_renderer *renderer,
-                              uint32_t ring_idx);
-
-   /*
     * Windows kernel driver: an empty fence on ring_idx as a command which
     * the scheduler holds until the host has retired it, and behind it the
     * signal of a monitored fence of the kernel device the renderer runs on.
@@ -597,14 +587,6 @@ npt_renderer_fence_sync_wait(struct npt_renderer *renderer, uint64_t value,
    if (renderer->ops.fence_sync_wait)
       return renderer->ops.fence_sync_wait(renderer, value, timeout_ms);
    return true;
-}
-
-static inline uint64_t
-npt_renderer_arm_gate_fence(struct npt_renderer *renderer, uint32_t ring_idx)
-{
-   if (renderer->ops.arm_gate_fence)
-      return renderer->ops.arm_gate_fence(renderer, ring_idx);
-   return 0;
 }
 
 #endif /* NPT_RENDERER_H */

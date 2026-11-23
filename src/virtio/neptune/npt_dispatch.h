@@ -198,13 +198,6 @@ bool npt_dispatch_event_register_ring(struct npt_ring *ring,
 bool npt_dispatch_event_arm_fence(struct npt_ring *ring, uint64_t event_token,
                                   uint32_t ring_idx);
 
-/* Synchronous monitored-fence gate wait: host arms
- * SetEventOnCompletion(fence, value) onto ring_idx's persistent gate
- * eventfd and installs the pending-arm for the next submit_fence on
- * that ring (value-checked retirement; see neptune-protocol/npt_protocol_transport.h). */
-bool npt_dispatch_event_gate_wait(struct npt_ring *ring, uint64_t fence_id,
-                                  uint64_t value, uint32_t ring_idx);
-
 /* Ring-borne RELEASE_EVENT, the counterpart to npt_dispatch_event_register_ring.
  * Riding the same method ring keeps a token's RELEASE strictly before the next
  * REGISTER for that token (ring FIFO), so a stale RELEASE cannot unref a proxy

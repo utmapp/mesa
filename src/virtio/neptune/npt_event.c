@@ -72,12 +72,20 @@ struct npt_event_state {
     * See npt_renderer_event_ring_base in npt_renderer.h. */
    uint32_t                       ring_base;
    uint32_t                       ring_end;
+   /* The first arm_ring_count of them carry the arms whose fence reaches
+    * the host at once (event_pick_ring); the rest, if a device set them
+    * aside (npt_event_reserve_gate_rings), the gates.  The host pairs a
+    * ring's arms and fences in arrival order: a gate travels with its fence
+    * in one submission, which can arrive between an arm and its fence, so
+    * the two kinds must not meet on a ring; gates may share one. */
+   uint32_t                       arm_ring_count;
    _Atomic uint32_t               next_event_ring_idx;
    /* App-event arms outstanding per event ring (index - ring_base).
     * Each host ring retires its fences in order, and an app may arm an
     * event for a value that is reached much later, so every later fence
     * on that ring waits behind it.  Arms go to the least-occupied ring;
-    * present and gate arms are short and are not counted. */
+    * present arms are short and are not counted (gates have rings of
+    * their own). */
    _Atomic uint32_t               app_arms[NPT_MAX_TIMELINES];
 
    /* Holds ARM + submit_present_fence back-to-back on the same ring. */
@@ -92,17 +100,6 @@ struct npt_event_state {
    uint32_t                       sync_head;
    uint32_t                       sync_count;
 
-   /* Dedicated transport ring for the synchronous GATE_WAIT arms
-    * (D3D12 DDI).  On the method ring the arm's reply queues behind
-    * the recording flood and the host's ExecuteCommandLists, costing
-    * milliseconds per arm on the submit thread; on this otherwise-empty
-    * ring it is a bare wire round trip.  Safe because GATE_WAIT has no
-    * FIFO dependency on
-    * any other ring's traffic: it references only the long-created
-    * drain fence object, and fence-vs-arm arrival order is already
-    * handled by the host's pending-arm/parked-fence pairing.
-    * Lazily created under arm_mutex; NULL until first gate arm. */
-   struct npt_ring               *gate_ring;
 
    /* Arms waiting for a waiter thread, oldest first.  Each entry occupies a
     * waiter for as long as its fence takes to retire, so the queue is FIFO
@@ -132,7 +129,7 @@ struct npt_event_state {
 static uint32_t
 event_pick_ring(struct npt_event_state *st)
 {
-   const uint32_t span = st->ring_end - st->ring_base;
+   const uint32_t span = st->arm_ring_count;
    const uint32_t start = atomic_fetch_add(&st->next_event_ring_idx, 1) % span;
    uint32_t best = start;
    uint32_t best_load = UINT32_MAX;
@@ -425,6 +422,7 @@ npt_event_init(struct npt_device *dev)
    st->ring_base = npt_renderer_event_ring_base(info);
    st->ring_end  = npt_renderer_event_ring_end(info);
    assert(st->ring_end > st->ring_base);
+   st->arm_ring_count = st->ring_end - st->ring_base;
    atomic_init(&st->next_event_ring_idx, 0);
    atomic_init(&st->waiter_join, false);
    st->pending_head = NULL;
@@ -484,14 +482,6 @@ npt_event_fini(struct npt_device *dev)
    }
    st->pending_tail  = NULL;
    st->pending_count = 0;
-
-   if (st->gate_ring) {
-      mtx_lock(&dev->instance_rings_mutex);
-      list_del(&st->gate_ring->instance_head);
-      mtx_unlock(&dev->instance_rings_mutex);
-      npt_ring_destroy(st->gate_ring);
-      st->gate_ring = NULL;
-   }
 
    cnd_destroy(&st->pending_cond);
    mtx_destroy(&st->pending_mutex);
@@ -683,13 +673,26 @@ npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
    return ok;
 }
 
+uint32_t
+npt_event_reserve_gate_rings(struct npt_device *dev)
+{
+   if (!dev || !dev->event)
+      return 0;
+   struct npt_event_state *st = dev->event;
+   const uint32_t span = st->ring_end - st->ring_base;
+   if (span < 2)
+      return 0;
+   st->arm_ring_count = span / 2;
+   return span - st->arm_ring_count;
+}
+
 /*
- * Monitored-fence gate arm (D3D12 DDI): pair a host event-ring fence
- * with a KMD gate token.  The KMD's VIOGPU_ARM_GATE escape submits the
- * empty fenced SUBMIT_3D and fires the returned token when the host
- * retires the fence at real GPU completion; a DMA packet on the D3D12
- * queue's kernel context (VIOGPU_CMD_GATE{token}) parks on it, which is
- * what gates dxgkrnl's monitored-fence packets.
+ * Monitored-fence gate (D3D12 DDI): `submit` sends a fenced submission on the
+ * gate's ring through the caller's hardware queue, with the GATE_WAIT as its
+ * payload; the host runs the payload, takes the fence, and answers the
+ * submission when the drain fence reaches `value`.  The caller makes its
+ * kernel context wait for that submission's progress-fence value, which is
+ * what gates dxgkrnl's monitored-fence packets behind the GPU work.
  *
  * The host side is a GATE_WAIT: SetEventOnCompletion(drain fence, value)
  * onto the ring's PERSISTENT gate eventfd, with value-checked
@@ -697,63 +700,37 @@ npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
  * Per-arm single-use eventfds were unsound: the host D3D library fires
  * callbacks asynchronously by NUMERIC fd, and fd reuse after retirement
  * lets a late fire signal the NEXT gate, which reads back stale by one.
- *
- * Returns the KMD gate token (0 on failure).
  */
-/* Transport ring for GATE_WAIT (see gate_ring in npt_event_state).
- * Called under arm_mutex.  Falls back to the method ring if creation
- * fails. */
-static struct npt_ring *
-event_gate_transport_ring(struct npt_device *dev, struct npt_event_state *st)
-{
-   if (st->gate_ring)
-      return st->gate_ring;
-   struct npt_ring_layout layout;
-   npt_ring_get_layout(16u * 1024u, sizeof(uint32_t), &layout);
-   const uint64_t ring_id = atomic_fetch_add(&dev->next_ring_id, 1);
-   struct npt_ring *ring =
-      npt_ring_create(dev, &layout, ring_id, false /* is_tls_ring */);
-   if (!ring)
-      return npt_device_method_ring(dev);
-   mtx_lock(&dev->instance_rings_mutex);
-   list_addtail(&ring->instance_head, &dev->instance_rings);
-   mtx_unlock(&dev->instance_rings_mutex);
-   st->gate_ring = ring;
-   return ring;
-}
-
-uint64_t
-npt_event_gate_arm(struct npt_device *dev, uint64_t fence_obj_id,
-                   uint64_t value)
+bool
+npt_event_gate_arm(struct npt_device *dev, uint32_t gate_ring,
+                   uint64_t fence_obj_id, uint64_t value,
+                   bool (*submit)(void *data, uint32_t ring_idx,
+                                  const void *cmd, size_t size),
+                   void *data)
 {
    if (!dev || !dev->event)
-      return 0;
+      return false;
    struct npt_event_state *st = dev->event;
 
-   const uint32_t ring_idx = event_pick_ring(st);
+   const uint32_t span = st->ring_end - st->ring_base;
+   if (gate_ring >= span - st->arm_ring_count)
+      return false;
+   const uint32_t ring_idx = st->ring_base + st->arm_ring_count + gate_ring;
 
-   mtx_lock(&st->arm_mutex);
-   /* Escape first: if the fence outruns the GATE_WAIT the host parks it
-    * (the pairing handles either order).  The reverse order with a
-    * failing escape would leave an orphaned pending-arm that mispairs
-    * with this ring's next fence. */
-   uint64_t kmd_token = npt_renderer_arm_gate_fence(dev->renderer, ring_idx);
-   bool arm_ok = kmd_token != 0 &&
-      npt_dispatch_event_gate_wait(event_gate_transport_ring(dev, st),
-                                   fence_obj_id, value, ring_idx);
-   mtx_unlock(&st->arm_mutex);
+   /* The arm travels in the submission whose fence it pairs with: the host
+    * runs the payload, then takes the fence, so the two always arrive
+    * together, whichever queues share the ring. */
+   struct npt_cmd_gate_wait cmd;
+   memset(&cmd, 0, sizeof(cmd));
+   cmd.header.cmd_type =
+      NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_EVENT,
+                             NPT_TRANSPORT_EVENT_GATE_WAIT);
+   cmd.header.cmd_size = sizeof(cmd);
+   cmd.fence_id = fence_obj_id;
+   cmd.value = value;
+   cmd.ring_idx = ring_idx;
 
-   if (!kmd_token)
-      return 0;
-   if (!arm_ok) {
-      /* The KMD fence is in flight with no arm: it parks host-side and
-       * would pair off-by-one with this ring's next arm.  A GATE_WAIT
-       * failure means the method ring is already fatal; log loud and
-       * let the caller skip the gate (TDR recovery applies if the ring
-       * truly died). */
-      npt_log("event: GATE_WAIT failed after escape (ring=%u) -- "
-              "ring fatal?", ring_idx);
-      return 0;
-   }
-   return kmd_token;
+   /* No lock: the arm and its fence are one submission, and the caller
+    * keeps a queue's submissions in order. */
+   return submit(data, ring_idx, &cmd, sizeof(cmd));
 }

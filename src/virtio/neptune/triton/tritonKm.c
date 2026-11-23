@@ -25,8 +25,13 @@ tritonKmInit(TRITON_KM *km, HANDLE hRTAdapter, HANDLE hRTDevice,
     km->Runtime.callbacks.pAdapterCallbacks = &km->AdapterCallbacks;
     km->Runtime.callbacks.pKTCallbacks      = pCallbacks;
     km->pWddm = wddm_open_device_d3dddi(&km->Runtime.callbacks);
-    if (!km->pWddm)
+    if (!km->pWddm) {
         TR_LOG("km: opening the runtime's device failed");
+        return;
+    }
+    VIRTIO_WDDM_AdapterInfo info;
+    if (wddm_virtgpu_adapter_info(km->pWddm, &info))
+        km->HwNode = info.graphics.start;
 }
 
 void

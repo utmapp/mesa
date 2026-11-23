@@ -582,44 +582,6 @@ npt_dispatch_event_arm_fence(struct npt_ring *ring, uint64_t event_token,
    return npt_ring_submit_raw(ring, &cmd, sizeof(cmd));
 }
 
-bool
-npt_dispatch_event_gate_wait(struct npt_ring *ring, uint64_t fence_id,
-                             uint64_t value, uint32_t ring_idx)
-{
-   struct npt_cmd_gate_wait cmd;
-   memset(&cmd, 0, sizeof(cmd));
-   cmd.header.cmd_type =
-      NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_EVENT,
-                             NPT_TRANSPORT_EVENT_GATE_WAIT);
-   cmd.header.cmd_flags = NPT_CMD_FLAG_REPLY;
-   cmd.header.cmd_size = sizeof(cmd);
-   cmd.fence_id = fence_id;
-   cmd.value = value;
-   cmd.ring_idx = ring_idx;
-
-   struct npt_ring_submit_command submit;
-   memset(&submit, 0, sizeof(submit));
-   struct npt_cs_encoder *enc = npt_ring_submit_command_init(
-      ring, &submit, &cmd, sizeof(cmd),
-      sizeof(struct npt_cmd_gate_wait_reply));
-   if (enc)
-      enc->cur = (uint8_t *)&cmd + sizeof(cmd);
-   npt_ring_submit_command(ring, &submit);
-
-   struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
-   bool ok = false;
-   if (dec && dec->cur && dec->end &&
-       (size_t)(dec->end - dec->cur) >=
-          sizeof(struct npt_cmd_gate_wait_reply)) {
-      const struct npt_cmd_gate_wait_reply *r =
-         (const struct npt_cmd_gate_wait_reply *)dec->cur;
-      ok = (r->header.cmd_return == 0);
-   }
-   if (dec)
-      npt_ring_free_command_reply(ring, &submit);
-   return ok;
-}
-
 /* See the header for why RELEASE must share the method ring with
  * REGISTER. */
 bool

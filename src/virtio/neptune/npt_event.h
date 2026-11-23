@@ -62,11 +62,22 @@ bool npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
                                 uint64_t value, uint32_t *out_sync,
                                 uint64_t *out_sync_value);
 
-/* Monitored-fence gate arm (see npt_event.c): arms a GATE_WAIT on the
- * drain fence reaching `value` and the matching KMD event-ring fence.
- * Returns the KMD gate token (0 on failure). */
-uint64_t npt_event_gate_arm(struct npt_device *dev, uint64_t fence_obj_id,
-                            uint64_t value);
+/* Sets the upper half of the device's event rings aside for gates, before
+ * its first arm, and returns how many there are (0: no gates).  Callers may
+ * share a gate ring: a gate carries its own arm. */
+uint32_t npt_event_reserve_gate_rings(struct npt_device *dev);
+
+/* Monitored-fence gate (see npt_event.c): has `submit` send, as one fenced
+ * submission on gate ring `gate_ring`, a GATE_WAIT on the drain fence
+ * reaching `value` as its payload; the host answers the submission when the
+ * GPU got there.  The host must know the drain fence before (it does not
+ * travel on its ring).  The caller serialises the submissions of one of its
+ * queues.  False on failure. */
+bool npt_event_gate_arm(struct npt_device *dev, uint32_t gate_ring,
+                        uint64_t fence_obj_id, uint64_t value,
+                        bool (*submit)(void *data, uint32_t ring_idx,
+                                       const void *cmd, size_t size),
+                        void *data);
 
 #if defined(_WIN32) || defined(__WINE__)
 /* Per-thread cached auto-reset Win32 event (HANDLE) for guest-local

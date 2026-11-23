@@ -291,17 +291,6 @@ uint32_t wddm_submit_command_to_hw_queue(const struct wddm_device *device,
                                          uint32_t num_primaries,
                                          uint32_t *written_primaries);
 
-/* A submission to a context without hardware queues (a virtual context
- * made without HwQueueSupported), through the scheduler's software queue
- * of the context: SubmitCommand.  At most D3DDDI_MAX_WRITTEN_PRIMARIES
- * written primaries. */
-uint32_t wddm_submit_command(const struct wddm_device *device,
-                             const struct wddm_exec_context_virtual *ctx,
-                             uint64_t cmd_buf, uint32_t cmd_length,
-                             const void *priv, uint32_t priv_size,
-                             uint32_t num_primaries,
-                             const uint32_t *written_primaries);
-
 uint32_t wddm_allocate_bo(const struct wddm_device *device,
                           void *res_priv, uint32_t res_priv_size,
                           void *alloc_priv, uint32_t alloc_priv_size,
