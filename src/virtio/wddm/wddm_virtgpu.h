@@ -67,6 +67,14 @@ _Static_assert(sizeof(VIRTIO_WDDM_CommandHeader) == 8 &&
 extern "C" {
 #endif
 
+/* A hardware queue and the id of its last submission: ids go up by one,
+ * and the queue's progress fence takes a submission's id when the kernel
+ * driver reports it done. */
+struct wddm_virtgpu_hw_queue {
+   struct wddm_hw_queue hw;
+   uint64_t submitted;
+};
+
 /* False when the adapter is not the VirtIO GPU kernel driver. */
 bool
 wddm_virtgpu_adapter_info(const struct wddm_device *wddm,
@@ -129,6 +137,21 @@ wddm_virtgpu_submit_fence(struct wddm_device *wddm,
                           uint64_t virtio_fence,
                           const D3DKMT_HANDLE *written_primaries,
                           uint32_t num_primaries);
+
+/* Submit a command to a hardware queue; *id receives the value its progress
+ * fence takes when the kernel driver is done with it.  The kernel driver
+ * sends it to the host with a fence of its own and reports the submission
+ * done when the host signals that one, which on a ring the host holds is
+ * when the GPU is done.  Not safe against another submission to the same
+ * queue. */
+NTSTATUS
+wddm_virtgpu_submit_hw(const struct wddm_device *wddm,
+                       struct wddm_virtgpu_hw_queue *queue,
+                       bool use_ring_idx,
+                       uint8_t ring_idx,
+                       const void *cmd,
+                       size_t cmd_size,
+                       uint64_t *id);
 
 #ifdef __cplusplus
 }

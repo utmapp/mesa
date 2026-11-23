@@ -193,3 +193,44 @@ wddm_virtgpu_submit_fence(struct wddm_device *wddm,
    return wddm_submit_command(wddm, ctx, 0, sizeof(priv), &priv, sizeof(priv),
                               num_primaries, written_primaries);
 }
+
+NTSTATUS
+wddm_virtgpu_submit_hw(const struct wddm_device *wddm,
+                       struct wddm_virtgpu_hw_queue *queue,
+                       bool use_ring_idx,
+                       uint8_t ring_idx,
+                       const void *cmd,
+                       size_t cmd_size,
+                       uint64_t *id)
+{
+   if (cmd_size > WDDM_VIRTGPU_MAX_COMMAND_SIZE)
+      return STATUS_INVALID_PARAMETER;
+
+   struct {
+      VIRTIO_WDDM_SubmitCommand submit;
+      VIRTIO_WDDM_CommandHeader hdr;
+      uint8_t command[WDDM_VIRTGPU_MAX_COMMAND_SIZE];
+   } priv;
+
+   priv.submit.tag = VIRTIO_WDDM_SUBMIT_COMMAND_VIRTUAL_TAG;
+   wddm_virtgpu_command_header(&priv.hdr, use_ring_idx, ring_idx, cmd_size);
+   if (cmd_size)
+      memcpy(priv.command, cmd, cmd_size);
+
+   const uint32_t priv_size =
+      (uint32_t)(sizeof(priv.submit) + sizeof(priv.hdr) + cmd_size);
+   const uint64_t next = queue->submitted + 1;
+
+   /* There is no DMA buffer, but the length must not be zero: dxgkrnl
+    * completes a zero-length command by itself, without calling the kernel
+    * driver, and the private data would never be seen. */
+   NTSTATUS status = wddm_submit_command_to_hw_queue(
+      wddm, &queue->hw, next, 0, priv_size, &priv, priv_size,
+      0, NULL);
+   if (NT_SUCCESS(status)) {
+      queue->submitted = next;
+      if (id)
+         *id = next;
+   }
+   return status;
+}
