@@ -198,7 +198,7 @@ npt_d3d11_create_device_ddi(const struct npt_wddm_runtime *rt,
       return NPT_E_INVALIDARG;
 
    npt_com_init();
-   struct npt_device *dev = npt_device_create_ddi(rt);
+   struct npt_device *dev = npt_device_create_ddi(rt, true);
    if (!dev) return NPT_E_FAIL;
 
    HRESULT hr = npt_d3d11_create_device_on(dev, NULL,

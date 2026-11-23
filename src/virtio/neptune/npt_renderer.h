@@ -234,7 +234,7 @@ struct npt_renderer_ops {
     * *out_sync reaches *out_value when the ring's fence is retired.  A wait
     * for that value which is queued on another kernel context (a present
     * context) orders that context behind the fence without a thread having
-    * to wait.  The commands go to a kernel context of their own, so a fence
+    * to wait.  The commands go to a hardware queue of their own, so a fence
     * the host holds does not hold up submit_cmd_sync.
     */
    bool (*submit_fence_sync)(struct npt_renderer *renderer, uint32_t ring_idx,
@@ -302,9 +302,12 @@ npt_renderer_create_virtgpu(void);
 #if defined(_WIN32) && !defined(__WINE__)
 struct npt_wddm_runtime;
 
-/* On the D3D runtime's kernel device, through its callbacks. */
+/* On the D3D runtime's kernel device, through its callbacks.  frames: the
+ * device gates its frames on a queue of their own (submit_gate), as a D3D11
+ * device does; a D3D12 device's queues carry its own. */
 struct npt_renderer *
-npt_renderer_create_virtgpu_ddi(const struct npt_wddm_runtime *rt);
+npt_renderer_create_virtgpu_ddi(const struct npt_wddm_runtime *rt,
+                                bool frames);
 #endif
 
 #ifdef _WIN32

@@ -155,9 +155,10 @@ struct npt_wddm_runtime;
  * outlive it.  Holds one reference; drop it with npt_device_unref.  Unlike
  * the process singleton, which every D3D device made through the D3D11* /
  * D3D12* entry points shares, each runtime device has its own kernel device
- * and so its own virtio context and rings. */
+ * and so its own virtio context and rings.  frames as
+ * npt_renderer_create_virtgpu_ddi. */
 struct npt_device *
-npt_device_create_ddi(const struct npt_wddm_runtime *rt);
+npt_device_create_ddi(const struct npt_wddm_runtime *rt, bool frames);
 
 /* Reference counting that works for both kinds of device: a private one is
  * counted itself, the singleton through npt_device_acquire/release. */

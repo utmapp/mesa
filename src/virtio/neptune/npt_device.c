@@ -340,9 +340,9 @@ npt_device_create(void)
 
 #if defined(_WIN32) && !defined(__WINE__)
 struct npt_device *
-npt_device_create_ddi(const struct npt_wddm_runtime *rt)
+npt_device_create_ddi(const struct npt_wddm_runtime *rt, bool frames)
 {
-   struct npt_renderer *renderer = npt_renderer_create_virtgpu_ddi(rt);
+   struct npt_renderer *renderer = npt_renderer_create_virtgpu_ddi(rt, frames);
    if (!renderer) {
       npt_log("failed to create renderer on the runtime's device");
       return NULL;
