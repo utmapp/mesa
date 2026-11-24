@@ -408,6 +408,12 @@ virtgpu_bo_create_from_device_memory(
    const VkD3DDDICreateResourceMESA *d3d_create =
       vk_find_struct_const(alloc_info, D3DDDI_CREATE_RESOURCE_MESA);
    if (wddm_device_is_d3dddi(gpu->wddm) && d3d_create != NULL) {
+      if (d3d_create->ExtraDataSize > sizeof(alloc_priv.extra_data)) {
+         vn_log(gpu->instance, "allocation private data of %u bytes is "
+                "larger than %zu", (unsigned)d3d_create->ExtraDataSize,
+                sizeof(alloc_priv.extra_data));
+         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+      }
       if (d3d_create->ExtraDataSize > 0) {
          memcpy(alloc_priv.extra_data, d3d_create->pExtraData,
                 d3d_create->ExtraDataSize);
@@ -1050,6 +1056,13 @@ virtgpu_submit_batch(struct virtgpu *gpu,
 {
    VkResult ret = VK_SUCCESS;
    NTSTATUS status = STATUS_SUCCESS;
+
+   /* Validate the size before copying into the fixed submission buffer. */
+   if (batch->cs_size > MAX_COMMAND_SIZE) {
+      vn_log(gpu->instance, "command of %zu bytes is larger than %u",
+             (size_t)batch->cs_size, (unsigned)MAX_COMMAND_SIZE);
+      return VK_ERROR_DEVICE_LOST;
+   }
 
    STACK_ARRAY(uint32_t, sync_objects, batch->sync_count);
    STACK_ARRAY(uint32_t, written_primaries, batch->bo_count);
