@@ -67,6 +67,17 @@ bool npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
  * share a gate ring: a gate carries its own arm. */
 uint32_t npt_event_reserve_gate_rings(struct npt_device *dev);
 
+/* The gate as one hardware-queue submission whose payload lets the work
+ * start and arms the gate (npt_event.c), on the caller's gate ring
+ * (npt_event_reserve_gate_rings; queues share them). */
+bool
+npt_event_gate_submit(struct npt_device *dev, uint32_t gate_ring,
+                      const void *start, size_t start_size,
+                      uint64_t drain_fence_id, uint64_t drain_value,
+                      bool (*submit)(void *data, uint32_t ring_idx,
+                                     const void *cmd, size_t size),
+                      void *data);
+
 /* Monitored-fence gate (see npt_event.c): has `submit` send, as one fenced
  * submission on gate ring `gate_ring`, a GATE_WAIT on the drain fence
  * reaching `value` as its payload; the host answers the submission when the

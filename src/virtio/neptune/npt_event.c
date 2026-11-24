@@ -708,6 +708,61 @@ npt_event_reserve_gate_rings(struct npt_device *dev)
 }
 
 /*
+ * The gate as one submission to a hardware queue (D3D12 DDI).  Its payload,
+ * which the host runs when the scheduler lets the submission through, is the
+ * arm of the gate followed by the caller's commands (`start`: what lets the
+ * work start on the host, so that it starts in the scheduler's order); the
+ * submission is answered when the drain fence reaches drain_value, so it
+ * completes when the work has.  The arm arrives with its fence: no reply to
+ * wait for, and nothing to pair across two channels.  `gate_ring` is the
+ * caller's, as for npt_event_gate_arm (npt_event_reserve_gate_rings).
+ */
+bool
+npt_event_gate_submit(struct npt_device *dev, uint32_t gate_ring,
+                      const void *start,
+                      size_t start_size, uint64_t drain_fence_id,
+                      uint64_t drain_value,
+                      bool (*submit)(void *data, uint32_t ring_idx,
+                                     const void *cmd, size_t size),
+                      void *data)
+{
+   if (!dev || !dev->event)
+      return false;
+   struct npt_event_state *st = dev->event;
+
+   const uint32_t span = st->ring_end - st->ring_base;
+   if (gate_ring >= span - st->arm_ring_count)
+      return false;
+   const uint32_t ring_idx = st->ring_base + st->arm_ring_count + gate_ring;
+
+   struct npt_cmd_gate_wait cmd;
+   uint8_t buf[256];
+   if (start_size > sizeof(buf) - sizeof(cmd))
+      return false;
+
+   /* The arm travels in the submission whose fence it pairs with: the host
+    * runs the payload, then takes the fence, so the two always arrive
+    * together, whichever queues share the ring.  The arm first: it only
+    * registers the wait, and a start command the host refuses must not
+    * leave the submission's fence without one. */
+   memset(&cmd, 0, sizeof(cmd));
+   cmd.header.cmd_type =
+      NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_EVENT,
+                             NPT_TRANSPORT_EVENT_GATE_WAIT);
+   cmd.header.cmd_size = sizeof(cmd);
+   cmd.fence_id = drain_fence_id;
+   cmd.value = drain_value;
+   cmd.ring_idx = ring_idx;
+   memcpy(buf, &cmd, sizeof(cmd));
+   if (start_size)
+      memcpy(buf + sizeof(cmd), start, start_size);
+
+   /* No lock: the arm and its fence are one submission, and the caller
+    * keeps a queue's submissions in order. */
+   return submit(data, ring_idx, buf, sizeof(cmd) + start_size);
+}
+
+/*
  * Monitored-fence gate (D3D12 DDI): `submit` sends a fenced submission on the
  * gate's ring through the caller's hardware queue, with the GATE_WAIT as its
  * payload; the host runs the payload, takes the fence, and answers the
@@ -729,29 +784,6 @@ npt_event_gate_arm(struct npt_device *dev, uint32_t gate_ring,
                                   const void *cmd, size_t size),
                    void *data)
 {
-   if (!dev || !dev->event)
-      return false;
-   struct npt_event_state *st = dev->event;
-
-   const uint32_t span = st->ring_end - st->ring_base;
-   if (gate_ring >= span - st->arm_ring_count)
-      return false;
-   const uint32_t ring_idx = st->ring_base + st->arm_ring_count + gate_ring;
-
-   /* The arm travels in the submission whose fence it pairs with: the host
-    * runs the payload, then takes the fence, so the two always arrive
-    * together, whichever queues share the ring. */
-   struct npt_cmd_gate_wait cmd;
-   memset(&cmd, 0, sizeof(cmd));
-   cmd.header.cmd_type =
-      NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_EVENT,
-                             NPT_TRANSPORT_EVENT_GATE_WAIT);
-   cmd.header.cmd_size = sizeof(cmd);
-   cmd.fence_id = fence_obj_id;
-   cmd.value = value;
-   cmd.ring_idx = ring_idx;
-
-   /* No lock: the arm and its fence are one submission, and the caller
-    * keeps a queue's submissions in order. */
-   return submit(data, ring_idx, &cmd, sizeof(cmd));
+   return npt_event_gate_submit(dev, gate_ring, NULL, 0, fence_obj_id, value,
+                                submit, data);
 }

@@ -32,6 +32,7 @@
 #include "neptune-protocol/npt_protocol_client_id3d12fence.h"
 #include "neptune-protocol/npt_protocol_defs.h"
 #include "neptune-protocol/npt_protocol_guest_id3d12fence.h"
+#include "neptune-protocol/npt_protocol_guest_id3d12commandqueue.h"
 
 static const GUID *const fence12_tiers[] = {
    &NPT_IID_ID3D12Fence, &NPT_IID_ID3D12Fence1, NULL,
@@ -351,6 +352,78 @@ npt_d3d12_fence_roundtrip(void *fence_wrapper)
 {
    (void)npt_call_ID3D12Fence_GetCompletedValue(
       npt_com_self_ring(fence_wrapper), npt_com_self_id(fence_wrapper));
+}
+
+/* As npt_d3d12_fence_roundtrip, for the serial queue the start commands of
+ * npt_d3d12_queue_gate_submit name. */
+void npt_d3d12_queue_roundtrip(void *queue_wrapper);
+
+void
+npt_d3d12_queue_roundtrip(void *queue_wrapper)
+{
+   UINT64 frequency;
+   (void)npt_call_ID3D12CommandQueue_GetTimestampFrequency(
+      npt_com_self_ring(queue_wrapper), npt_com_self_id(queue_wrapper),
+      &frequency);
+}
+
+/* For Triton: npt_event_gate_submit for a batch of a command queue.
+ *
+ * What lets a batch start is a signal of its start fence, by the payload
+ * itself (serial_queue NULL) or, on a device with a texture made for
+ * simultaneous access, by a host queue which does nothing but this for all
+ * the device's command queues: it signals the start fence and then waits
+ * for the batch's drain value, so the start of the next batch the scheduler
+ * lets through, on whichever queue, is behind the end of this one.  Such a
+ * device's batches run one at a time, in the scheduler's order, as on a GPU
+ * with one engine.  The host backend needs that: it does not give a reader
+ * on one queue the texels a writer on another is not touching
+ * (D3DConf_12_0_Multiengine::SimultaneousAccessResource fails without
+ * it).  It is not for every device because of the wake-up between the
+ * links it costs each batch.
+ * start_fence NULL: no lists, the gate alone, outside the chain.
+ * gate_ring is the queue's (npt_d3d12_reserve_gate_rings). */
+BOOL npt_d3d12_queue_gate_submit(UINT gate_ring, void *serial_queue,
+                                 void *start_fence,
+                                 UINT64 start_value, void *drain_fence,
+                                 UINT64 drain_value,
+                                 bool (*submit)(void *data, uint32_t ring_idx,
+                                                const void *cmd, size_t size),
+                                 void *data);
+
+BOOL
+npt_d3d12_queue_gate_submit(UINT gate_ring, void *serial_queue,
+                            void *start_fence,
+                            UINT64 start_value, void *drain_fence,
+                            UINT64 drain_value,
+                            bool (*submit)(void *data, uint32_t ring_idx,
+                                           const void *cmd, size_t size),
+                            void *data)
+{
+   if (!drain_fence)
+      return 0;
+   struct npt_device *dev = npt_com_self_device(drain_fence);
+   if (!dev)
+      return 0;
+
+   uint8_t buf[128];
+   struct npt_cs_encoder enc = { buf, buf + sizeof(buf) };
+   if (start_fence && !serial_queue) {
+      npt_encode_ID3D12Fence_Signal(&enc, 0, npt_com_self_id(start_fence),
+                                    start_value);
+   } else if (start_fence) {
+      npt_encode_ID3D12CommandQueue_Signal(&enc, 0,
+                                           npt_com_self_id(serial_queue),
+                                           (ID3D12Fence *)start_fence,
+                                           start_value);
+      npt_encode_ID3D12CommandQueue_Wait(&enc, 0,
+                                         npt_com_self_id(serial_queue),
+                                         (ID3D12Fence *)drain_fence,
+                                         drain_value);
+   }
+   return npt_event_gate_submit(dev, gate_ring, buf, (size_t)(enc.cur - buf),
+                                npt_com_self_id(drain_fence), drain_value,
+                                submit, data);
 }
 
 void
