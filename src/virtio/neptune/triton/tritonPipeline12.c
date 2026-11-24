@@ -51,27 +51,6 @@ typedef struct TRITON12_SHADER
 
 #define T12_SO_DECL_MAX (D3D12_SO_STREAM_COUNT * D3D12_SO_OUTPUT_COMPONENT_COUNT)
 
-/* Container part scan: does a 'DXBC'-magic container carry a part with
- * this fourcc?  (DXIL containers reuse the DXBC container magic.) */
-static BOOL
-t12ContainerHasPart(const void *container, SIZE_T cb, UINT fourcc)
-{
-    const unsigned char *base = (const unsigned char *)container;
-    if (cb < 32)
-        return FALSE;
-    UINT nBlob = *(const UINT *)(base + 28);
-    const UINT *offs = (const UINT *)(base + 32);
-    if (32 + (SIZE_T)nBlob * 4 > cb)
-        return FALSE;
-    for (UINT b = 0; b < nBlob; b++) {
-        if ((SIZE_T)offs[b] + 8 > cb)
-            continue;
-        if (*(const UINT *)(base + offs[b]) == fourcc)
-            return TRUE;
-    }
-    return FALSE;
-}
-
 typedef struct TRITON12_BLEND    { D3D12DDI_BLEND_DESC_0010 d; }        TRITON12_BLEND;
 /* _0025 layout: the _0010 desc with DepthBoundsTestEnable appended.  The
  * R3 (_0022) table hands the shorter desc, which leaves the flag clear. */
@@ -137,7 +116,8 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
             tritonDxbcSign(copy, cb);
         s->pDxbc = copy;
         s->cbDxbc = cb;
-        s->IsDxil = t12ContainerHasPart(copy, cb, 0x4C495844u /* 'DXIL' */);
+        s->IsDxil = tritonDxbcFindPart(copy, cb, 0x4C495844u /* 'DXIL' */,
+                                       NULL) != NULL;
         TR_LOG_HOT("12.CreateShader(%s): container %u bytes verbatim (dxil=%d)",
                tag, cb, (int)s->IsDxil);
         return;
@@ -156,22 +136,11 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                    (size_t)cbPart);
             return;
         }
-        SIZE_T cbPad = (cbPart + 3) & ~(SIZE_T)3;
-        SIZE_T cb = 36 + 8 + cbPad; /* header + 1 offset + part hdr + data */
-        unsigned char *c = (unsigned char *)HeapAlloc(GetProcessHeap(),
-                                                      HEAP_ZERO_MEMORY, cb);
+        const TritonDxbcPart part = { 0x4C495844u /* 'DXIL' */, tok, cbPart };
+        SIZE_T cb = 0;
+        void *c = tritonBuildDxbcFromParts(&part, 1, &cb);
         if (!c)
             return;
-        *(UINT *)(c + 0) = 0x43425844u;      /* 'DXBC'; digest below */
-        *(USHORT *)(c + 20) = 1;             /* MajorVersion */
-        *(UINT *)(c + 24) = (UINT)cb;        /* ContainerSizeInBytes */
-        *(UINT *)(c + 28) = 1;               /* PartCount */
-        *(UINT *)(c + 32) = 36;              /* PartOffset[0] */
-        *(UINT *)(c + 36) = 0x4C495844u;     /* 'DXIL' */
-        *(UINT *)(c + 40) = (UINT)cbPart;
-        memcpy(c + 44, tok, cbPart);
-        if (!tritonDxbcSign(c, cb))
-            TR_LOG("12.CreateShader(%s): wrapped container not signed", tag);
         s->pDxbc = c;
         s->cbDxbc = cb;
         s->IsDxil = TRUE;
@@ -220,8 +189,8 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
 static void
 t12AddDxilInputSigPart(PTRITON12_SHADER s)
 {
-    if (t12ContainerHasPart(s->pDxbc, s->cbDxbc, 0x4E475349u /* 'ISGN' */) ||
-        t12ContainerHasPart(s->pDxbc, s->cbDxbc, 0x31475349u /* 'ISG1' */))
+    if (tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4E475349u /* 'ISGN' */, NULL) ||
+        tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x31475349u /* 'ISG1' */, NULL))
         return;
     size_t cbProgram = 0;
     const unsigned char *program = (const unsigned char *)
@@ -253,28 +222,20 @@ t12AddDxilInputSigPart(PTRITON12_SHADER s)
         tritonBuildInputSigDxbc(names, semIdx, regs, n, &cbSig);
     if (!sigDxbc)
         return;
-    const UINT sigOff = *(const UINT *)(sigDxbc + 32);
-    const SIZE_T cbSigPart = cbSig - sigOff;   /* ISGN header + body */
-    const SIZE_T cbDxilPart = 8 + cbProgram;   /* DXIL header + program */
-
-    const SIZE_T cbHdr = 32 + 2 * 4;
-    const SIZE_T cb = cbHdr + cbSigPart + cbDxilPart;
-    unsigned char *c = (unsigned char *)HeapAlloc(GetProcessHeap(),
-                                                  HEAP_ZERO_MEMORY, cb);
-    if (!c) {
-        HeapFree(GetProcessHeap(), 0, sigDxbc);
-        return;
-    }
-    memcpy(c, s->pDxbc, 24);                    /* magic, digest, version */
-    *(UINT *)(c + 24) = (UINT)cb;
-    *(UINT *)(c + 28) = 2;
-    *(UINT *)(c + 32) = (UINT)cbHdr;
-    *(UINT *)(c + 36) = (UINT)(cbHdr + cbSigPart);
-    memcpy(c + cbHdr, sigDxbc + sigOff, cbSigPart);
-    memcpy(c + cbHdr + cbSigPart, program - 8, cbDxilPart);
-    if (!tritonDxbcSign(c, cb))
-        TR_LOG("12.CreateShader(vs): container with ISGN not signed");
+    /* The lone part of that container, then the program */
+    SIZE_T cbSigPart = 0;
+    const void *sigPart = tritonDxbcFindPart(sigDxbc, cbSig,
+                                             0x4E475349u /* 'ISGN' */,
+                                             &cbSigPart);
+    const TritonDxbcPart parts[2] = {
+        { 0x4E475349u /* 'ISGN' */, sigPart, cbSigPart },
+        { 0x4C495844u /* 'DXIL' */, program, cbProgram },
+    };
+    SIZE_T cb = 0;
+    void *c = tritonBuildDxbcFromParts(parts, 2, &cb);
     HeapFree(GetProcessHeap(), 0, sigDxbc);
+    if (!c)
+        return;
     HeapFree(GetProcessHeap(), 0, s->pDxbc);
     s->pDxbc = c;
     s->cbDxbc = cb;
@@ -910,6 +871,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
      * -- its synthesized ISGN for DXBC, its input-signature metadata for
      * DXIL. */
     D3D12_INPUT_ELEMENT_DESC elems[32];
+    TritonDxbcSig vsSigs[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT * 2];
     const TRITON12_ELAYOUT *el =
         (const TRITON12_ELAYOUT *)pArgs->hElementLayout.pDrvPrivate;
     PTRITON12_SHADER vsForIsgn =
@@ -917,18 +879,27 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     if (el && el->NumElements && vsForIsgn && vsForIsgn->pDxbc) {
         if (vsForIsgn->IsDxil && !vsForIsgn->pDxilInputs)
             return E_INVALIDARG;
+        UINT cVsSigs = 0;
+        if (!vsForIsgn->IsDxil)
+            cVsSigs = tritonDxbcParseSig(vsForIsgn->pDxbc, vsForIsgn->cbDxbc,
+                                         TRUE, vsSigs,
+                                         sizeof(vsSigs) / sizeof(vsSigs[0]));
         UINT n = 0;
         for (UINT i = 0; i < el->NumElements && n < 32; i++) {
             const D3D12DDIARG_INPUT_ELEMENT_DESC *se = &el->Elements[i];
             UINT semIdx = 0;
-            const char *name;
+            const char *name = NULL;
             if (vsForIsgn->IsDxil) {
                 name = tritonDxilInputSemantic(vsForIsgn->pDxilInputs,
                                                se->InputRegister, &semIdx);
             } else {
-                name = tritonDxbcInputSemantic(
-                    vsForIsgn->pDxbc, vsForIsgn->cbDxbc, se->InputRegister,
-                    &semIdx);
+                for (UINT k = 0; k < cVsSigs; k++) {
+                    if (vsSigs[k].Register != se->InputRegister)
+                        continue;
+                    name = vsSigs[k].Name;
+                    semIdx = vsSigs[k].SemanticIndex;
+                    break;
+                }
             }
             if (!name)
                 continue; /* register unused by this VS */

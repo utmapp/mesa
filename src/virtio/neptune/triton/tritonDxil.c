@@ -25,6 +25,7 @@
  */
 
 #include "tritonDxil.h"
+#include "tritonDxbc.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -709,26 +710,11 @@ static TritonDxilInputSig *buildSig(const Reader *r, size_t which)
 const void *tritonDxilFindProgram(const void *container, size_t cb,
                                   size_t *pcbProgram)
 {
-    const unsigned char *base = (const unsigned char *)container;
-    if (!base || cb < 32)
-        return NULL;
-    uint32_t nParts;
-    memcpy(&nParts, base + 28, 4);
-    if (nParts > (cb - 32) / 4)
-        return NULL;
-    for (uint32_t i = 0; i < nParts; i++) {
-        uint32_t off, fourcc, size;
-        memcpy(&off, base + 32 + 4 * (size_t)i, 4);
-        if (off > cb || cb - off < 8)
-            continue;
-        memcpy(&fourcc, base + off, 4);
-        memcpy(&size, base + off + 4, 4);
-        if (fourcc != FOURCC_DXIL || size > cb - off - 8)
-            continue;
-        *pcbProgram = size;
-        return base + off + 8;
-    }
-    return NULL;
+    SIZE_T cbPart = 0;
+    const void *program = tritonDxbcFindPart(container, cb, FOURCC_DXIL, &cbPart);
+    if (program)
+        *pcbProgram = cbPart;
+    return program;
 }
 
 static TritonDxilInputSig *readSig(const void *program, size_t cbProgram,

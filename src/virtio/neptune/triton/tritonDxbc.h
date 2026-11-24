@@ -2,8 +2,10 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * DXBC container builders and the bounds-checked signature parser shared by
- * the D3D10/11 and D3D12 UMDs (tritonDxbc.c).
+ * DXBC containers for the D3D10/11 and D3D12 UMDs (tritonDxbc.cpp): building
+ * one from what the DDI hands over, the changes a host backend needs made to
+ * one, and reading signatures back.  Every buffer returned is the caller's
+ * to HeapFree.
  */
 
 #ifndef TRITON_DXBC_H_INCLUDED
@@ -29,6 +31,25 @@ void *tritonBuildInputSigDxbc(const char *const *pNames,
                               const UINT *pSemanticIndices,
                               const UINT *pRegisters,
                               UINT cEntries, SIZE_T *pcbOut);
+
+/* A container of the given parts, in their order, with its digest.  Hosts key
+ * their shader caches on the digest, so every container made here carries its
+ * own: with a zero one, two programs of the same size can be taken for each
+ * other. */
+typedef struct TritonDxbcPart {
+    UINT        FourCC;
+    const void *pData;      /* without the part header */
+    SIZE_T      cbData;
+} TritonDxbcPart;
+
+void *tritonBuildDxbcFromParts(const TritonDxbcPart *pParts, UINT cParts,
+                               SIZE_T *pcbOut);
+
+/* The first part with this FourCC in a DXBC or DXIL container: its data,
+ * inside the container, and its size; NULL when there is none or the
+ * container is malformed. */
+const void *tritonDxbcFindPart(const void *pContainer, SIZE_T cbContainer,
+                               UINT fourcc, SIZE_T *pcbPart);
 
 /* Whether a pixel shader program (SM5 token stream) declares the vCoverage
  * input, and a copy of its tritonBuildDxbc container with every vCoverage
@@ -81,12 +102,6 @@ BOOL tritonDxbcSign(void *pContainer, SIZE_T cbContainer);
 const TritonDxbcSig *tritonSoResolve(const TritonDxbcSig *sigs, UINT cSigs,
                                      UINT stream, UINT reg, BYTE regMask,
                                      BYTE *pStart, BYTE *pCount);
-
-/* The semantic name of the input-signature entry for register reg, pointing
- * into the container (valid for its lifetime), or NULL.  *pSemIndex receives
- * its semantic index. */
-const char *tritonDxbcInputSemantic(const void *pBytecode, SIZE_T cbBytecode,
-                                    UINT reg, UINT *pSemIndex);
 
 #ifdef __cplusplus
 }
