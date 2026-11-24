@@ -1,0 +1,9 @@
+[wrap-git]
+directory = dxbc-spirv
+url = https://github.com/UTMapp-bot/dxbc-spirv.git
+revision = 24396dc2cb13c325c66f8b912aec840e1a99e142
+depth = 1
+patch_directory = dxbc-spirv
+
+[provide]
+dependency_names = dxbc-spirv-bytecode
