@@ -72,6 +72,19 @@ typedef struct TRITON12_DEVICE
     D3D12DDI_HRTDEVICE           hRTDevice;
     D3DDDI_DEVICECALLBACKS       KTCallbacks;
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *pUMCallbacks;
+    /* The same table when the runtime speaks 0050 or later, which adds
+     * pfnCreateHwQueueCb; NULL otherwise. */
+    CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0050 *pUMCallbacks50;
+    /* Rings set aside for hardware-queue submissions: 0 not asked yet,
+     * 1 yes, -1 the host has none to spare (t12HwQueueEnabled). */
+    int                          HwQueueRings;
+    /* The host queue which lets the batches of every command queue start,
+     * one after the other has ended (npt_d3d12_queue_gate_submit).  Made
+     * with the first command queue which is a hardware queue. */
+    ID3D12CommandQueue          *pSerialQueue;
+    /* Set with the first texture made for simultaneous access, for good:
+     * from then on the batches go through pSerialQueue. */
+    BOOL                         SerialBatches;
 
     /* Neptune COM wrappers (host-side ID3D12Device behind the wrapper
      * vtbl layer).  Populated by tritonCreateDevice12 via
@@ -281,16 +294,32 @@ typedef struct TRITON12_QUEUE
      * STATUS_INVALID_PARAMETER. */
     D3D12DDI_HRTCOMMANDQUEUE     hRTCommandQueue;
     HANDLE                       hKMContext;
-    /* Monitored-fence gate state: the runtime services app fences through
-     * dxgkrnl packets on hKMContext, which run when the context is not
-     * waiting.  Per ECL batch we Signal pDrainFence on the inner host queue,
-     * submit the GATE_WAIT to GateQueue (the payload of a submission the
-     * host answers when the GPU truly reached DrainValue; GateLock keeps
-     * the queue's submissions in order), and have hKMContext wait for that
-     * queue's progress fence -- making every fence the app observes
-     * GPU-true.  The gates of a queue complete in order, so each queue has
-     * a hardware queue of its own (and the context that one is on).  See
-     * tritonQueue12.c. */
+    /* With a runtime of DDI 0050 or later, hKMContext is a context of the
+     * scheduler's hardware node and HwQueue its hardware queue: the fence
+     * packets and presents of the runtime go through it, and so does each
+     * ExecuteCommandLists, as one submission (t12HwQueueSubmit).  The host
+     * queue waits for StartValue on pStartFence ahead of the lists and the
+     * submission's payload signals it, so the lists start when the scheduler
+     * says so; the submission completes when the drain fence has the value
+     * signalled behind them.  SubmitLock keeps what goes on the wire and
+     * what goes to the scheduler in one order.  Without HasHwQueue the gate
+     * below does the completion half on a queue of its own and nothing does
+     * the start half. */
+    struct wddm_virtgpu_hw_queue HwQueue;
+    BOOL                         HasHwQueue;
+    ID3D12Fence                 *pStartFence;
+    UINT64                       StartValue;
+    SRWLOCK                      SubmitLock;
+    /* Without HasHwQueue only.  Monitored-fence gate state: the runtime
+     * services app fences through dxgkrnl packets on hKMContext, which run
+     * when the context is not waiting.  Per ECL batch we Signal pDrainFence
+     * on the inner host queue, submit the GATE_WAIT to GateQueue (the
+     * payload of a submission the host answers when the GPU truly reached
+     * DrainValue; GateLock keeps the queue's submissions in order), and have
+     * hKMContext wait for that queue's progress fence -- making every fence
+     * the app observes GPU-true.  The gates of a queue complete in order, so
+     * each queue has a hardware queue of its own (and the context that one
+     * is on).  See tritonQueue12.c. */
     struct wddm_exec_context_virtual            GateCtx;
     struct wddm_virtgpu_hw_queue   GateQueue;
     BOOL                         HasGateCtx;

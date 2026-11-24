@@ -294,6 +294,11 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         memset(r, 0, sizeof(*r));
         if (pResDesc)
             r->Desc = *pResDesc;
+        /* A texture two command queues may use at once: from here on the
+         * device's batches run one at a time (t12HwQueueSubmit). */
+        if (pResDesc && pResDesc->ResourceType != D3D12DDI_RT_BUFFER &&
+            (pResDesc->Flags & D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS))
+            p->SerialBatches = TRUE;
         r->hRTResource = hRTResource;
         /* The allocations made for it below carry the key of this entry. */
         r->Share = *pShare;

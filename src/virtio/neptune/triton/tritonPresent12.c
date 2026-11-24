@@ -607,7 +607,7 @@ t12Present0028(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
 
 /* _0051 drops hSrc/hDst/hContext from the out struct: the allocations go
  * to slot 0 of the broadcast arrays and the context to the optional
- * contexts struct (the hardware-queue struct stays empty: no HW queues). */
+ * contexts struct, with the queue's hardware queue when it has one. */
 static VOID APIENTRY
 t12Present0051(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
                const D3D12DDIARG_PRESENT_0001 *pArgs, D3D12DDI_PRESENT_0051 *pOut,
@@ -631,6 +631,13 @@ t12Present0051(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
     if (pContexts) {
         pContexts->hContext = legacy.hContext;
         pContexts->BroadcastContextCount = 0;
+    }
+    PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
+    if (pHwQueues && q && q->HasHwQueue) {
+        /* The count is of all queues, this one included (the context
+         * count above is of the others). */
+        pHwQueues->hHwQueues[0] = (HANDLE)q->HwQueue.hw.d3d;
+        pHwQueues->BroadcastQueueCount = 1;
     }
 }
 

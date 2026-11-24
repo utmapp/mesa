@@ -120,6 +120,8 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     tritonKmInit(&p->Km, pAdapter->hRTAdapter.handle, pArgs->hRTDevice.handle,
                  pAdapter->pAdapterCallbacks, &p->KTCallbacks);
     p->pUMCallbacks = pArgs->p12UMCallbacks_0022;
+    if (pArgs->Interface >= D3D12DDI_INTERFACE_VERSION_R5)
+        p->pUMCallbacks50 = pArgs->p12UMCallbacks_0050;
     p->Km.Runtime.hooks = (struct wddm_d3dddi_hooks){
         .data       = p,
         .allocate   = t12KmAllocate,
@@ -193,6 +195,10 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
             ID3D12CommandAllocator_Release(p->pScratchAlloc[i]);
             p->pScratchAlloc[i] = NULL;
         }
+    }
+    if (p->pSerialQueue) {
+        ID3D12CommandQueue_Release(p->pSerialQueue);
+        p->pSerialQueue = NULL;
     }
     /* Before the device: the entries hold its children. */
     triton12ShareFini(p);

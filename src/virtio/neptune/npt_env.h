@@ -55,6 +55,12 @@ enum npt_debug {
     * queues.  Recovers the async-compute overlap at the cost of the
     * ordering an app's unobservable Wait() would have given it. */
    NPT_DEBUG_NO_D3D12_XQUEUE_ORDER   = 1ull << 7,
+
+   /* Keep D3D12 command queues off the scheduler's hardware queues, as with
+    * a runtime older than DDI 0050: a virtual context, the gate on a queue
+    * beside it, and the submission-order ties between queues.  For telling
+    * the two apart (tritonQueue12.c). */
+   NPT_DEBUG_NO_D3D12_HWQUEUE        = 1ull << 8,
 };
 
 struct npt_env {

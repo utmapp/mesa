@@ -12,9 +12,21 @@
 #include "triton_log.h"
 
 #include "npt_env.h"
+#include "npt_common.h"
 #include "npt_wddm_node.h"
 
 
+/* A batch of a hardware queue: the start commands and the gate as one
+ * submission (FALSE on failure). */
+extern BOOL npt_d3d12_queue_gate_submit(UINT gate_ring, void *serial_queue,
+                                        void *start_fence,
+                                        UINT64 start_value, void *drain_fence,
+                                        UINT64 drain_value,
+                                        bool (*submit)(void *data,
+                                                       uint32_t ring_idx,
+                                                       const void *cmd,
+                                                       size_t size),
+                                        void *data);
 /* Arm a GPU-true gate on the queue's drain fence reaching `value`: `submit`
  * sends the fenced submission, the GATE_WAIT as its payload, on the ring it
  * is given (FALSE on failure). */
@@ -25,7 +37,10 @@ extern BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring,
                                                   const void *cmd,
                                                   size_t size),
                                    void *data);
+/* Return once the host has the object: a payload which names it does not
+ * travel on its ring. */
 extern void npt_d3d12_fence_roundtrip(void *fence_wrapper);
+extern void npt_d3d12_queue_roundtrip(void *queue_wrapper);
 
 /* Ring identity + decode position for the tile-mapping edge below.  Declared
  * here for the same reason as the gate above: npt_com.h / npt_ring.h carry
@@ -72,6 +87,41 @@ static HRESULT APIENTRY
 t12CreateCommandQueue(D3D12DDI_HDEVICE hDevice,
                       const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs);
 
+/* Whether command queues are hardware queues: the runtime must offer
+ * pfnCreateHwQueueCb (DDI 0050), and the device have event rings to set
+ * aside for submissions which carry their gate (once, before its first
+ * queue). */
+static BOOL
+t12HwQueueEnabled(PTRITON12_DEVICE p)
+{
+    npt_env_init();
+    if (NPT_DEBUG(NO_D3D12_HWQUEUE) || !p->pUMCallbacks50 ||
+        !p->pUMCallbacks50->pfnCreateHwQueueCb)
+        return FALSE;
+    /* Once per device; CreateCommandQueue is free-threaded. */
+    if (!p->QueueLockInit)
+        return FALSE;
+    EnterCriticalSection(&p->QueueLock);
+    if (!p->HwQueueRings) {
+        /* The rings for gates were set aside at CreateDevice. */
+        p->HwQueueRings = p->GateRings ? 1 : -1;
+        if (p->HwQueueRings > 0) {
+            D3D12_COMMAND_QUEUE_DESC desc;
+            memset(&desc, 0, sizeof(desc));
+            desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            if (FAILED(ID3D12Device_CreateCommandQueue(
+                    p->pDev, &desc, &IID_ID3D12CommandQueue,
+                    (void **)&p->pSerialQueue)))
+                p->HwQueueRings = -1;
+            else
+                npt_d3d12_queue_roundtrip(p->pSerialQueue);
+        }
+    }
+    const BOOL enabled = p->HwQueueRings > 0;
+    LeaveCriticalSection(&p->QueueLock);
+    return enabled;
+}
+
 static HRESULT
 t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
                                   const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs,
@@ -99,46 +149,11 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
      * hRTCommandQueue and runs its kernel fence ops against it.  The
      * KMD accepts a zero-private-data DX12 virtual context (kmprobe). */
     q->hRTCommandQueue = pArgs->hRTCommandQueue;
-    if (p->pUMCallbacks && p->pUMCallbacks->pfnCreateContextVirtualCb) {
-        D3DDDICB_CREATECONTEXTVIRTUAL ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        /* A virtual context: the queue submits nothing to the kernel on
-         * it, the runtime's fence signals and presents are all it carries,
-         * behind the waits of the gate. */
-        ctx.NodeOrdinal = NPT_WDDM_VIRTUAL_NODE;
-        HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
-            pArgs->hRTCommandQueue, &ctx);
-        TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb -> 0x%08lx "
-               "hCtx=%p", (unsigned long)chr, ctx.hContext);
-        if (FAILED(chr)) {
-            ID3D12CommandQueue_Release(q->pQueue);
-            q->pQueue = NULL;
-            return chr;
-        }
-        q->hKMContext = ctx.hContext;
-    }
 
-    /* The gate's hardware queue.  Without it the queue's fences can not be
-     * gated, which fails the create like a missing drain fence below. */
-    NTSTATUS status = wddm_create_context_virtual(p->Km.pWddm, p->Km.HwNode,
-                                                  true, false, &q->GateCtx);
-    if (NT_SUCCESS(status)) {
-        q->HasGateCtx = TRUE;
-        status = wddm_create_hw_queue(p->Km.pWddm, &q->GateCtx, true,
-                                      &q->GateQueue.hw);
-    }
-    if (!NT_SUCCESS(status)) {
-        TR_LOG("12.CreateCommandQueue: gate queue create FAILED 0x%08lx",
-               (unsigned long)status);
-        t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
-        return E_FAIL;
-    }
-    q->HasGateQueue = TRUE;
-
-    /* A gate ring (see GateRings in triton12.h): the one fewest queues use.
-     * A gate carries its own arm, so queues may share one, but a ring's
-     * fences retire in order, so a long batch holds up its ring's other
-     * queues. */
+    /* A gate ring (see GateRings in triton12.h), before the mode of the
+     * queue is chosen: the one fewest queues use.  A gate carries its own
+     * arm, so queues may share one, but a ring's fences retire in order, so
+     * a long batch holds up its ring's other queues. */
     if (p->GateRings && p->QueueLockInit) {
         EnterCriticalSection(&p->QueueLock);
         UINT best = 0;
@@ -148,6 +163,83 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
         p->GateRingUsers[best]++;
         q->GateRingPlus1 = best + 1;
         LeaveCriticalSection(&p->QueueLock);
+    }
+
+    if (p->pUMCallbacks && p->pUMCallbacks->pfnCreateContextVirtualCb) {
+        D3DDDICB_CREATECONTEXTVIRTUAL ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        /* A context of the hardware node, for a hardware queue.  Else a
+         * virtual one: the queue submits nothing to the kernel on it, the
+         * runtime's fence signals and presents are all it carries, behind
+         * the waits of the gate. */
+        ctx.NodeOrdinal = NPT_WDDM_VIRTUAL_NODE;
+        const BOOL hwq = q->GateRingPlus1 && t12HwQueueEnabled(p);
+        if (hwq) {
+            ctx.NodeOrdinal = p->Km.HwNode;
+            ctx.Flags.HwQueueSupported = 1;
+        }
+        HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
+            pArgs->hRTCommandQueue, &ctx);
+        TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb -> 0x%08lx "
+               "hCtx=%p", (unsigned long)chr, ctx.hContext);
+        if (FAILED(chr)) {
+            /* Releases the queue and gives the gate ring back. */
+            t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
+            return chr;
+        }
+        q->hKMContext = ctx.hContext;
+        if (hwq) {
+            /* Without the GPU timeout, as every hardware queue here: the
+             * scheduler would take one long submission for a hung node. */
+            D3DDDICB_CREATEHWQUEUE hq;
+            memset(&hq, 0, sizeof(hq));
+            hq.hHwContext = ctx.hContext;
+            hq.Flags.DisableGpuTimeout = 1;
+            chr = p->pUMCallbacks50->pfnCreateHwQueueCb(pArgs->hRTCommandQueue,
+                                                        &hq);
+            TR_LOG("12.CreateCommandQueue: CreateHwQueueCb -> 0x%08lx hQueue=%p",
+                   (unsigned long)chr, hq.hHwQueue);
+            if (FAILED(chr)) {
+                t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
+                return chr;
+            }
+            q->HwQueue.hw.d3d = (uintptr_t)hq.hHwQueue;
+            q->HwQueue.hw.progress_fence.handle = hq.hHwQueueProgressFence;
+            q->HwQueue.hw.progress_fence.value_map =
+                (volatile uint64_t *)hq.HwQueueProgressFenceCPUVirtualAddress;
+            q->HasHwQueue = TRUE;
+        }
+    }
+
+    if (q->HasHwQueue) {
+        hr = ID3D12Device_CreateFence(p->pDev, 0, D3D12_FENCE_FLAG_NONE,
+                                      &IID_ID3D12Fence,
+                                      (void **)&q->pStartFence);
+        if (FAILED(hr)) {
+            TR_LOG("12.CreateCommandQueue: start-fence create FAILED 0x%08lx",
+                   (unsigned long)hr);
+            t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
+            return hr;
+        }
+    } else {
+        /* The gate's hardware queue.  Without it the queue's fences can not
+         * be gated, which fails the create like a missing drain fence
+         * below. */
+        NTSTATUS status = wddm_create_context_virtual(p->Km.pWddm,
+                                                      p->Km.HwNode, true,
+                                                      false, &q->GateCtx);
+        if (NT_SUCCESS(status)) {
+            q->HasGateCtx = TRUE;
+            status = wddm_create_hw_queue(p->Km.pWddm, &q->GateCtx, true,
+                                          &q->GateQueue.hw);
+        }
+        if (!NT_SUCCESS(status)) {
+            TR_LOG("12.CreateCommandQueue: gate queue create FAILED 0x%08lx",
+                   (unsigned long)status);
+            t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
+            return E_FAIL;
+        }
+        q->HasGateQueue = TRUE;
     }
 
     /* Per-queue drain fence for the monitored-fence gates (see
@@ -164,9 +256,11 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     }
     q->DrainValue = 0;
     InitializeSRWLock(&q->GateLock);
-    /* The gate's payload names the drain fence and does not travel on its
-     * ring: the host must have it first. */
+    /* The payload of a submission names its fences and does not travel on
+     * their ring: the host must have them before the first one. */
     npt_d3d12_fence_roundtrip(q->pDrainFence);
+    if (q->HasHwQueue)
+        npt_d3d12_fence_roundtrip(q->pStartFence);
     /* 1 ms slice timer for the present wait's value poll (see triton12.h).
      * Not fatal: without it the wait falls back to the event wake plus the
      * process timer resolution. */
@@ -265,6 +359,15 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
     if (p && q->HasGateCtx)
         wddm_destroy_context_virtual(p->Km.pWddm, &q->GateCtx);
     q->HasGateQueue = q->HasGateCtx = FALSE;
+    /* The hardware queue is the runtime's to destroy: it made it for its
+     * command queue, and says so when the driver does it ("Device
+     * DestroyHwQueueCB called with command queue context/HwQueue").  Lists
+     * whose submission the scheduler still held (behind a wait which never
+     * came true) went with the context: let them go on the host rather
+     * than leave its queue waiting for a start which will not come. */
+    if (q->HasHwQueue && q->pStartFence && q->StartValue)
+        ID3D12Fence_Signal(q->pStartFence, q->StartValue);
+    q->HasHwQueue = FALSE;
     if (p && q->GateRingPlus1 && p->QueueLockInit) {
         EnterCriticalSection(&p->QueueLock);
         p->GateRingUsers[q->GateRingPlus1 - 1]--;
@@ -285,6 +388,10 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
         ID3D12Fence_Release(q->pDrainFence);
         q->pDrainFence = NULL;
     }
+    if (q->pStartFence) {
+        ID3D12Fence_Release(q->pStartFence);
+        q->pStartFence = NULL;
+    }
     if (q->pQueue) {
         ID3D12CommandQueue_Release(q->pQueue);
         q->pQueue = NULL;
@@ -298,6 +405,8 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
 /* ---------- queue table (D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001) ---------- */
 
 /*
+ * Without a hardware queue (a runtime older than DDI 0050):
+ *
  * Monitored-fence gate, once per ECL batch.  The runtime never calls
  * pfnSignalFence/pfnWaitForFence on this driver: app fences are serviced
  * by dxgkrnl monitored-fence packets on the queue's kernel context,
@@ -341,9 +450,87 @@ t12GateSubmit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
     return NT_SUCCESS(status);
 }
 
+/*
+ * A command queue as a hardware queue of the scheduler, and a batch as a
+ * submission to it -- what a Vulkan queue submit is for Venus.
+ *
+ * dxgkrnl puts the submission behind what the runtime queued before it on
+ * the same hardware queue (the waits and signals of the app's fences,
+ * presents) and hands it to the KMD when its turn has come.  Its payload
+ * then signals startValue on the queue's start fence, which the host queue
+ * was told to wait for ahead of the lists (startValue 0: no lists, the gate
+ * alone).  The host answers the submission when the drain fence has the
+ * value signalled behind the lists, and what the runtime queued after it
+ * runs then.
+ *
+ * So both ends of a batch follow the scheduler.  The end: a fence the app
+ * signals behind the batch completes when the GPU is done with it, not when
+ * the CPU has sent it.  The start: a queue told to wait for a fence of
+ * another one does not run its lists early, whichever of the two calls came
+ * first.  Queues with no wait between them are not tied to each other,
+ * unless the device has a texture made for simultaneous access: then its
+ * batches run one at a time, in the order the scheduler lets them through
+ * (npt_d3d12_queue_gate_submit).
+ *
+ * The lists themselves still travel on the ring, at once: only their start
+ * waits, on the host.  A queue whose wait never ends keeps its lists parked
+ * there, as it would keep them in the kernel on a GPU of its own.
+ */
+struct t12_hwq_submit {
+    PTRITON12_QUEUE q;
+    uint64_t id;
+};
+
+static bool
+t12HwQueueSubmitCb(void *data, uint32_t ring_idx, const void *cmd, size_t size)
+{
+    struct t12_hwq_submit *g = (struct t12_hwq_submit *)data;
+    return NT_SUCCESS(wddm_virtgpu_submit_hw(g->q->pDev->Km.pWddm,
+                                             &g->q->HwQueue, true,
+                                             (uint8_t)ring_idx, cmd, size,
+                                             &g->id));
+}
+
+/* Under SubmitLock. */
+static BOOL
+t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue)
+{
+    UINT64 v = 0;
+    HRESULT hr = t12DrainSignal(q, &v);
+    struct t12_hwq_submit sub = { .q = q };
+    if (SUCCEEDED(hr) &&
+        q->GateRingPlus1 &&
+        npt_d3d12_queue_gate_submit(q->GateRingPlus1 - 1,
+                                    q->pDev->SerialBatches
+                                        ? q->pDev->pSerialQueue : NULL,
+                                    startValue ? q->pStartFence : NULL,
+                                    startValue, q->pDrainFence, v,
+                                    t12HwQueueSubmitCb, &sub)) {
+        TR_LOG_HOT("12.HwQueueSubmit: start=%llu drain=%llu id=%llu",
+                   (unsigned long long)startValue, (unsigned long long)v,
+                   (unsigned long long)sub.id);
+        return TRUE;
+    }
+    static LONG fail;
+    if (fail < 8) { InterlockedIncrement(&fail);
+        TR_LOG("12.HwQueueSubmit: FAILED hr=0x%08lx start=%llu drain=%llu -- "
+               "this batch is neither ordered nor gated", (unsigned long)hr,
+               (unsigned long long)startValue, (unsigned long long)v); }
+    /* The lists must not wait for a signal which will not come. */
+    if (startValue)
+        ID3D12Fence_Signal(q->pStartFence, startValue);
+    return FALSE;
+}
+
 BOOL
 triton12QueueGate(PTRITON12_QUEUE q)
 {
+    if (q->HasHwQueue) {
+        AcquireSRWLockExclusive(&q->SubmitLock);
+        const BOOL ok = t12HwQueueSubmit(q, 0);
+        ReleaseSRWLockExclusive(&q->SubmitLock);
+        return ok;
+    }
     if (!q->pDrainFence || !q->hKMContext || !q->pDev || !q->HasGateQueue ||
         !q->GateRingPlus1) {
         static LONG miss;
@@ -393,7 +580,7 @@ triton12QueueGate(PTRITON12_QUEUE q)
 }
 
 /*
- * Cross-queue submission ordering.
+ * Cross-queue submission ordering, without a hardware queue.
  *
  * An app's ID3D12CommandQueue::Wait(fence, v) never reaches this driver: the
  * runtime services D3D12 fences through dxgkrnl monitored-fence packets and
@@ -417,10 +604,8 @@ triton12QueueGate(PTRITON12_QUEUE q)
  * not observable here at all.  It is correct only when the producer's
  * ExecuteCommandLists precedes the consumer's -- the ordinary pattern.  An
  * app that submits the consumer first and relies on a later Wait still races.
- * Closing that needs execution ordering routed through the kernel the way the
- * gate already routes completion: a DMA packet whose KMD handler releases a
- * host-side start fence, so host execution order follows dxgkrnl's scheduling
- * order.
+ * A queue which is a hardware queue does not have this problem
+ * (t12HwQueueSubmit): there the start of a batch follows the scheduler.
  *
  * It also serialises async compute against graphics, so the overlap is lost.
  * NPT_DEBUG=no_d3d12_xqueue_order turns it off. */
@@ -493,7 +678,11 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
 
     /* Before the batch reaches the host, not after: the wait has to be on the
      * host queue's timeline ahead of this batch's work. */
-    t12OrderAgainstSiblings(q);
+    UINT64 start = 0;
+    if (q->HasHwQueue)
+        AcquireSRWLockExclusive(&q->SubmitLock);
+    else
+        t12OrderAgainstSiblings(q);
 
     /* Forwarded in stack-sized chunks: a heap allocation that could fail
      * would drop the whole batch. */
@@ -504,14 +693,23 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
         if (l && l->pList)
             lists[n++] = (ID3D12CommandList *)l->pList;
         if (n == ARRAYSIZE(lists) || (i + 1 == Count && n)) {
+            if (q->HasHwQueue && !start) {
+                start = ++q->StartValue;
+                ID3D12CommandQueue_Wait(q->pQueue, q->pStartFence, start);
+            }
             ID3D12CommandQueue_ExecuteCommandLists(q->pQueue, n, lists);
             total += n;
             n = 0;
         }
     }
     TR_LOG_HOT("12.ExecuteCommandLists: %u list(s)", total);
-    if (total)
+    if (q->HasHwQueue) {
+        if (total)
+            t12HwQueueSubmit(q, start);
+        ReleaseSRWLockExclusive(&q->SubmitLock);
+    } else if (total) {
         triton12QueueGate(q);
+    }
 }
 
 static void APIENTRY
