@@ -188,29 +188,35 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     }
 
     if (p->pUMCallbacks && p->pUMCallbacks->pfnCreateContextVirtualCb) {
-        D3DDDICB_CREATECONTEXTVIRTUAL ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        /* A context of the hardware node, for a hardware queue.  Else a
-         * virtual one: the queue submits nothing to the kernel on it, the
-         * runtime's fence signals and presents are all it carries, behind
-         * the waits of the gate. */
-        ctx.NodeOrdinal = NPT_WDDM_VIRTUAL_NODE;
-        const BOOL hwq = q->GateRingPlus1 && t12HwQueueEnabled(p);
-        if (hwq) {
-            ctx.NodeOrdinal = p->Km.HwNode;
-            ctx.Flags.HwQueueSupported = 1;
-        }
-        HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
-            pArgs->hRTCommandQueue, &ctx);
-        TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb -> 0x%08lx "
-               "hCtx=%p", (unsigned long)chr, ctx.hContext);
-        if (FAILED(chr)) {
-            /* Releases the queue and gives the gate ring back. */
-            t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
-            return chr;
-        }
-        q->hKMContext = ctx.hContext;
-        if (hwq) {
+        /* A context of the hardware node, for a hardware queue.  Else, and
+         * when the runtime gives no hardware queue, a virtual one: the queue
+         * submits nothing to the kernel on it, the runtime's fence signals
+         * and presents are all it carries, behind the waits of the gate. */
+        BOOL hwq = q->GateRingPlus1 && t12HwQueueEnabled(p);
+        for (;;) {
+            D3DDDICB_CREATECONTEXTVIRTUAL ctx;
+            memset(&ctx, 0, sizeof(ctx));
+            ctx.NodeOrdinal = hwq ? p->Km.HwNode : NPT_WDDM_VIRTUAL_NODE;
+            if (hwq)
+                ctx.Flags.HwQueueSupported = 1;
+            HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
+                pArgs->hRTCommandQueue, &ctx);
+            TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb(%s) -> "
+                   "0x%08lx hCtx=%p", hwq ? "hw" : "virtual",
+                   (unsigned long)chr, ctx.hContext);
+            if (FAILED(chr)) {
+                if (hwq) {
+                    hwq = FALSE;
+                    continue;
+                }
+                /* Releases the queue and gives the gate ring back. */
+                t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
+                return chr;
+            }
+            q->hKMContext = ctx.hContext;
+            if (!hwq)
+                break;
+
             /* Without the GPU timeout, as every hardware queue here: the
              * scheduler would take one long submission for a hung node. */
             D3DDDICB_CREATEHWQUEUE hq;
@@ -222,14 +228,24 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
             TR_LOG("12.CreateCommandQueue: CreateHwQueueCb -> 0x%08lx hQueue=%p",
                    (unsigned long)chr, hq.hHwQueue);
             if (FAILED(chr)) {
-                t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
-                return chr;
+                /* The queue of the gate's own instead: its context goes. */
+                if (p->pUMCallbacks->pfnDestroyContextCb) {
+                    D3DDDICB_DESTROYCONTEXT dc;
+                    memset(&dc, 0, sizeof(dc));
+                    dc.hContext = ctx.hContext;
+                    p->pUMCallbacks->pfnDestroyContextCb(pArgs->hRTCommandQueue,
+                                                         &dc);
+                }
+                q->hKMContext = NULL;
+                hwq = FALSE;
+                continue;
             }
             q->HwQueue.hw.d3d = (uintptr_t)hq.hHwQueue;
             q->HwQueue.hw.progress_fence.handle = hq.hHwQueueProgressFence;
             q->HwQueue.hw.progress_fence.value_map =
                 (volatile uint64_t *)hq.HwQueueProgressFenceCPUVirtualAddress;
             q->HasHwQueue = TRUE;
+            break;
         }
     }
 
