@@ -80,6 +80,11 @@ typedef struct TRITON_DEVICE {
      * (npt_device_unref_runtime_destroyed): wrappers which outlive this
      * runtime device must not reach it afterwards. */
     struct npt_device              *pNptDevice;
+    /* Signature entries for input-layout resolution and stream-output
+     * declarations (TRITON_SIG_SCRATCH of them, tritonSigScratch): too big
+     * for the stack of an application thread, and the device is not
+     * free-threaded, so one per device does. */
+    struct TritonDxbcSig           *pSigScratch;
 
     /* Currently-bound VS and element layout. Used to lazily create the
      * ID3D11InputLayout the first time both are known. Weak refs: the

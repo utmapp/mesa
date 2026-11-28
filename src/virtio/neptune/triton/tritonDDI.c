@@ -820,6 +820,10 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     if (p->pDev) { ID3D11Device5_Release(p->pDev);        p->pDev = NULL; }
     npt_device_unref_runtime_destroyed(p->pNptDevice);
     p->pNptDevice = NULL;
+    if (p->pSigScratch) {
+        HeapFree(GetProcessHeap(), 0, p->pSigScratch);
+        p->pSigScratch = NULL;
+    }
     /* The runtime owns the TRITON_DEVICE memory (allocated via
      * pfnCalcPrivateDeviceSize); just clear the back-pointer. */
     p->pAdapter = NULL;

@@ -871,7 +871,9 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
      * -- its synthesized ISGN for DXBC, its input-signature metadata for
      * DXIL. */
     D3D12_INPUT_ELEMENT_DESC elems[32];
-    TritonDxbcSig vsSigs[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT * 2];
+    /* On the heap: too big for the stack of a pipeline-compile thread. */
+    enum { VS_SIGS_MAX = D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT * 2 };
+    TritonDxbcSig *vsSigs = NULL;
     const TRITON12_ELAYOUT *el =
         (const TRITON12_ELAYOUT *)pArgs->hElementLayout.pDrvPrivate;
     PTRITON12_SHADER vsForIsgn =
@@ -880,10 +882,14 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         if (vsForIsgn->IsDxil && !vsForIsgn->pDxilInputs)
             return E_INVALIDARG;
         UINT cVsSigs = 0;
-        if (!vsForIsgn->IsDxil)
+        if (!vsForIsgn->IsDxil) {
+            vsSigs = (TritonDxbcSig *)HeapAlloc(GetProcessHeap(), 0,
+                                                VS_SIGS_MAX * sizeof(*vsSigs));
+            if (!vsSigs)
+                return E_OUTOFMEMORY;
             cVsSigs = tritonDxbcParseSig(vsForIsgn->pDxbc, vsForIsgn->cbDxbc,
-                                         TRUE, vsSigs,
-                                         sizeof(vsSigs) / sizeof(vsSigs[0]));
+                                         TRUE, vsSigs, VS_SIGS_MAX);
+        }
         UINT n = 0;
         for (UINT i = 0; i < el->NumElements && n < 32; i++) {
             const D3D12DDIARG_INPUT_ELEMENT_DESC *se = &el->Elements[i];
@@ -932,9 +938,12 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         D3D12_SHADER_BYTECODE as, ms;
         t12ShaderBytecode(pArgs75->hAmplificationShader, &as);
         t12ShaderBytecode(pArgs75->hMeshShader, &ms);
-        if (!ms.pShaderBytecode)
-            return E_INVALIDARG;
-        return t12CreateStreamPipelineState(p, &gd, &as, &ms, depthBounds, pso);
+        hr = ms.pShaderBytecode
+           ? t12CreateStreamPipelineState(p, &gd, &as, &ms, depthBounds, pso)
+           : E_INVALIDARG;
+        if (vsSigs)
+            HeapFree(GetProcessHeap(), 0, vsSigs);
+        return hr;
     }
 
     /* Stream output, declared with the geometry shader. */
@@ -959,6 +968,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         if (FAILED(hr)) {
             if (soEntries) HeapFree(GetProcessHeap(), 0, soEntries);
             if (soSigs) HeapFree(GetProcessHeap(), 0, soSigs);
+            if (vsSigs) HeapFree(GetProcessHeap(), 0, vsSigs);
             return hr;
         }
     }
@@ -999,6 +1009,8 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         HeapFree(GetProcessHeap(), 0, soEntries);
     if (soSigs)
         HeapFree(GetProcessHeap(), 0, soSigs);
+    if (vsSigs)
+        HeapFree(GetProcessHeap(), 0, vsSigs);
     return hr;
 }
 

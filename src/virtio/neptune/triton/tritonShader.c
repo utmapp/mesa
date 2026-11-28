@@ -15,6 +15,20 @@
 #include "triton_log.h"
 #include "npt_workaround.h"  /* npt_host_workaround_flags() + NPT_WA_* bits */
 #include "tritonDxbc.h"
+
+
+#define TRITON_SIG_SCRATCH 128
+
+/* The device's signature-entry scratch (pSigScratch); NULL when out of
+ * memory. */
+static TritonDxbcSig *
+tritonSigScratch(PTRITON_DEVICE pD)
+{
+    if (!pD->pSigScratch)
+        pD->pSigScratch = (TritonDxbcSig *)HeapAlloc(
+            GetProcessHeap(), 0, TRITON_SIG_SCRATCH * sizeof(TritonDxbcSig));
+    return pD->pSigScratch;
+}
 #include "tritonDdiGen.h"     /* tritonHsSetShader, tritonCsSetShader */
 
 /* Declared early so tritonVsSetShader can call it. */
@@ -433,10 +447,10 @@ static BOOL tritonFillSoDecl(const void *pBytecode, SIZE_T cbBytecode,
                              const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pDdi,
                              UINT NumEntries,
                              D3D11_SO_DECLARATION_ENTRY *dstEntries,
-                             TritonDxbcSig *dxsigs /* [128] */)
+                             TritonDxbcSig *dxsigs /* [TRITON_SIG_SCRATCH] */)
 {
     const UINT cDxSigs = tritonDxbcParseSig(pBytecode, cbBytecode, FALSE,
-                                             dxsigs, 128);
+                                             dxsigs, TRITON_SIG_SCRATCH);
     if (cDxSigs == 0)
         TR_LOG("CreateGSWithSO: no output signature parsed");
 
@@ -551,8 +565,9 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
 
     D3D11_SO_DECLARATION_ENTRY soEntries[D3D11_SO_STREAM_COUNT *
                                          D3D11_SO_OUTPUT_COMPONENT_COUNT];
-    TritonDxbcSig dxsigs[128];
-    if (!tritonFillSoDecl(s->pBytecode, s->cbBytecode, pArgs->pOutputStreamDecl,
+    TritonDxbcSig *dxsigs = tritonSigScratch(pD);
+    if (!dxsigs ||
+        !tritonFillSoDecl(s->pBytecode, s->cbBytecode, pArgs->pOutputStreamDecl,
                           pArgs->NumEntries, soEntries, dxsigs)) {
         /* No pfnDestroyShader after a create error - free the container. */
         HeapFree(GetProcessHeap(), 0, s->pBytecode);
@@ -604,9 +619,10 @@ static void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
         }
         D3D11_SO_DECLARATION_ENTRY soEntries[D3D11_SO_STREAM_COUNT *
                                              D3D11_SO_OUTPUT_COMPONENT_COUNT];
-        TritonDxbcSig dxsigs[128];
+        TritonDxbcSig *dxsigs = tritonSigScratch(pD);
         HRESULT hr = E_INVALIDARG;
-        if (tritonFillSoDecl(src->pBytecode, src->cbBytecode, gs->pSoDecl,
+        if (dxsigs &&
+            tritonFillSoDecl(src->pBytecode, src->cbBytecode, gs->pSoDecl,
                              gs->cSoDecl, soEntries, dxsigs))
             hr = ID3D11Device5_CreateGeometryShaderWithStreamOutput(
                 pD->pDev, src->pBytecode, src->cbBytecode,
@@ -699,10 +715,10 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
     }
     ent->VsCookie = 0;
 
-    TritonDxbcSig sigs[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT * 2];
-    const UINT cSigs = tritonDxbcParseSig(vs->pBytecode, vs->cbBytecode,
-                                          TRUE, sigs,
-                                          sizeof(sigs) / sizeof(sigs[0]));
+    TritonDxbcSig *sigs = tritonSigScratch(pD);
+    const UINT cSigs = sigs ? tritonDxbcParseSig(vs->pBytecode, vs->cbBytecode,
+                                                 TRUE, sigs, TRITON_SIG_SCRATCH)
+                            : 0;
     if (cSigs == 0) {
         /* Each time such a VS meets a layout, which nothing caches: a
          * title binds one thousands of times a run, and every line is an

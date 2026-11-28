@@ -75,7 +75,7 @@ typedef struct TritonDxbcSig {
     UINT Register;
     UINT SemanticIndex;
     UINT Mask;          /* 4-bit xyzw component mask */
-    char Name[64];
+    char Name[257];     /* the reader takes names up to 256 characters */
 } TritonDxbcSig;
 
 /* Parse the input (ISG1/ISGN) or output (OSG1/OSG5/OSGN) signature of a
