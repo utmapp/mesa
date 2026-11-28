@@ -487,7 +487,8 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
                        const D3D12DDI_HCOMMANDLIST *pCommandLists)
 {
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
-    if (!q || !q->pQueue || !Count || !pCommandLists)
+    if (!q || !q->pQueue || !Count || !pCommandLists ||
+        triton12ReportLost(q->pDev))
         return;
 
     /* Before the batch reaches the host, not after: the wait has to be on the

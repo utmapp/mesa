@@ -59,6 +59,7 @@ void    tritonKmRequestResidency(TRITON_KM *km, D3DKMT_HANDLE hAllocation);
 struct npt_device;
 struct npt_device *npt_device_ref_of_wrapper(void *wrapper);
 void               npt_device_unref_runtime_destroyed(struct npt_device *dev);
+bool               npt_device_lost(struct npt_device *dev);
 
 /* The D3D11 description of a texture being exported as a shared blob. */
 typedef struct TRITON_KM_SHARED_DESC {

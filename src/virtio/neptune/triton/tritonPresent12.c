@@ -453,7 +453,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
     if (!pOut)
         return;
     memset(pOut, 0, sizeof(*pOut));
-    if (!pArgs || !q)
+    if (!pArgs || !q || triton12ReportLost(q->pDev))
         return;
 
     PTRITON12_RESOURCE src = NULL;

@@ -275,6 +275,17 @@ static inline void tritonSetError(PTRITON_DEVICE pD, HRESULT hr)
         pD->pUMCallbacks->pfnSetErrorCb(pD->hRTCoreLayer, hr);
 }
 
+/* The transport lost its host (its worker died): the runtime removes the
+ * device, so the application sees DEVICE_REMOVED instead of waiting out
+ * timeouts against a device which is gone.  TRUE when it was lost. */
+static inline BOOL tritonReportLost(PTRITON_DEVICE pD)
+{
+    if (!pD || !npt_device_lost(pD->pNptDevice))
+        return FALSE;
+    tritonSetError(pD, D3DDDIERR_DEVICEREMOVED);
+    return TRUE;
+}
+
 /* Create and Open DDIs may report only E_OUTOFMEMORY or
  * D3DDDIERR_DEVICEREMOVED; the runtime treats any other code as a driver bug
  * and removes the device.  E_OUTOFMEMORY is what the app's create then

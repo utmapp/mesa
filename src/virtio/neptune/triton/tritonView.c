@@ -253,7 +253,7 @@ void APIENTRY
 tritonFlush(D3D10DDI_HDEVICE hDevice)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx) return;
+    if (!pD || !pD->pCtx || tritonReportLost(pD)) return;
     ID3D11DeviceContext4_Flush(pD->pCtx);
 }
 
@@ -262,7 +262,7 @@ tritonFlush11_1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
 {
     (void)FlushFlags;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx) return FALSE;
+    if (!pD || !pD->pCtx || tritonReportLost(pD)) return FALSE;
     ID3D11DeviceContext4_Flush(pD->pCtx);
     return TRUE;
 }
@@ -740,7 +740,7 @@ tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
 {
     (void)FlushFlags;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx)
+    if (!pD || !pD->pCtx || tritonReportLost(pD))
         return FALSE;
     ID3D11DeviceContext4_Flush1(pD->pCtx, tritonContextFlagToEnum(ContextType), NULL);
     return TRUE;

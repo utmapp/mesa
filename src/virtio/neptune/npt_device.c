@@ -629,6 +629,12 @@ npt_device_ref(struct npt_device *dev)
       npt_device_acquire();
 }
 
+bool
+npt_device_lost(struct npt_device *dev)
+{
+   return dev && dev->renderer && npt_renderer_is_lost(dev->renderer);
+}
+
 struct npt_device *
 npt_device_ref_of_wrapper(void *wrapper)
 {

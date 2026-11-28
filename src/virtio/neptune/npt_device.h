@@ -177,6 +177,11 @@ npt_device_unref(struct npt_device *dev);
 struct npt_device *
 npt_device_ref_of_wrapper(void *wrapper);
 
+/* Whether the transport lost its host (npt_renderer.lost): the runtime is
+ * to remove the device. */
+bool
+npt_device_lost(struct npt_device *dev);
+
 void
 npt_device_unref_runtime_destroyed(struct npt_device *dev);
 

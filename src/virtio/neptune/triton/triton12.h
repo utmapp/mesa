@@ -432,6 +432,18 @@ void triton12InstallQueueFuncs(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *t);
  * submitted to its host queue so far (see tritonQueue12.c).  FALSE when no
  * gate was submitted, so nothing holds the context back. */
 BOOL triton12QueueGate(PTRITON12_QUEUE q);
+
+/* As tritonReportLost: the transport lost its host, the runtime is to remove
+ * the device.  TRUE when it was lost. */
+static inline BOOL
+triton12ReportLost(PTRITON12_DEVICE p)
+{
+    if (!p || !npt_device_lost(p->pNptDevice))
+        return FALSE;
+    if (p->pUMCallbacks && p->pUMCallbacks->pfnSetErrorCb)
+        p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, D3DDDIERR_DEVICEREMOVED);
+    return TRUE;
+}
 void triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 void triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
 /* Host objects of handles, for the generated list entry points. */

@@ -259,6 +259,9 @@ npt_event_block_until_value(struct npt_device *dev,
 
    uint32_t slices = 0;
    while (!ops->reached(self, value)) {
+      /* A removed device's waits end (see event_waiter_thread). */
+      if (npt_device_lost(dev))
+         return;
       if (ev)
          WaitForSingleObject(ev, NPT_BLOCK_SLICE_MS);
       else
@@ -325,8 +328,15 @@ static void *event_waiter_thread(void *arg)
        * round-robins instead of starving.  Only when this arm is the
        * sole outstanding one does the thread wait it out in place. */
       int rc = wait_one(p->sync_fd, NPT_EVENT_WAIT_SLICE_MS);
+      bool lost = false;
       while (rc == 0 && !atomic_load(&st->waiter_join)) {
          npt_ring_watchdog_tick(dev->ring);
+         /* The host worker is gone and the fence will never be reached: a
+          * removed device's waits end (D3D12 fences read UINT64_MAX). */
+         if (npt_device_lost(dev)) {
+            lost = true;
+            break;
+         }
          mtx_lock(&st->pending_mutex);
          bool others_waiting = st->pending_head != NULL;
          if (others_waiting) {
@@ -349,7 +359,10 @@ static void *event_waiter_thread(void *arg)
       if (!p)
          continue; /* re-queued for a round-robin turn */
 
-      if (rc > 0) {
+      if (lost) {
+         if (!p->direct)
+            do_set_event(p->handle);
+      } else if (rc > 0) {
          /* When the KMD signalled the app event directly from its DPC
           * this thread's only job left is the token release. */
          if (!p->direct)

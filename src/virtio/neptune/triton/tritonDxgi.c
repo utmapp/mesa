@@ -224,6 +224,9 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
    PTRITON_RESOURCE dst = (PTRITON_RESOURCE)(uintptr_t)pArgs->hDstResource;
 
    if (!pD || !src) return E_INVALIDARG;
+   /* The host worker is gone: DXGI hands the app DEVICE_REMOVED. */
+   if (npt_device_lost(pD->pNptDevice))
+      return D3DDDIERR_DEVICEREMOVED;
    /* Pin the device for the whole present (see presentInFlight in triton.h). */
    InterlockedIncrement(&pD->presentInFlight);
    /* Windowed flip-model devices never created a primary, so the kernel
@@ -1003,6 +1006,10 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
       (PTRITON_RESOURCE)(uintptr_t)pArgs->phSurfacesToPresent[0].hSurface;
    PTRITON_RESOURCE dst = (PTRITON_RESOURCE)(uintptr_t)pArgs->hDstResource;
    if (!src) return E_INVALIDARG;
+   /* The host worker is gone: DXGI hands the app DEVICE_REMOVED (as
+    * tritonDxgiPresent; flip-model swap chains present through here). */
+   if (npt_device_lost(pD->pNptDevice))
+      return D3DDDIERR_DEVICEREMOVED;
    InterlockedIncrement(&pD->presentInFlight);   /* see tritonDxgiPresent */
    if (!pD->hKMContext)
       tritonPresentEnsureKernelContext(pD);
