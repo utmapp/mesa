@@ -132,6 +132,11 @@ shmem_reaper_unref(struct npt_renderer *renderer,
    if (!shmem || !npt_refcount_dec(&shmem->refcount))
       return;
 
+   if (renderer->shmem_destroy_on_caller) {
+      renderer->shmem_ops.destroy(renderer, shmem);
+      return;
+   }
+
    shmem_reaper_lazy_init();
 
    struct shmem_reap_entry *e = malloc(sizeof(*e));

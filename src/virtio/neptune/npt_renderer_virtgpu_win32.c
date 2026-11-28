@@ -480,6 +480,8 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    /* The map escape returns once the host has answered RESOURCE_MAP_BLOB,
     * which follows the blob's create and attach on the same virtqueue. */
    gpu->base.shmem_create_host_visible = true;
+   gpu->base.shmem_destroy_on_caller =
+      rt && rt->callbacks_in_ddi_calls_only;
 
    npt_log("virtgpu: renderer ready (%s, wire=0x%08x, caps=0x%08x)",
            rt ? "runtime device" : "own device",

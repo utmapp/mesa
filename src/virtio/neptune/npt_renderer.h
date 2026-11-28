@@ -262,6 +262,12 @@ struct npt_renderer {
     * npt_ring_ensure_shmem_visible. */
    bool shmem_create_host_visible;
 
+   /* Destroy shmem on the thread which drops the last reference instead of
+    * the reaper thread: the destroy is a runtime callback, which this
+    * renderer's runtime device allows only inside a DDI call
+    * (npt_wddm_runtime.callbacks_in_ddi_calls_only). */
+   bool shmem_destroy_on_caller;
+
    /* Set (never cleared) when a ring blob CPU mapping is observed torn
     * down in place -- a guest WDDM TDR removes the whole D3DKMT device
     * and every blob mapping of it reads as the zero page from then on.

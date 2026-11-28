@@ -924,6 +924,8 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * sees the driver's rendering and its presents as one device's work.
      * The device the caps snapshot (GetCaps) stood up cannot be adopted for
      * that reason: it predates the runtime device and has its own. */
+    /* D3D11DDICAPS_THREADING reports no FREETHREADED (tritonGetCaps). */
+    p->Km.Runtime.callbacks_in_ddi_calls_only = true;
     hr = npt_d3d11_create_device_ddi(&p->Km.Runtime, 0 /* Flags */, &requested,
                                      1, D3D11_SDK_VERSION, &raw_dev,
                                      &hostLevel, &raw_ctx, NULL);

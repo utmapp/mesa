@@ -23,6 +23,11 @@ struct npt_wddm_runtime {
    /* The D3D12 runtime's stand-ins for callbacks it gives in its core
     * layer's (wddm_device_set_d3dddi_hooks); zero for D3D10/11. */
    struct wddm_d3dddi_hooks hooks;
+   /* A D3D10/11 driver which does not report D3D11DDICAPS_FREETHREADED
+    * "can only call the callback functions when a thread has called into
+    * the driver" (DXGI1_3_DDI_BASE_FUNCTIONS, threading rules): nothing of
+    * these callbacks may run on a thread of the client's own. */
+   bool callbacks_in_ddi_calls_only;
 };
 
 #endif /* NPT_WDDM_H */
