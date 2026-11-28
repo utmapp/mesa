@@ -430,10 +430,18 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
     t12RecordCompanionFill(q->pCopyList, src);
     if (FAILED(ID3D12GraphicsCommandList_Close(q->pCopyList)))
         return;
-    {
-        ID3D12CommandList *lists[1] = { (ID3D12CommandList *)q->pCopyList };
+    ID3D12CommandList *lists[1] = { (ID3D12CommandList *)q->pCopyList };
+    if (q->HasHwQueue) {
+        /* A batch of the hardware queue: behind the application's waits,
+         * and stamped with the drain value it ends with. */
+        const UINT64 start = triton12HwQueueBatchBegin(q);
         ID3D12CommandQueue_ExecuteCommandLists(q->pQueue, 1, lists);
+        const UINT64 v = triton12HwQueueBatchEnd(q, start);
+        if (v)
+            q->CopyAllocValue[idx] = v;
+        return;
     }
+    ID3D12CommandQueue_ExecuteCommandLists(q->pQueue, 1, lists);
     /* Stamp the allocator with its own drain value so the reuse gate above
      * has something to key on.  This signal also floors the present arm's
      * value: the arm increments past it, keeping values monotonic. */

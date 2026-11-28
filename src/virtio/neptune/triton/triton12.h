@@ -475,6 +475,8 @@ triton12ReportLost(PTRITON12_DEVICE p)
     return TRUE;
 }
 void triton12SerialBatchesOn(PTRITON12_DEVICE p);
+UINT64 triton12HwQueueBatchBegin(PTRITON12_QUEUE q);
+UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start);
 void triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 void triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
 /* Host objects of handles, for the generated list entry points. */

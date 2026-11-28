@@ -513,12 +513,15 @@ t12HwQueueSubmitCb(void *data, uint32_t ring_idx, const void *cmd, size_t size)
                                              &g->id));
 }
 
-/* Under SubmitLock. */
+/* Under SubmitLock.  *pDrain (optional): the drain value the batch ends
+ * with. */
 static BOOL
-t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue)
+t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue, UINT64 *pDrain)
 {
     UINT64 v = 0;
     HRESULT hr = t12DrainSignal(q, &v);
+    if (SUCCEEDED(hr) && pDrain)
+        *pDrain = v;
     struct t12_hwq_submit sub = { .q = q };
     if (SUCCEEDED(hr) &&
         q->GateRingPlus1 &&
@@ -538,10 +541,37 @@ t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue)
         TR_LOG("12.HwQueueSubmit: FAILED hr=0x%08lx start=%llu drain=%llu -- "
                "this batch is neither ordered nor gated", (unsigned long)hr,
                (unsigned long long)startValue, (unsigned long long)v); }
-    /* The lists must not wait for a signal which will not come. */
+    /* The lists must not wait for a signal which will not come.  It also
+     * lets the earlier batches of this queue which the scheduler still
+     * holds start (the wait is for >=), but the drain Signal and the
+     * submission fail only once the device is lost. */
     if (startValue)
         ID3D12Fence_Signal(q->pStartFence, startValue);
     return FALSE;
+}
+
+/* What a hardware queue's host queue gets outside ExecuteCommandLists (a
+ * present's companion copy, tile mappings) is a batch of its own: it waits
+ * for its start fence like the lists do, so it starts in the scheduler's
+ * order, behind the application's waits.  Begin takes SubmitLock, End
+ * submits the batch, releases the lock and returns its drain value (0 when
+ * the submission failed). */
+UINT64
+triton12HwQueueBatchBegin(PTRITON12_QUEUE q)
+{
+    AcquireSRWLockExclusive(&q->SubmitLock);
+    const UINT64 start = ++q->StartValue;
+    ID3D12CommandQueue_Wait(q->pQueue, q->pStartFence, start);
+    return start;
+}
+
+UINT64
+triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start)
+{
+    UINT64 drain = 0;
+    t12HwQueueSubmit(q, start, &drain);
+    ReleaseSRWLockExclusive(&q->SubmitLock);
+    return drain;
 }
 
 BOOL
@@ -549,7 +579,7 @@ triton12QueueGate(PTRITON12_QUEUE q)
 {
     if (q->HasHwQueue) {
         AcquireSRWLockExclusive(&q->SubmitLock);
-        const BOOL ok = t12HwQueueSubmit(q, 0);
+        const BOOL ok = t12HwQueueSubmit(q, 0, NULL);
         ReleaseSRWLockExclusive(&q->SubmitLock);
         return ok;
     }
@@ -727,7 +757,7 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
     TR_LOG_HOT("12.ExecuteCommandLists: %u list(s)", total);
     if (q->HasHwQueue) {
         if (total)
-            t12HwQueueSubmit(q, start);
+            t12HwQueueSubmit(q, start, NULL);
         ReleaseSRWLockExclusive(&q->SubmitLock);
     } else if (total) {
         triton12QueueGate(q);
@@ -947,6 +977,7 @@ t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
         /* Against a pending edge from another queue, so mappings apply in
          * the order the app issued them. */
         t12TileMapOrder(q);
+        const UINT64 start = q->HasHwQueue ? triton12HwQueueBatchBegin(q) : 0;
         ID3D12CommandQueue_UpdateTileMappings(
             q->pQueue, r->pResource, NumRegions,
             (const D3D12_TILED_RESOURCE_COORDINATE *)pCoords,
@@ -955,6 +986,8 @@ t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
             (const D3D12_TILE_RANGE_FLAGS *)pRangeFlags,
             pHeapStartOffsets, pRangeTileCounts,
             (D3D12_TILE_MAPPING_FLAGS)Flags);
+        if (q->HasHwQueue)
+            triton12HwQueueBatchEnd(q, start);
         t12TileMapPublish(q);
         return;
     }
@@ -980,12 +1013,15 @@ t12CopyTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hDst,
         if (!InterlockedExchange(&onceF, 1))
             TR_LOG("12.CopyTileMappings: forwarding to the host (sparse backing)");
         t12TileMapOrder(q);
+        const UINT64 start = q->HasHwQueue ? triton12HwQueueBatchBegin(q) : 0;
         ID3D12CommandQueue_CopyTileMappings(
             q->pQueue, d->pResource,
             (const D3D12_TILED_RESOURCE_COORDINATE *)pDstCoord, s->pResource,
             (const D3D12_TILED_RESOURCE_COORDINATE *)pSrcCoord,
             (const D3D12_TILE_REGION_SIZE *)pSize,
             (D3D12_TILE_MAPPING_FLAGS)Flags);
+        if (q->HasHwQueue)
+            triton12HwQueueBatchEnd(q, start);
         t12TileMapPublish(q);
         return;
     }
