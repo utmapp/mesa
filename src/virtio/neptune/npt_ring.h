@@ -294,6 +294,7 @@ struct npt_ring {
    /* Heartbeat counter (status bits 8..31) as of the last watchdog
     * check. */
    uint32_t heartbeat_seen;
+   bool heartbeat_moved;
 
    /* Virtqueue-seqno roundtrip counter.  Minted outside ring->lock, so
     * seqnos can enter the ring out of order; the host stores the maximum
@@ -324,6 +325,14 @@ struct npt_ring {
    _Atomic uint32_t stage_count;
    _Atomic(struct npt_ring_stage *) stages[NPT_RING_STAGE_MAX];
 };
+
+/* The watchdog of the ring's host worker: at most one check per period
+ * (whichever thread calls), and after three checks without a heartbeat the
+ * renderer is marked lost.  npt_ring's waits call it; so does the event
+ * thread, so that a worker which dies while no thread waits on a ring is
+ * found too (npt_event.c). */
+void
+npt_ring_watchdog_tick(struct npt_ring *ring);
 
 void
 npt_ring_get_layout(size_t buf_size, size_t extra_size,

@@ -288,8 +288,15 @@ static void *event_waiter_thread(void *arg)
    for (;;) {
       mtx_lock(&st->pending_mutex);
       st->waiter_idle++;
-      while (!st->pending_head && !atomic_load(&st->waiter_join))
-         cnd_wait(&st->pending_cond, &st->pending_mutex);
+      while (!st->pending_head && !atomic_load(&st->waiter_join)) {
+         /* Wake once a second to look after the host worker: a worker
+          * which died while no thread waits on a ring is otherwise found
+          * by no one, and the app keeps waiting out timeouts on a device
+          * which is gone. */
+         if (npt_cnd_wait_ms(&st->pending_cond, &st->pending_mutex,
+                             1000) == thrd_timedout)
+            npt_ring_watchdog_tick(dev->ring);
+      }
       st->waiter_idle--;
       if (atomic_load(&st->waiter_join) && !st->pending_head) {
          mtx_unlock(&st->pending_mutex);
@@ -319,6 +326,7 @@ static void *event_waiter_thread(void *arg)
        * sole outstanding one does the thread wait it out in place. */
       int rc = wait_one(p->sync_fd, NPT_EVENT_WAIT_SLICE_MS);
       while (rc == 0 && !atomic_load(&st->waiter_join)) {
+         npt_ring_watchdog_tick(dev->ring);
          mtx_lock(&st->pending_mutex);
          bool others_waiting = st->pending_head != NULL;
          if (others_waiting) {

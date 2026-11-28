@@ -30,7 +30,7 @@
 #include <windows.h>
 typedef CRITICAL_SECTION mtx_t;
 enum { mtx_plain = 0 };
-enum { thrd_success = 0, thrd_error = -1 };
+enum { thrd_success = 0, thrd_error = -1, thrd_timedout = 2 };
 static inline int mtx_init(mtx_t *m, int type) { (void)type; InitializeCriticalSection(m); return 0; }
 static inline void mtx_destroy(mtx_t *m) { DeleteCriticalSection(m); }
 static inline int mtx_lock(mtx_t *m) { EnterCriticalSection(m); return 0; }
@@ -44,6 +44,12 @@ static inline int cnd_signal(cnd_t *c) { WakeConditionVariable(c); return thrd_s
 static inline int cnd_broadcast(cnd_t *c) { WakeAllConditionVariable(c); return thrd_success; }
 static inline int cnd_wait(cnd_t *c, mtx_t *m) {
    return SleepConditionVariableCS(c, m, INFINITE) ? thrd_success : thrd_error;
+}
+/* cnd_wait for at most ms milliseconds: thrd_timedout when they ran out. */
+static inline int npt_cnd_wait_ms(cnd_t *c, mtx_t *m, unsigned ms) {
+   if (SleepConditionVariableCS(c, m, ms))
+      return thrd_success;
+   return GetLastError() == ERROR_TIMEOUT ? thrd_timedout : thrd_error;
 }
 /* FLS rather than TLS so the destructor fires on thread exit, matching
  * C11 tss_create(dtor). */
@@ -106,6 +112,19 @@ static inline void npt_relax_sleep_us(unsigned us) {
 }
 #else
 #include "c11/threads.h"
+#include <time.h>
+/* cnd_wait for at most ms milliseconds: thrd_timedout when they ran out. */
+static inline int npt_cnd_wait_ms(cnd_t *c, mtx_t *m, unsigned ms) {
+   struct timespec ts;
+   timespec_get(&ts, TIME_UTC);
+   ts.tv_sec += ms / 1000u;
+   ts.tv_nsec += (long)(ms % 1000u) * 1000000l;
+   if (ts.tv_nsec >= 1000000000l) {
+      ts.tv_sec++;
+      ts.tv_nsec -= 1000000000l;
+   }
+   return cnd_timedwait(c, m, &ts);
+}
 #include "util/macros.h"
 #include "util/os_misc.h"
 #include "util/u_math.h"

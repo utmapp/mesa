@@ -52,8 +52,75 @@ npt_ring_notify(struct npt_ring *ring);
  * misses = host worker gone.  `ring` may be NULL when the watchdog isn't
  * wanted (pre-shmem-map paths).
  */
-/* At least three heartbeat report periods of the host. */
-#define NPT_RING_WATCHDOG_PERIOD_NS (3000ull * 1000 * 1000)
+/* Two heartbeat report periods of the host: with max_misses checks, a worker
+ * whose counter stands still for ~18 s is gone.  The event thread checks an
+ * idle device too, so a monitor thread which the host merely starved for a
+ * period or two (load, timer coalescing) must not count. */
+#define NPT_RING_WATCHDOG_PERIOD_NS (2ull * NPT_RING_WATCHDOG_REPORT_PERIOD_US * 1000)
+
+void
+npt_ring_watchdog_tick(struct npt_ring *ring)
+{
+   const uint32_t max_misses = 3;
+
+   if (!ring || !ring->status)
+      return;
+   /* Found already: the renderer stays lost. */
+   if (ring->renderer && npt_renderer_is_lost(ring->renderer))
+      return;
+
+   /* One check per period for the ring, whichever thread makes it:
+    * several threads waiting at once would otherwise each count the
+    * same beat as a miss. */
+   const uint64_t now = npt_profile_now_ns();
+   uint64_t last = atomic_load_explicit(&ring->watchdog_checked_ns,
+                                        memory_order_relaxed);
+   if (now - last < NPT_RING_WATCHDOG_PERIOD_NS ||
+       !atomic_compare_exchange_strong(&ring->watchdog_checked_ns, &last,
+                                       now))
+      return;
+   const uint32_t status =
+      atomic_load_explicit(ring->status, memory_order_seq_cst);
+   if (status & NPT_RING_STATUS_FATAL_BIT)
+      return;
+   const uint32_t beat = status >> NPT_RING_STATUS_HEARTBEAT_SHIFT;
+   /* Only a counter seen moving off zero is judged (as the host expects): a
+    * host which does not monitor the ring leaves it at 0.  A mapping torn
+    * down to the zero page later still counts: the counter changes to 0
+    * first and then stands still. */
+   if (beat)
+      ring->heartbeat_moved = true;
+   if (!ring->heartbeat_moved)
+      return;
+   /* The monitor ticks the counter from its own host thread, so it
+    * keeps moving while the ring thread sits in a long command and
+    * stops only when the worker process is gone or frozen.  Checks
+    * here are at least three report periods apart, so a counter that
+    * stands still across max_misses checks is a dead worker: mark the
+    * renderer lost so every wait bails and the runtime removes the
+    * device, instead of waiting forever for a reply nobody will write.
+    * A counter which moved and then reads 0 counts too: a mapping torn
+    * down to the zero page (WDDM TDR removed the D3DKMT device).  A ring
+    * whose CREATE_RING never reached the host loses the renderer where
+    * it was refused (npt_renderer_submit_cmd). */
+   if (beat != ring->heartbeat_seen) {
+      ring->heartbeat_seen = beat;
+      ring->watchdog_misses = 0;
+   } else if (++ring->watchdog_misses >= max_misses) {
+      const uint32_t head =
+         atomic_load_explicit(ring->head, memory_order_acquire);
+      const uint32_t tail =
+         atomic_load_explicit(ring->tail, memory_order_acquire);
+      npt_log("watchdog: ring %llu heartbeat stopped at %u for %u "
+              "checks, status=0x%x head=%u tail=%u cur=%u is_tls=%d -- "
+              "host worker gone; marking renderer lost",
+              (unsigned long long)ring->id, beat, ring->watchdog_misses,
+              status, head, tail, ring->cur, (int)ring->is_tls_ring);
+      if (ring->renderer)
+         npt_renderer_set_lost(ring->renderer);
+      ring->watchdog_misses = 0;
+   }
+}
 
 static void
 npt_ring_relax(struct npt_ring *ring, uint32_t *iter)
@@ -66,7 +133,6 @@ npt_ring_relax(struct npt_ring *ring, uint32_t *iter)
    const uint32_t base_sleep_us = 160;
    /* Warn at iter=4096 (~3.5s slept); the checks are a period apart. */
    const uint32_t warn_order = 12;
-   const uint32_t max_misses = 3;
 
    (*iter)++;
    if (*iter < (1u << busy_wait_order)) {
@@ -77,51 +143,8 @@ npt_ring_relax(struct npt_ring *ring, uint32_t *iter)
    }
 
    if (ring && *iter >= (1u << warn_order) &&
-       !(*iter & ((1u << warn_order) - 1))) {
-      /* One check per period for the ring, whichever thread makes it:
-       * several threads waiting at once would otherwise each count the
-       * same beat as a miss. */
-      const uint64_t now = npt_profile_now_ns();
-      uint64_t last = atomic_load_explicit(&ring->watchdog_checked_ns,
-                                           memory_order_relaxed);
-      if (now - last < NPT_RING_WATCHDOG_PERIOD_NS ||
-          !atomic_compare_exchange_strong(&ring->watchdog_checked_ns, &last,
-                                          now))
-         return;
-      const uint32_t status =
-         atomic_load_explicit(ring->status, memory_order_seq_cst);
-      if (status & NPT_RING_STATUS_FATAL_BIT)
-         return;
-      const uint32_t beat = status >> NPT_RING_STATUS_HEARTBEAT_SHIFT;
-      /* The monitor ticks the counter from its own host thread, so it
-       * keeps moving while the ring thread sits in a long command and
-       * stops only when the worker process is gone or frozen.  Checks
-       * here are at least three report periods apart, so a counter that
-       * stands still across max_misses checks is a dead worker: mark the
-       * renderer lost so every wait bails and the runtime removes the
-       * device, instead of waiting forever for a reply nobody will write.
-       * A counter which moved and then reads 0 counts too: a mapping torn
-       * down to the zero page (WDDM TDR removed the D3DKMT device).  A ring
-       * whose CREATE_RING never reached the host loses the renderer where
-       * it was refused (npt_renderer_submit_cmd). */
-      if (beat != ring->heartbeat_seen) {
-         ring->heartbeat_seen = beat;
-         ring->watchdog_misses = 0;
-      } else if (++ring->watchdog_misses >= max_misses) {
-         const uint32_t head =
-            atomic_load_explicit(ring->head, memory_order_acquire);
-         const uint32_t tail =
-            atomic_load_explicit(ring->tail, memory_order_acquire);
-         npt_log("watchdog: ring %llu heartbeat stopped at %u for %u "
-                 "checks, status=0x%x head=%u tail=%u cur=%u is_tls=%d -- "
-                 "host worker gone; marking renderer lost",
-                 (unsigned long long)ring->id, beat, ring->watchdog_misses,
-                 status, head, tail, ring->cur, (int)ring->is_tls_ring);
-         if (ring->renderer)
-            npt_renderer_set_lost(ring->renderer);
-         ring->watchdog_misses = 0;
-      }
-   }
+       !(*iter & ((1u << warn_order) - 1)))
+      npt_ring_watchdog_tick(ring);
 }
 
 void

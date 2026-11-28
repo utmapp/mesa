@@ -281,9 +281,22 @@ npt_vgw32_submit_cmd_sync(struct npt_renderer *r, const void *data,
    NTSTATUS status =
       npt_vgw32_queue_submit(gpu, &gpu->sync, 0, data, size, &id);
    if (NT_SUCCESS(status) && npt_vgw32_progress(&gpu->sync) < id) {
+      /* In slices, so that a host worker which died under the command (the
+       * watchdog marks the renderer lost) ends the wait. */
+      HANDLE ev = (HANDLE)npt_event_thread_temp_event();
+      if (ev)
+         ResetEvent(ev);
       status = wddm_wait_syncs_from_cpu(gpu->wddm, 1,
                                         &gpu->sync.q.hw.progress_fence.handle,
-                                        &id, false, (uintptr_t)NULL);
+                                        &id, false, (uintptr_t)ev);
+      while (ev && NT_SUCCESS(status) && npt_vgw32_progress(&gpu->sync) < id) {
+         if (npt_renderer_is_lost(r) ||
+             wddm_get_device_state(gpu->wddm) == STATUS_DEVICE_REMOVED) {
+            status = STATUS_DEVICE_REMOVED;
+            break;
+         }
+         WaitForSingleObject(ev, 100);
+      }
    }
    if (!NT_SUCCESS(status)) {
       npt_log("virtgpu: submit_cmd_sync (%zu bytes) failed 0x%lx", size,
@@ -357,9 +370,11 @@ npt_vgw32_fence_sync_wait(struct npt_renderer *r, uint64_t value,
       if (npt_vgw32_progress(&gpu->frame) >= value)
          return true;
       const ULONGLONG now = GetTickCount64();
-      if (now >= deadline)
+      if (now >= deadline || npt_renderer_is_lost(r))
          return false;
-      WaitForSingleObject(ev, (DWORD)(deadline - now));
+      /* At most 100 ms at a time: a lost renderer ends the wait. */
+      const ULONGLONG left = deadline - now;
+      WaitForSingleObject(ev, (DWORD)(left < 100 ? left : 100));
    }
 }
 
