@@ -299,6 +299,32 @@ t12CalcPrivateCommandListSize0040(D3D12DDI_HDEVICE hDevice,
  * the device's scratch allocator for its type and closed at once, and the
  * runtime's paired ResetCommandList (same ID) rebinds it to the recorder's
  * pool before anything is recorded. */
+#define TRITON12_SCRATCH_RESET_EVERY 64
+
+/* The list no longer references the empty recording it got at create (its
+ * reset rebound it to the recorder's pool, or it is destroyed). */
+static void
+t12ScratchRelease(PTRITON12_DEVICE p, PTRITON12_LIST l)
+{
+    if (!p || !l->ScratchPoolPlus1)
+        return;
+    const UINT si = l->ScratchPoolPlus1 - 1;
+    l->ScratchPoolPlus1 = 0;
+    EnterCriticalSection(&p->ScratchLock);
+    if (p->ScratchUsers[si] && --p->ScratchUsers[si] == 0 &&
+        p->ScratchCreated[si] >= TRITON12_SCRATCH_RESET_EVERY &&
+        p->pScratchAlloc[si]) {
+        /* Every list created on it was closed at once and none of them
+         * still holds what it recorded, so nothing of it is recording or
+         * executing. */
+        HRESULT hr = ID3D12CommandAllocator_Reset(p->pScratchAlloc[si]);
+        TR_LOG_HR(hr, "12.ScratchReset: pool %u after %u lists -> 0x%08lx", si,
+                  p->ScratchCreated[si], (unsigned long)hr);
+        p->ScratchCreated[si] = 0;
+    }
+    LeaveCriticalSection(&p->ScratchLock);
+}
+
 static HRESULT APIENTRY
 t12CreateCommandList0040(D3D12DDI_HDEVICE hDevice,
                          const D3D12DDIARG_CREATE_COMMAND_LIST_0040 *pArgs,
@@ -341,8 +367,12 @@ t12CreateCommandList0040(D3D12DDI_HDEVICE hDevice,
     hr = ID3D12Device_CreateCommandList(
         p->pDev, 0, type, p->pScratchAlloc[si], NULL,
         &IID_ID3D12GraphicsCommandList, (void **)&l->pList);
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(hr)) {
         ID3D12GraphicsCommandList_Close(l->pList);
+        p->ScratchUsers[si]++;
+        p->ScratchCreated[si]++;
+        l->ScratchPoolPlus1 = si + 1;
+    }
     LeaveCriticalSection(&p->ScratchLock);
 
     TR_LOG_HR(hr, "12.CreateCommandList(0040): type=%d qflags=0x%x id=%llu -> 0x%08lx",
@@ -380,6 +410,8 @@ t12ResetCommandList0040(D3D12DDI_HCOMMANDLIST hList,
     TR_LOG_HOT("12.ResetCommandList(0040) -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
         t12ListError(l, "ResetCommandList(0040)", hr);
+    else
+        t12ScratchRelease(l->pDev, l);
 }
 
 static VOID APIENTRY
@@ -399,6 +431,7 @@ t12DestroyCommandList(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDLIST hList)
         ID3D12GraphicsCommandList_Release(l->pList);
         l->pList = NULL;
     }
+    t12ScratchRelease(l->pDev, l);
 }
 
 /* ---------- list table (D3D12DDI_COMMAND_LIST_FUNCS_3D_0022) ---------- */

@@ -93,6 +93,14 @@ typedef struct TRITON12_DEVICE
      * a list create. */
     ID3D12CommandAllocator      *pScratchAlloc[TRITON12_POOL_TYPES];
     CRITICAL_SECTION             ScratchLock;
+    /* Under ScratchLock: the lists whose empty recording is still in a
+     * scratch allocator (created, not yet rebound by their reset or
+     * destroyed), and the lists created on it since its last Reset.  The
+     * allocator is Reset once nothing references it and
+     * TRITON12_SCRATCH_RESET_EVERY lists have gone through it, so its
+     * memory does not grow with every list the application makes. */
+    UINT                         ScratchUsers[TRITON12_POOL_TYPES];
+    UINT                         ScratchCreated[TRITON12_POOL_TYPES];
     /* Serialises triton12RegisterSharedBlob: the present thread and the
      * runtime's CheckResourceAllocationHandle can both replace the same
      * resource's placeholder, and the replacement frees by resource, so
@@ -409,6 +417,9 @@ typedef struct TRITON12_LIST
      * list). */
     UINT                         ApiType;
     BOOL                         AwaitingReset;
+    /* 1 + the scratch allocator pool whose recording this list still
+     * references (ScratchUsers), 0 once its reset rebound it. */
+    UINT                         ScratchPoolPlus1;
 } TRITON12_LIST, *PTRITON12_LIST;
 
 /* Each object family installs its own slots into the tables the runtime
