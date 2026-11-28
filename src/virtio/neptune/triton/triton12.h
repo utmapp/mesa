@@ -77,6 +77,8 @@ typedef struct TRITON12_DEVICE
      * vtbl layer).  Populated by tritonCreateDevice12 via
      * npt_d3d12_create_device_internal. */
     ID3D12Device                *pDev;
+    /* As TRITON_DEVICE.pNptDevice. */
+    struct npt_device           *pNptDevice;
     /* Host TiledResourcesTier (D3D12_OPTIONS on the inner device),
      * probed once at device create.  >= 1 means the host backs reserved
      * resources sparsely and honours UpdateTileMappings, so

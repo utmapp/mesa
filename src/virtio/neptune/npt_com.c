@@ -675,6 +675,9 @@ npt_com_send_release(struct npt_device *dev, uint64_t host_id)
 {
    if (npt_com_id_is_guest_fab(host_id))
       return;
+   /* The ring's memory went with the runtime device (runtime_gone). */
+   if (dev && dev->renderer && npt_renderer_runtime_gone(dev->renderer))
+      return;
    npt_ring_send_com_release(dev, host_id);
 }
 

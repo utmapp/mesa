@@ -76,6 +76,10 @@ typedef struct TRITON_DEVICE {
      * without them there is no device. */
     ID3D11Device5                  *pDev;
     ID3D11DeviceContext4           *pCtx;
+    /* A reference to the transport pDev runs on, dropped at DestroyDevice
+     * (npt_device_unref_runtime_destroyed): wrappers which outlive this
+     * runtime device must not reach it afterwards. */
+    struct npt_device              *pNptDevice;
 
     /* Currently-bound VS and element layout. Used to lazily create the
      * ID3D11InputLayout the first time both are known. Weak refs: the

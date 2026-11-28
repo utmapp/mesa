@@ -639,6 +639,11 @@ npt_ring_wait_space(struct npt_ring *ring, uint32_t size)
 {
    assert(size <= ring->buffer_size);
 
+   /* The ring's memory went with the runtime device: nothing is written
+    * into it any more (npt_device_unref_runtime_destroyed). */
+   if (unlikely(ring->renderer && npt_renderer_runtime_gone(ring->renderer)))
+      return false;
+
    if (likely(npt_ring_has_space(ring, size)))
       return true;
 
@@ -1602,10 +1607,13 @@ npt_ring_destroy(struct npt_ring *ring)
     * DESTROY_RING is synchronous via the renderer (not the ring) so
     * a ring stop-command isn't asked to wait on its own thread.  The
     * sync ensures the host has stopped reading the shmem before we
-    * unref it.
+    * unref it.  Not once the runtime device is gone: the host context
+    * and the ring's memory went with it.
     */
    bool answered = true;
-   if (ring->shmem) {
+   if (ring->shmem && npt_renderer_runtime_gone(ring->renderer)) {
+      npt_renderer_shmem_unref(ring->renderer, ring->shmem);
+   } else if (ring->shmem) {
       struct npt_cmd_destroy_ring cmd;
       memset(&cmd, 0, sizeof(cmd));
       cmd.header.cmd_type = NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_RING,

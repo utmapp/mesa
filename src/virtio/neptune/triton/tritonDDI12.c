@@ -144,6 +144,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     }
     TR_LOG("12.CreateDevice: inner Neptune ID3D12Device up (%p)", (void *)dev);
     p->pDev = dev;
+    p->pNptDevice = npt_device_ref_of_wrapper(dev);
     /* Before anything on the device arms an event: the queues' gates get
      * rings of their own (GateRings in triton12.h). */
     p->GateRings = npt_d3d12_reserve_gate_rings(dev);
@@ -199,6 +200,8 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
         ID3D12Device_Release(p->pDev);
         p->pDev = NULL;
     }
+    npt_device_unref_runtime_destroyed(p->pNptDevice);
+    p->pNptDevice = NULL;
     /* The residency requests the paging queue granted die with this
      * device's allocations. */
     tritonKmDestroy(&p->Km);

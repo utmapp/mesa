@@ -472,8 +472,11 @@ npt_device_destroy(struct npt_device *dev)
 
    /* Order: drain leaked wrappers (needs a live ring for COM_RELEASE)
     * -> stop event waiter -> data pool -> ring -> cache -> renderer. */
-   npt_device_wrapper_cache_foreach(dev, npt_device_destroy_drain_wrapper,
-                                    dev);
+   /* Not once the runtime device is gone: COM_RELEASE writes the ring,
+    * whose memory went with it, and the host context goes too. */
+   if (!npt_renderer_runtime_gone(dev->renderer))
+      npt_device_wrapper_cache_foreach(dev, npt_device_destroy_drain_wrapper,
+                                       dev);
    npt_event_fini(dev);
    npt_shmem_pool_fini(dev->renderer, &dev->data_pool);
    npt_shmem_pool_fini(dev->renderer, &dev->map_pool);
@@ -621,6 +624,32 @@ npt_device_ref(struct npt_device *dev)
       atomic_fetch_add_explicit(&dev->private_refs, 1, memory_order_relaxed);
    else
       npt_device_acquire();
+}
+
+struct npt_device *
+npt_device_ref_of_wrapper(void *wrapper)
+{
+   struct npt_device *dev = wrapper ? npt_com_self_device(wrapper) : NULL;
+   if (dev)
+      npt_device_ref(dev);
+   return dev;
+}
+
+void
+npt_device_unref_runtime_destroyed(struct npt_device *dev)
+{
+   if (!dev)
+      return;
+   if (dev->is_private && dev->renderer &&
+       atomic_load_explicit(&dev->private_refs, memory_order_acquire) > 1) {
+      npt_log("device: wrappers outlive the runtime device; detaching them "
+              "from it");
+      npt_renderer_shmem_reaper_drain(dev->renderer);
+      atomic_store_explicit(&dev->renderer->runtime_gone, 1,
+                            memory_order_release);
+      npt_renderer_set_lost(dev->renderer);
+   }
+   npt_device_unref(dev);
 }
 
 void

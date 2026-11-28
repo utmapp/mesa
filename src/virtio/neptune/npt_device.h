@@ -168,6 +168,18 @@ npt_device_ref(struct npt_device *dev);
 void
 npt_device_unref(struct npt_device *dev);
 
+/* For a driver on a runtime device (npt_device_create_ddi): a reference to
+ * the device behind one of its wrappers, taken when the runtime device is
+ * made, and its release when the runtime destroys that device.  Wrappers
+ * which still hold the device then are detached from the runtime: what
+ * the reaper queued is destroyed while the runtime device exists, and the
+ * renderer makes no kernel call afterwards (npt_renderer.runtime_gone). */
+struct npt_device *
+npt_device_ref_of_wrapper(void *wrapper);
+
+void
+npt_device_unref_runtime_destroyed(struct npt_device *dev);
+
 /* Caches the host's workaround flags (npt_host_workaround_flags) from dev's
  * primary ring once a reply on it came back. */
 void

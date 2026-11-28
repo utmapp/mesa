@@ -818,6 +818,8 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     }
     if (p->pCtx) { ID3D11DeviceContext4_Release(p->pCtx); p->pCtx = NULL; }
     if (p->pDev) { ID3D11Device5_Release(p->pDev);        p->pDev = NULL; }
+    npt_device_unref_runtime_destroyed(p->pNptDevice);
+    p->pNptDevice = NULL;
     /* The runtime owns the TRITON_DEVICE memory (allocated via
      * pfnCalcPrivateDeviceSize); just clear the back-pointer. */
     p->pAdapter = NULL;
@@ -953,6 +955,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         ID3D11Device5_Release(p->pDev); p->pDev = NULL;
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
+    p->pNptDevice = npt_device_ref_of_wrapper(p->pDev);
     TR_LOG("CreateDevice: got Neptune device, requested level 0x%x, host level 0x%x",
            (unsigned)requested, (unsigned)hostLevel);
 

@@ -275,6 +275,13 @@ struct npt_renderer {
     * zeros; submits fail; the runtime's own device-removed handling
     * tears the device down. */
    _Atomic uint32_t lost;
+
+   /* Set (never cleared) when the D3D runtime destroyed the device this
+    * renderer runs on while wrappers still held it
+    * (npt_device_unref_runtime_destroyed).  Its kernel objects and their
+    * CPU mappings went with that device: the renderer makes no kernel call
+    * and reads no progress fence from then on.  Implies lost. */
+   _Atomic uint32_t runtime_gone;
 };
 
 static inline bool
@@ -287,6 +294,13 @@ static inline void
 npt_renderer_set_lost(struct npt_renderer *renderer)
 {
    atomic_store_explicit(&renderer->lost, 1, memory_order_relaxed);
+}
+
+static inline bool
+npt_renderer_runtime_gone(struct npt_renderer *renderer)
+{
+   return atomic_load_explicit(&renderer->runtime_gone,
+                               memory_order_acquire) != 0;
 }
 
 struct npt_renderer *
