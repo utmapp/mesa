@@ -105,21 +105,43 @@ t12HwQueueEnabled(PTRITON12_DEVICE p)
     if (!p->HwQueueRings) {
         /* The rings for gates were set aside at CreateDevice. */
         p->HwQueueRings = p->GateRings ? 1 : -1;
-        if (p->HwQueueRings > 0) {
-            D3D12_COMMAND_QUEUE_DESC desc;
-            memset(&desc, 0, sizeof(desc));
-            desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-            if (FAILED(ID3D12Device_CreateCommandQueue(
-                    p->pDev, &desc, &IID_ID3D12CommandQueue,
-                    (void **)&p->pSerialQueue)))
-                p->HwQueueRings = -1;
-            else
-                npt_d3d12_queue_roundtrip(p->pSerialQueue);
-        }
     }
     const BOOL enabled = p->HwQueueRings > 0;
     LeaveCriticalSection(&p->QueueLock);
     return enabled;
+}
+
+/* The device has made a texture two queues may use at once: from now on
+ * its batches run one at a time through the serial host queue
+ * (npt_d3d12_queue_gate_submit), made here, at the first such texture,
+ * rather than for every device.  Without it the batches stay parallel. */
+void
+triton12SerialBatchesOn(PTRITON12_DEVICE p)
+{
+    if (!p || !p->QueueLockInit ||
+        ReadAcquire((volatile LONG *)&p->SerialBatches))
+        return;
+    EnterCriticalSection(&p->QueueLock);
+    if (!p->SerialBatches) {
+        if (!p->pSerialQueue) {
+            D3D12_COMMAND_QUEUE_DESC desc;
+            memset(&desc, 0, sizeof(desc));
+            desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            if (SUCCEEDED(ID3D12Device_CreateCommandQueue(
+                    p->pDev, &desc, &IID_ID3D12CommandQueue,
+                    (void **)&p->pSerialQueue)))
+                npt_d3d12_queue_roundtrip(p->pSerialQueue);
+            else
+                p->pSerialQueue = NULL;
+        }
+        /* The queue is published before the flag which sends batches to it. */
+        if (p->pSerialQueue)
+            InterlockedExchange((volatile LONG *)&p->SerialBatches, TRUE);
+        else
+            TR_LOG("12.SerialBatches: serial queue create FAILED; batches "
+                   "stay parallel");
+    }
+    LeaveCriticalSection(&p->QueueLock);
 }
 
 static HRESULT
@@ -501,7 +523,7 @@ t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue)
     if (SUCCEEDED(hr) &&
         q->GateRingPlus1 &&
         npt_d3d12_queue_gate_submit(q->GateRingPlus1 - 1,
-                                    q->pDev->SerialBatches
+                                    ReadAcquire((volatile LONG *)&q->pDev->SerialBatches)
                                         ? q->pDev->pSerialQueue : NULL,
                                     startValue ? q->pStartFence : NULL,
                                     startValue, q->pDrainFence, v,

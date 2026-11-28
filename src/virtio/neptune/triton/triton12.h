@@ -80,10 +80,11 @@ typedef struct TRITON12_DEVICE
     int                          HwQueueRings;
     /* The host queue which lets the batches of every command queue start,
      * one after the other has ended (npt_d3d12_queue_gate_submit).  Made
-     * with the first command queue which is a hardware queue. */
+     * with the first texture made for simultaneous access, under QueueLock
+     * (triton12SerialBatchesOn). */
     ID3D12CommandQueue          *pSerialQueue;
-    /* Set with the first texture made for simultaneous access, for good:
-     * from then on the batches go through pSerialQueue. */
+    /* Set once pSerialQueue exists, for good (read with ReadAcquire): from
+     * then on the batches go through it. */
     BOOL                         SerialBatches;
 
     /* Neptune COM wrappers (host-side ID3D12Device behind the wrapper
@@ -473,6 +474,7 @@ triton12ReportLost(PTRITON12_DEVICE p)
         p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, D3DDDIERR_DEVICEREMOVED);
     return TRUE;
 }
+void triton12SerialBatchesOn(PTRITON12_DEVICE p);
 void triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 void triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
 /* Host objects of handles, for the generated list entry points. */
