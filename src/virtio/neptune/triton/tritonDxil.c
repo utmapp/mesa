@@ -25,7 +25,6 @@
  */
 
 #include "tritonDxil.h"
-#include "tritonDxbc.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -706,16 +705,6 @@ static TritonDxilInputSig *buildSig(const Reader *r, size_t which)
 }
 
 /* ---------- entry points ---------- */
-
-const void *tritonDxilFindProgram(const void *container, size_t cb,
-                                  size_t *pcbProgram)
-{
-    SIZE_T cbPart = 0;
-    const void *program = tritonDxbcFindPart(container, cb, FOURCC_DXIL, &cbPart);
-    if (program)
-        *pcbProgram = cbPart;
-    return program;
-}
 
 static TritonDxilInputSig *readSig(const void *program, size_t cbProgram,
                                    size_t which)

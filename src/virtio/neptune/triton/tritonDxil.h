@@ -31,10 +31,6 @@ typedef struct TritonDxilInputSig {
     TritonDxilInput *Elems;
 } TritonDxilInputSig;
 
-/* The DXIL program part of a DXBC-magic container, or NULL. */
-const void *tritonDxilFindProgram(const void *container, size_t cbContainer,
-                                  size_t *pcbProgram);
-
 /* Read the input signature of a DXIL program part (DxilProgramHeader onward)
  * from its dx.entryPoints metadata.  NULL when the part is malformed or
  * carries no entry point; a shader without inputs yields Count == 0. */

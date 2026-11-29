@@ -192,9 +192,10 @@ t12AddDxilInputSigPart(PTRITON12_SHADER s)
     if (tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4E475349u /* 'ISGN' */, NULL) ||
         tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x31475349u /* 'ISG1' */, NULL))
         return;
-    size_t cbProgram = 0;
+    SIZE_T cbProgram = 0;
     const unsigned char *program = (const unsigned char *)
-        tritonDxilFindProgram(s->pDxbc, s->cbDxbc, &cbProgram);
+        tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4C495844u /* 'DXIL' */,
+                           &cbProgram);
     if (!program)
         return;
 
@@ -253,8 +254,9 @@ t12CreateVertexShader(D3D12DDI_HDEVICE hDevice,
         return;
     /* The input-layout semantic names live only in the DXIL metadata; the
      * DDI hands registers.  Read them once for every PSO built on it. */
-    size_t cbProgram = 0;
-    const void *program = tritonDxilFindProgram(s->pDxbc, s->cbDxbc, &cbProgram);
+    SIZE_T cbProgram = 0;
+    const void *program = tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4C495844u /* 'DXIL' */,
+                           &cbProgram);
     s->pDxilInputs = program ? tritonDxilReadInputSig(program, cbProgram) : NULL;
     if (!s->pDxilInputs)
         TR_LOG("12.CreateShader(vs): DXIL input signature unreadable "
@@ -702,8 +704,9 @@ t12OutputSig(const TRITON12_SHADER *s, TritonDxbcSig *out, UINT max)
     UINT n = tritonDxbcParseSig(s->pDxbc, s->cbDxbc, FALSE, out, max);
     if (n || !s->IsDxil)
         return n;
-    size_t cbProgram = 0;
-    const void *program = tritonDxilFindProgram(s->pDxbc, s->cbDxbc, &cbProgram);
+    SIZE_T cbProgram = 0;
+    const void *program = tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4C495844u /* 'DXIL' */,
+                           &cbProgram);
     TritonDxilInputSig *sig = program ? tritonDxilReadOutputSig(program, cbProgram) : NULL;
     for (UINT i = 0; sig && i < sig->Count; i++) {
         const TritonDxilInput *e = &sig->Elems[i];
