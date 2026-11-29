@@ -169,6 +169,7 @@ tritonQueryGetData(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery,
  * interlocked because a plain 64-bit load can tear in the 32-bit UMD. */
 #define TRITON_CACHE_VALID (1ll << 32)
 static volatile LONG64 s_msaaCache[256][33];
+static volatile LONG64 s_msaaTiledCache[256][33];
 static volatile LONG64 s_fmtCache[256];
 
 static LONG64 tritonCacheLoad(volatile LONG64 *slot)
@@ -185,28 +186,55 @@ static BOOL tritonHostAnswered(HRESULT hr)
     return SUCCEEDED(hr) || hr == E_FAIL || hr == E_INVALIDARG;
 }
 
+/* The host's CheckFormatSupport, asked of the host once per format: four
+ * places need its answer while their own caches fill (whether a format can
+ * be created, the two MSAA helpers and the DDI's format query).  The
+ * host's "unsupported" is kept like any other answer, as E_FAIL; a query
+ * which failed in the transport is not kept.  Bit 33 marks the kept
+ * E_FAIL. */
+#define TRITON_CACHE_REFUSED (1ll << 33)
+static volatile LONG64 s_hostFmtCache[256];
+
+static HRESULT
+tritonHostFormatSupport(PTRITON_DEVICE pD, DXGI_FORMAT Format, UINT *pSupport)
+{
+    *pSupport = 0;
+    if ((UINT)Format < 256u) {
+        const LONG64 e = tritonCacheLoad(&s_hostFmtCache[Format]);
+        if (e & TRITON_CACHE_VALID) {
+            if (e & TRITON_CACHE_REFUSED)
+                return E_FAIL;
+            *pSupport = (UINT)e;
+            return S_OK;
+        }
+    }
+    const HRESULT hr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format,
+                                                        pSupport);
+    if (FAILED(hr))
+        *pSupport = 0;
+    if (tritonHostAnswered(hr) && (UINT)Format < 256u)
+        InterlockedExchange64(&s_hostFmtCache[Format],
+                              TRITON_CACHE_VALID |
+                              (FAILED(hr) ? TRITON_CACHE_REFUSED
+                                          : (LONG64)*pSupport));
+    return hr;
+}
+
 /* Whether the host can make a resource of Format at all: its own
  * D3D11_FORMAT_SUPPORT bits, not the DDI translation of them, which has no
  * depth-stencil bit and is empty for a depth format on a host without its
  * multisampling.  Only the host's answer refuses one: a query which failed
  * in the transport lets the create through. */
-static volatile LONG64 s_creatableCache[256];
-
 BOOL
 tritonFormatCreatable(PTRITON_DEVICE pD, DXGI_FORMAT Format)
 {
     if ((UINT)Format >= 256u)
         return TRUE;
-    const LONG64 e = tritonCacheLoad(&s_creatableCache[Format]);
-    if (e & TRITON_CACHE_VALID)
-        return (BOOL)(e & 1);
     UINT s1 = 0;
-    const HRESULT hr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &s1);
+    const HRESULT hr = tritonHostFormatSupport(pD, Format, &s1);
     if (!tritonHostAnswered(hr))
         return TRUE;
-    const BOOL ok = SUCCEEDED(hr) && s1 != 0;
-    InterlockedExchange64(&s_creatableCache[Format], TRITON_CACHE_VALID | ok);
-    return ok;
+    return SUCCEEDED(hr) && s1 != 0;
 }
 
 /* Every DXGI typeless format family: the typeless parent together with all
@@ -332,7 +360,7 @@ static UINT tritonNativeMsaaQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
 {
     UINT support = 0;
     UINT quality = 0;
-    HRESULT hr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &support);
+    HRESULT hr = tritonHostFormatSupport(pD, Format, &support);
     if (!tritonHostAnswered(hr))
         *pAnswered = FALSE;
     if (FAILED(hr) || !(support & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET))
@@ -354,7 +382,7 @@ static BOOL tritonHostRenderTargetable(PTRITON_DEVICE pD, DXGI_FORMAT Format,
                                        BOOL *pAnswered)
 {
     UINT support = 0;
-    HRESULT hr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &support);
+    HRESULT hr = tritonHostFormatSupport(pD, Format, &support);
     if (!tritonHostAnswered(hr))
         *pAnswered = FALSE;
     if (FAILED(hr))
@@ -500,18 +528,25 @@ tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOu
         const LONG64 e = tritonCacheLoad(&s_fmtCache[Format]);
         if (e & TRITON_CACHE_VALID) { *pOut = (UINT)e; return; }
     }
+    const DXGI_FORMAT *family = tritonMsaaGroup(Format);
+    const BOOL parent = family && family[0] == Format;
     UINT s1 = 0;
-    HRESULT cfsHr = ID3D11Device5_CheckFormatSupport(pD->pDev, Format, &s1);
+    HRESULT cfsHr = tritonHostFormatSupport(pD, Format, &s1);
     if (FAILED(cfsHr)) {
         /* E_FAIL for an unsupported format is normal; anything else during
          * device finalization is a transport/host failure worth seeing. */
         TR_LOG_HOT("CheckFormatSupport fmt=%u: host CFS failed 0x%08lx",
                (UINT)Format, (unsigned long)cfsHr);
-        /* The host's "unsupported" is an answer like any other, and the
-         * runtime asks for such a format again and again. */
-        if (tritonHostAnswered(cfsHr) && (UINT)Format < 256u)
-            InterlockedExchange64(&s_fmtCache[Format], TRITON_CACHE_VALID);
-        return;
+        /* A typeless parent the host refuses still reports what its family
+         * does, below: the runtime holds it to its members' answers. */
+        if (!parent || !tritonHostAnswered(cfsHr)) {
+            /* The host's "unsupported" is an answer like any other, and the
+             * runtime asks for such a format again and again. */
+            if (tritonHostAnswered(cfsHr) && (UINT)Format < 256u)
+                InterlockedExchange64(&s_fmtCache[Format], TRITON_CACHE_VALID);
+            return;
+        }
+        s1 = 0;
     }
     /* FORMAT_SUPPORT2 carries the typed UAV load/store and OM logic-op
      * per-format claims, translated above. */
@@ -534,8 +569,6 @@ tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOu
      * MULTISAMPLE_RENDERTARGET, which a depth member carries exactly when
      * the family multisamples -- the only case the flag decides. */
     BOOL familyTargetable = FALSE;
-    const DXGI_FORMAT *family = tritonMsaaGroup(Format);
-    const BOOL parent = family && family[0] == Format;
     if (parent) {
         for (unsigned j = 1; j < 7 && family[j] != DXGI_FORMAT_UNKNOWN; j++) {
             if (tritonMsaaReadOnlyDepthView(family[j]))
@@ -752,10 +785,26 @@ tritonCheckMultisampleQualityLevels_1_3(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Fo
         tritonCheckMultisampleQualityLevels(hDevice, Format, SampleCount, pNumQualityLevels);
         return;
     }
+    /* The one flag there is: one answer per format and sample count. */
+    const BOOL cacheable =
+        Flags == D3D11_CHECK_MULTISAMPLE_QUALITY_LEVELS_TILED_RESOURCE &&
+        (UINT)Format < 256u && SampleCount <= 32u;
+    if (cacheable) {
+        const LONG64 e = tritonCacheLoad(&s_msaaTiledCache[Format][SampleCount]);
+        if (e & TRITON_CACHE_VALID) {
+            *pNumQualityLevels = (UINT)e;
+            return;
+        }
+    }
     UINT n = 0;
     HRESULT hr = ID3D11Device5_CheckMultisampleQualityLevels1(
         pD->pDev, Format, SampleCount, Flags, &n);
-    *pNumQualityLevels = SUCCEEDED(hr) ? n : 0;
+    if (FAILED(hr))
+        n = 0;
+    *pNumQualityLevels = n;
+    if (cacheable && tritonHostAnswered(hr))
+        InterlockedExchange64(&s_msaaTiledCache[Format][SampleCount],
+                              TRITON_CACHE_VALID | (LONG64)n);
 }
 
 /* WDDM 1.3 profiling markers. The DDI provides no name string with

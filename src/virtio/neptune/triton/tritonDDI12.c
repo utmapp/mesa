@@ -1099,6 +1099,17 @@ triton12GetCaps(D3D12DDI_HADAPTER hAdapter, const D3D12DDIARG_GETCAPS *pArgs)
  * D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED (0x80000000), so bit 31 is not
  * free here. */
 #define T12_QCACHE_VALID (1ll << 32)
+
+/* Whether a host query's result is the host's answer.  E_FAIL and
+ * E_INVALIDARG are how the API reports an unsupported format or sample
+ * count, and the runtime asks for such a one again and again; anything
+ * else (device removed, transport failure) is no answer, and a zero cached
+ * from it would outlive the failure. */
+static BOOL
+t12HostAnswered(HRESULT hr)
+{
+    return SUCCEEDED(hr) || hr == E_FAIL || hr == E_INVALIDARG;
+}
 static volatile LONG64 s_fmt12Cache[256];
 static volatile LONG64 s_msaa12Cache[256][33];
 
@@ -1171,11 +1182,11 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
     q.SampleCount = SampleCount;
     q.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
     q.NumQualityLevels = 0;
-    if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
-            p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q)))) {
+    HRESULT hr = ID3D12Device14_CheckFeatureSupport(
+        p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q));
+    if (SUCCEEDED(hr))
         n = q.NumQualityLevels;
-        fromHost = TRUE;
-    }
+    fromHost = t12HostAnswered(hr);
 
     /* Typeless depth parents map to plain host formats with no depth
      * MSAA, so take the typed depth member's answer instead. */
@@ -1193,14 +1204,16 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
         qd.SampleCount = SampleCount;
         qd.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
         qd.NumQualityLevels = 0;
-        if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
-                p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &qd,
-                sizeof(qd))) && qd.NumQualityLevels > n)
+        hr = ID3D12Device14_CheckFeatureSupport(
+            p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &qd, sizeof(qd));
+        if (SUCCEEDED(hr) && qd.NumQualityLevels > n)
             n = qd.NumQualityLevels;
+        if (!t12HostAnswered(hr))
+            fromHost = FALSE;
     }
 
-    /* A failed round trip (DEVICE_REMOVED, host rejection) is not a
-     * host answer; a zero cached from it would outlive the failure. */
+    /* The host's refusal is an answer, kept as zero; a round trip which
+     * failed is not (t12HostAnswered). */
     if (fromHost && (UINT)Format < 256u && SampleCount <= 32u)
         InterlockedExchange64(&s_msaa12Cache[Format][SampleCount],
                               T12_QCACHE_VALID | (LONG64)n);
@@ -1296,11 +1309,9 @@ triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
     }
 
     *pOut = caps;
-    /* Cache only host answers: a FAILED query is either a transport
-     * fault (DEVICE_REMOVED) or the host's per-format rejection, and
-     * the XR_BIAS NOT_SUPPORTED answer derived from the latter is cheap
-     * to re-derive. */
-    if (SUCCEEDED(hr) && (UINT)Format < 256u)
+    /* The host's refusal of a format is an answer and is kept with the
+     * rest; a query which failed in the transport is not. */
+    if (t12HostAnswered(hr) && (UINT)Format < 256u)
         InterlockedExchange64(&s_fmt12Cache[Format],
                               T12_QCACHE_VALID | (LONG64)caps);
 }
