@@ -104,10 +104,14 @@ typedef struct TRITON_DEVICE {
      * and feed the draw mistyped vertex data. */
     ID3D11VertexShader             *pBoundReconVS;
 
-    /* Target-independent rasterization (tritonShader.c): the bound PS
-     * (weak, cleared from its destroy path), the bound rasterizer's
+    /* Target-independent rasterization, for a host which asks for the
+     * coverage patch (NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR, latched in
+     * waTirCoverage when the device is created; tritonShader.c).  The bound
+     * PS (weak, cleared from its destroy path), the bound rasterizer's
      * ForcedSampleCount, and the host PS the context last received, the
-     * PS's own object or its fixed-coverage copy (weak, compared only). */
+     * PS's own object or its fixed-coverage copy (weak, compared only).
+     * Without the bit only pCurrentPS is kept. */
+    BOOL                            waTirCoverage;
     struct TRITON_SHADER           *pCurrentPS;
     UINT                            rsForcedSampleCount;
     ID3D11PixelShader              *pSentPS;
@@ -500,9 +504,19 @@ HRESULT tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r);
 /* Send the tracked blend state to the host (tritonState.c). */
 void tritonApplyBlendState(PTRITON_DEVICE pD);
 
-/* Rebind the PS if a rasterizer-state or render-target change toggled
- * target-independent rasterization for it (tritonShader.c). */
-void tritonUpdateTirPixelShader(PTRITON_DEVICE pD);
+/* The coverage patch for target-independent rasterization, for a device
+ * whose host asks for it: puts the entry points which keep the patched
+ * pixel shader bound into the device's table (tritonShader.c). */
+void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs);
+
+/* The plain entry points the patch's own follow (tritonState.c,
+ * tritonView.c). */
+void APIENTRY tritonSetRasterizerState(D3D10DDI_HDEVICE, D3D10DDI_HRASTERIZERSTATE);
+void APIENTRY tritonSetRenderTargets(D3D10DDI_HDEVICE,
+                                     const D3D10DDI_HRENDERTARGETVIEW *,
+                                     UINT, UINT, D3D10DDI_HDEPTHSTENCILVIEW,
+                                     const D3D11DDI_HUNORDEREDACCESSVIEW *,
+                                     const UINT *, UINT, UINT, UINT, UINT);
 
 /* Fill r's present companion, if any (tritonResource.c). */
 void tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r);

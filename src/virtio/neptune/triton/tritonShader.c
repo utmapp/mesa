@@ -193,7 +193,8 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
         tritonSetCreateError(pD, hr);
         return;
     }
-    s->fReadsCoverage = tritonDxbcReadsInputCoverage(pShaderCode, cbTokens);
+    s->fReadsCoverage = pD->waTirCoverage &&
+                        tritonDxbcReadsInputCoverage(pShaderCode, cbTokens);
     tritonShaderDropUnusedBytecode(s);
 }
 
@@ -339,9 +340,10 @@ static void tritonSendPixelShader(PTRITON_DEVICE pD, ID3D11PixelShader *ps)
     ID3D11DeviceContext4_PSSetShader(pD->pCtx, ps, NULL, 0);
 }
 
-/* After the rasterizer state or render targets change: rebind only when that
- * changes which form of the PS the draw needs. */
-void tritonUpdateTirPixelShader(PTRITON_DEVICE pD)
+/* After the pixel shader, the rasterizer state or the render targets
+ * change: rebind only when that changes which form of the PS the draw
+ * needs. */
+static void tritonUpdateTirPixelShader(PTRITON_DEVICE pD)
 {
     ID3D11PixelShader *ps = tritonWantedPixelShader(pD);
     if (ps != pD->pSentPS)
@@ -353,11 +355,80 @@ tritonPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD) return;
     pD->pCurrentPS = s;
     /* Always sent: the DXGI blit binds its own PS on the context and has the
      * runtime replay this DDI to restore the app's. */
-    tritonSendPixelShader(pD, tritonWantedPixelShader(pD));
+    ID3D11DeviceContext4_PSSetShader(pD->pCtx, s ? s->u.pPS : NULL, NULL, 0);
+}
+
+/* The entry points after which the form of the PS a draw needs may have
+ * changed, for a device whose host asks for the coverage patch: each is
+ * the plain entry point and then the rebind.  A device whose host does not
+ * ask has the plain ones in its table and runs none of this. */
+static void
+tritonWaTirAfterPsBind(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
+    pD->pSentPS = s ? s->u.pPS : NULL;
+    tritonUpdateTirPixelShader(pD);
+}
+
+static void APIENTRY
+tritonWaTirPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    tritonPsSetShader(hDevice, hShader);
+    tritonWaTirAfterPsBind(hDevice, hShader);
+}
+
+void APIENTRY tritonPsSetShaderWithIfaces(D3D10DDI_HDEVICE, D3D10DDI_HSHADER,
+                                          UINT, const UINT *,
+                                          const D3D11DDIARG_POINTERDATA *);
+
+static void APIENTRY
+tritonWaTirPsSetShaderWithIfaces(D3D10DDI_HDEVICE hDevice,
+                                 D3D10DDI_HSHADER hShader,
+                                 UINT NumClassInstances, const UINT *pIfaces,
+                                 const D3D11DDIARG_POINTERDATA *pPtrs)
+{
+    tritonPsSetShaderWithIfaces(hDevice, hShader, NumClassInstances, pIfaces,
+                                pPtrs);
+    tritonWaTirAfterPsBind(hDevice, hShader);
+}
+
+static void APIENTRY
+tritonWaTirSetRasterizerState(D3D10DDI_HDEVICE hDevice,
+                              D3D10DDI_HRASTERIZERSTATE hState)
+{
+    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
+    tritonSetRasterizerState(hDevice, hState);
+    pD->rsForcedSampleCount = s ? s->ForcedSampleCount : 0;
+    tritonUpdateTirPixelShader(pD);
+}
+
+static void APIENTRY
+tritonWaTirSetRenderTargets(D3D10DDI_HDEVICE hDevice,
+                            const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+                            UINT NumRTVs, UINT ClearSlots,
+                            D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+                            const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
+                            const UINT *pUAVInitialCounts, UINT UAVStartSlot,
+                            UINT NumUAVs, UINT UAVRangeStart,
+                            UINT UAVRangeSize)
+{
+    tritonSetRenderTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV, phUAVs,
+                           pUAVInitialCounts, UAVStartSlot, NumUAVs,
+                           UAVRangeStart, UAVRangeSize);
+    tritonUpdateTirPixelShader((PTRITON_DEVICE)(hDevice.pDrvPrivate));
+}
+
+void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs)
+{
+    pFuncs->pfnPsSetShader        = tritonWaTirPsSetShader;
+    pFuncs->pfnPsSetShaderWithIfaces = tritonWaTirPsSetShaderWithIfaces;
+    pFuncs->pfnSetRasterizerState = tritonWaTirSetRasterizerState;
+    pFuncs->pfnSetRenderTargets   = tritonWaTirSetRenderTargets;
 }
 
 void APIENTRY

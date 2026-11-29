@@ -74,7 +74,12 @@ struct triton_hc12_options11 {
     BOOL AtomicInt64OnDescriptorHeapResourceSupported;
 };
 
+/* NPT_HOST_BACKEND_* (npt_workaround.h) as a word for the log. */
+const char *tritonHostBackendName(UINT backend);
+
 struct triton_host_caps12 {
+    /* The host's D3D12 back end, NPT_HOST_BACKEND_*. */
+    UINT backend;
     /* A host device answered; `have` says which features returned S_OK.
      * A feature the host rejects (E_INVALIDARG = no case in its switch)
      * is absent, so the handler keeps its zero fill for that field. */
@@ -122,6 +127,8 @@ enum {
 };
 
 struct triton_host_caps11 {
+    /* The host's D3D11 back end, NPT_HOST_BACKEND_*. */
+    UINT backend;
     BOOL probed;
     UINT have;
     D3D_FEATURE_LEVEL featureLevel;

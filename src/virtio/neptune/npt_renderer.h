@@ -359,6 +359,9 @@ struct npt_adapter_probe {
    bool host_ok;
    /* NPT_CAPSET_CAP_* bits from the host capset. */
    uint32_t caps_flags;
+   /* NPT_HOST_BACKEND_* from the host capset. */
+   uint32_t backend_d3d11;
+   uint32_t backend_d3d12;
 };
 
 const struct npt_adapter_probe *

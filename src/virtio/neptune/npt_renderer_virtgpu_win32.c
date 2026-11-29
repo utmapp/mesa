@@ -28,6 +28,7 @@
  * own (the frame queue), so they never stand in front of a sync command.
  */
 
+#include "npt_workaround.h"
 #include "npt_renderer.h"
 
 #include "npt_env.h"
@@ -560,6 +561,8 @@ npt_adapter_probe_impl(void)
       g_adapter_probe.wddm2 = true;
       g_adapter_probe.host_ok = true;
       g_adapter_probe.caps_flags = capset.caps_flags;
+      g_adapter_probe.backend_d3d11 = capset.backend_d3d11;
+      g_adapter_probe.backend_d3d12 = capset.backend_d3d12;
    }
 
    npt_vgw32_destroy(&gpu->base);
@@ -571,6 +574,14 @@ npt_adapter_probe(void)
    static _Atomic int state;
    NPT_CALL_ONCE(state, npt_adapter_probe_impl());
    return &g_adapter_probe;
+}
+
+uint32_t
+npt_host_backend(void)
+{
+   const struct npt_adapter_probe *probe = npt_adapter_probe();
+   return (probe->backend_d3d11 & 0xffu) |
+          ((probe->backend_d3d12 & 0xffu) << 8);
 }
 
 struct npt_renderer *

@@ -22,6 +22,7 @@
 #include "tritonPresent.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
+#include "npt_workaround.h"
 
 /* Statically linked from src/virtio/neptune/npt_entry_d3d11.c.  The
  * function pulls in the protocol-generated COM machinery internally;
@@ -1044,6 +1045,16 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
     p->pNptDevice = npt_device_ref_of_wrapper(p->pDev);
+
+    /* What the host asks the driver to do for its backend, latched for the
+     * device.  The coverage patch for target-independent rasterization
+     * lives behind three entry points of its own, which a device whose
+     * host does not ask for it never has: every WDDM 2 table begins as the
+     * 2.0 one. */
+    p->waTirCoverage = (npt_host_workaround_flags() &
+                        NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR) != 0;
+    if (p->waTirCoverage)
+        tritonWaTirInstall(pArgs->pWDDM2_0DeviceFuncs);
     TR_LOG("CreateDevice: got Neptune device, requested level 0x%x, host level 0x%x",
            (unsigned)requested, (unsigned)hostLevel);
 
@@ -1315,9 +1326,24 @@ static HRESULT APIENTRY tritonGetCaps(D3D10DDI_HADAPTER hAdapter,
          * at, capped at 11.1: the 12_x pipeline levels are D3D12's. */
         UINT hostFL = (UINT)hc->featureLevel;
         UINT top = 0;
-        TRITON_CAP_HOST("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel", top,
-                        hc->probed,
-                        hostFL > (UINT)D3D_FEATURE_LEVEL_11_1 ? (UINT)D3D_FEATURE_LEVEL_11_1 : hostFL);
+        /* 11.1 requires target-independent rasterization.  The host either
+         * does it (the capset's D3D11_TIR) or asks for the coverage patch
+         * which stands in for it (a workaround flag); a host which says
+         * neither, as every host before the two bits, gets 11.0. */
+        struct triton_adapter_probe tirProbe;
+        tritonSharedBridgeAdapterProbe(&tirProbe);
+        const BOOL tir =
+            (tirProbe.caps_flags & TRITON_HOSTCAP_D3D11_TIR) ||
+            (npt_host_workaround_flags() &
+             NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR);
+        if (hc->probed && hostFL > (UINT)D3D_FEATURE_LEVEL_11_0 && !tir)
+            TRITON_CAP_FIXED("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel",
+                             top, TRUE, hostFL, (UINT)D3D_FEATURE_LEVEL_11_0,
+                             "no target-independent rasterization on this host");
+        else
+            TRITON_CAP_HOST("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel", top,
+                            hc->probed,
+                            hostFL > (UINT)D3D_FEATURE_LEVEL_11_1 ? (UINT)D3D_FEATURE_LEVEL_11_1 : hostFL);
         pCaps->Caps = D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0);
         if (top >= (UINT)D3D_FEATURE_LEVEL_10_1)
             pCaps->Caps |= D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1);

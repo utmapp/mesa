@@ -19,12 +19,31 @@
  * headers and pulling in the neptune protocol here would redefine DXGI_FORMAT
  * et al.  Each bit names a shader/cap patch the guest applies ONLY when the bit
  * is set; a backend that needs none leaves them all clear.  These compensate for
- * a specific host backend's defects, not general correctness. */
+ * a specific host backend's defects, not general correctness.
+ *
+ * NPT_WA_FLAGS_PRESENT is not one of them: it marks the ring's word as
+ * written by the host, and is not part of the flags the host reports. */
 #define NPT_WA_FLAGS_PRESENT                     (1u << 31) /* host wrote the word */
 #define NPT_WA_WIDEN_SCALAR_VS_INPUT_MASK        (1u << 0)  /* scalar .x IA VS input -> .xy */
 #define NPT_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT  (1u << 1)  /* VS ISGN comp type from bound format */
 #define NPT_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT  (1u << 2)  /* dcl_input_ps noperspective -> linear */
-#define NPT_WA_SYNTHESIZE_IO_SIGNATURE_FROM_SHDR (1u << 3)  /* empty GS ISGN/OSGN from SHDR DCLs */
+#define NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR  (1u << 3)  /* PS vCoverage = the forced count's mask */
+
+/* Which D3D implementation the host has behind an API, as its capset says
+ * (host: VIRGL_RENDERER_CAPSET_NEPTUNE_BACKEND_* in neptune_hw.h, matched
+ * by review).  Unknown is what a host predating the field reports: what is
+ * done for one back end's sake is then done as for any. */
+#define NPT_HOST_BACKEND_UNKNOWN      0u
+#define NPT_HOST_BACKEND_D3DMETAL     1u
+#define NPT_HOST_BACKEND_DXMT         2u
+#define NPT_HOST_BACKEND_DXVK         3u
+#define NPT_HOST_BACKEND_VKD3D_PROTON 4u
+
+/* The host's back ends, D3D11's in the low byte and D3D12's in the next.
+ * From the adapter's capset, so it answers before any device exists. */
+uint32_t npt_host_backend(void);
+#define NPT_HOST_BACKEND_D3D11(w) ((w) & 0xffu)
+#define NPT_HOST_BACKEND_D3D12(w) (((w) >> 8) & 0xffu)
 
 /* Fixed byte offset within every ring blob's header (head@0, tail@64,
  * status@128, buffer@192) at which the host writes the workaround-flags word.

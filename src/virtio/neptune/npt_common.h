@@ -151,7 +151,12 @@ struct npt_capset {
    /* NPT_CAPSET_CAP_* bits.  Hosts predating the field zero the whole
     * struct, so a clear bit always means "not supported". */
    uint32_t caps_flags;
-   uint32_t pad[13];
+   /* NPT_HOST_BACKEND_* (npt_workaround.h): the D3D implementation behind
+    * each API.  The words were padding, so a host predating them says 0,
+    * unknown. */
+   uint32_t backend_d3d11;
+   uint32_t backend_d3d12;
+   uint32_t pad[11];
 };
 
 /* The host has a D3D12 backend; D3D12CreateDevice
@@ -159,12 +164,12 @@ struct npt_capset {
  * back to D3D11 themselves). */
 #define NPT_CAPSET_CAP_D3D12 (1u << 0)
 
-/* Backend-capability bits (host: neptune_hw.h, matched by review).  All
- * five vary by backend; Triton folds them into adapter-scope cap
+/* Backend-capability bits (host: neptune_hw.h, matched by review).  They
+ * vary by backend; Triton folds them into adapter-scope cap
  * answers through its own TRITON_HOSTCAP_* mirror.  A clear bit always
  * means "not supported" (old hosts zero the struct). */
 #define NPT_CAPSET_CAP_TBDR                      (1u << 1)
-#define NPT_CAPSET_CAP_MSAA_RTV_FORCED_SC1       (1u << 2)
+/* Bit 2 is reserved. */
 #define NPT_CAPSET_CAP_EXTENDED_RESOURCE_SHARING (1u << 3)
 #define NPT_CAPSET_CAP_MAP_DEFAULT_BUFFERS       (1u << 4)
 #define NPT_CAPSET_CAP_SHADER_CACHE              (1u << 5)
@@ -175,6 +180,11 @@ struct npt_capset {
  * buffer (RESOURCE_BIND_D3D11_BUFFER_SHMEM): a Map of such a buffer
  * writes the bytes the GPU reads, with no host copy. */
 #define NPT_CAPSET_CAP_D3D11_EXTERNAL_BUFFERS    (1u << 7)
+
+/* The D3D11 backend rasterizes at a rasterizer state's ForcedSampleCount
+ * with single-sample targets (target-independent rasterization) by itself,
+ * so nothing needs NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR. */
+#define NPT_CAPSET_CAP_D3D11_TIR                 (1u << 8)
 
 #ifdef __WINE__
 void npt_log_impl(const char *fmt, ...);

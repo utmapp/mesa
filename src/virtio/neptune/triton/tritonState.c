@@ -301,8 +301,6 @@ tritonSetRasterizerState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRASTERIZERSTATE hSt
     PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
     ID3D11DeviceContext4_RSSetState(
         pD->pCtx, s ? (ID3D11RasterizerState *)s->pState : NULL);
-    pD->rsForcedSampleCount = s ? s->ForcedSampleCount : 0;
-    tritonUpdateTirPixelShader(pD);
 }
 
 /* ---------- Sampler ---------- */

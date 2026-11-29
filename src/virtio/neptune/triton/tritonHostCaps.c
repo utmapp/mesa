@@ -17,7 +17,20 @@
 #include "triton_log.h"
 #include "tritonHostCaps.h"
 
+#include "npt_workaround.h"
 #include <stdio.h>
+
+const char *
+tritonHostBackendName(UINT backend)
+{
+    switch (backend) {
+    case NPT_HOST_BACKEND_D3DMETAL:     return "d3dmetal";
+    case NPT_HOST_BACKEND_DXMT:         return "dxmt";
+    case NPT_HOST_BACKEND_DXVK:         return "dxvk";
+    case NPT_HOST_BACKEND_VKD3D_PROTON: return "vkd3d-proton";
+    default:                            return "unknown";
+    }
+}
 
 /* Statically linked from npt_entry_d3d12.c / npt_entry_d3d11.c. */
 HRESULT
@@ -52,6 +65,8 @@ BOOL
 tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device14 **ppDev)
 {
     memset(s, 0, sizeof(*s));
+    s->backend = NPT_HOST_BACKEND_D3D12(npt_host_backend());
+    TR_LOG("caps[d3d12] host backend=%s", tritonHostBackendName(s->backend));
     *ppDev = NULL;
 
     LARGE_INTEGER t0;
@@ -148,6 +163,8 @@ tritonHostCaps11Snapshot(struct triton_host_caps11 *s, ID3D11Device **ppDev,
                          ID3D11DeviceContext **ppCtx)
 {
     memset(s, 0, sizeof(*s));
+    s->backend = NPT_HOST_BACKEND_D3D11(npt_host_backend());
+    TR_LOG("caps[d3d11] host backend=%s", tritonHostBackendName(s->backend));
     *ppDev = NULL;
     *ppCtx = NULL;
 

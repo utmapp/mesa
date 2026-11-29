@@ -30,12 +30,13 @@ extern "C" {
  * together).  A clear bit always means "not supported". */
 #define TRITON_HOSTCAP_D3D12                     (1u << 0)
 #define TRITON_HOSTCAP_TBDR                      (1u << 1)
-#define TRITON_HOSTCAP_MSAA_RTV_FORCED_SC1       (1u << 2)
 #define TRITON_HOSTCAP_EXTENDED_RESOURCE_SHARING (1u << 3)
 #define TRITON_HOSTCAP_MAP_DEFAULT_BUFFERS       (1u << 4)
 #define TRITON_HOSTCAP_SHADER_CACHE              (1u << 5)
 /* Host D3D12 backend consumes DXIL containers (SM 6.x) directly. */
 #define TRITON_HOSTCAP_DXIL                      (1u << 6)
+/* The host does target-independent rasterization by itself. */
+#define TRITON_HOSTCAP_D3D11_TIR                 (1u << 8)
 /* Adapter-scope capability probe for DDI version selection (mirror of
  * the transport's npt_adapter_probe; caps_flags carries NPT_CAPSET_CAP_*
  * bits).  Runs a one-shot D3DKMT probe on first call and latches the
@@ -45,6 +46,8 @@ struct triton_adapter_probe {
    bool wddm2;
    bool host_ok;
    uint32_t caps_flags;
+   /* npt_host_backend(): NPT_HOST_BACKEND_D3D11() / _D3D12() of it. */
+   uint32_t backend;
    /* NPT_DEBUG policy bits, resolved here so the Triton TUs need not
     * reach the npt env machinery. */
    bool wddm2_0_only;
