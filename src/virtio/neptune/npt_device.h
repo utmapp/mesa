@@ -92,7 +92,7 @@ struct npt_device {
    /*
     * Multi-ring toggle: per-thread TLS rings for non-DC/SC traffic
     * AND the shared DC/SC instance ring.  Off => everything funnels
-    * to primary.  Set once in npt_device_create from NPT_PERF_MULTI_RING.
+    * to primary.  Always off (npt_device_create).
     */
    bool multi_ring_enabled;
 

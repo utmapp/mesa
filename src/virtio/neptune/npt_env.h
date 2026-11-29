@@ -18,9 +18,6 @@
 #include "util/macros.h"
 
 enum npt_perf {
-   /* Opt-in: multi-ring on D3D11 is not the default. */
-   NPT_PERF_MULTI_RING               = 1ull << 0,
-
    NPT_PERF_NO_FENCE_FEEDBACK        = 1ull << 1,
 };
 
@@ -48,9 +45,9 @@ enum npt_debug {
     * without a rebuild. */
    NPT_DEBUG_WDDM2_0_ONLY            = 1ull << 5,
 
-   /* Report D3D12 command lists whose recording migrates between threads.
-    * Under NPT_PERF=multi_ring that splits one list's recording across
-    * TLS rings, so the host decodes it out of order. */
+   /* Report D3D12 command lists whose recording migrates between threads
+    * (with per-thread rings, which npt_device no longer turns on, that would
+    * split one list's recording across rings). */
    NPT_DEBUG_D3D12_LIST_MIGRATION    = 1ull << 6,
 
    /* Drop the cross-queue submission ordering the D3D12 queues impose on

@@ -13,7 +13,6 @@
 struct npt_env npt_env;
 
 static const struct debug_control npt_perf_options[] = {
-   { "multi_ring",               NPT_PERF_MULTI_RING },
    { "no_fence_feedback",        NPT_PERF_NO_FENCE_FEEDBACK },
    { NULL, 0 },
 };

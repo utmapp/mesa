@@ -378,8 +378,11 @@ npt_device_create_on(struct npt_renderer *renderer, bool is_private)
                          memory_order_relaxed);
    atomic_store_explicit(&dev->dc_sc_ring_refs, 0, memory_order_relaxed);
 
-   /* Cached so per-call sites can branch without re-reading the env. */
-   dev->multi_ring_enabled = NPT_PERF(MULTI_RING);
+   /* One ring per device.  The per-thread rings (NPT_PERF=multi_ring, gone)
+    * measured +0.3% Time Spy GT1 and -5% presentloop against one ring, and
+    * their ring handoff had a leak and a use-after-free; nothing turns them
+    * on any more. */
+   dev->multi_ring_enabled = false;
 
    struct npt_ring_layout layout;
    const uint32_t primary_size = dev->multi_ring_enabled
