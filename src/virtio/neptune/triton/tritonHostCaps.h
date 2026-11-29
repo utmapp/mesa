@@ -103,7 +103,7 @@ struct triton_host_caps12 {
  * Returns FALSE (out->probed == FALSE) when the host device cannot be
  * created; the handlers then report zero fill. */
 BOOL tritonHostCaps12Snapshot(struct triton_host_caps12 *out,
-                              ID3D12Device **ppDev);
+                              ID3D12Device14 **ppDev);
 
 /* ---------- D3D11 ---------- */
 

@@ -443,7 +443,7 @@ t12SerializeAndCreateRootSignature(PTRITON12_DEVICE p, UINT nodeMask,
                (int)vdesc->Version, (unsigned long)hr,
                err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "?");
     if (SUCCEEDED(hr) && blob)
-        hr = ID3D12Device_CreateRootSignature(
+        hr = ID3D12Device14_CreateRootSignature(
             p->pDev, nodeMask, ID3D10Blob_GetBufferPointer(blob),
             ID3D10Blob_GetBufferSize(blob), &IID_ID3D12RootSignature,
             (void **)&rs->pRS);
@@ -614,7 +614,7 @@ t12StreamPut(unsigned char *buf, SIZE_T *off,
 /* A graphics PSO the graphics-desc form cannot carry -- mesh/amplification
  * stages, or the depth-bounds enable that lives only in
  * D3D12_DEPTH_STENCIL_DESC1 -- goes to the host as a subobject stream
- * (ID3D12Device2::CreatePipelineState) built from the same assembled desc.
+ * (CreatePipelineState) built from the same assembled desc.
  * With ms set the mesh stages replace the vertex stages. */
 static HRESULT
 t12CreateStreamPipelineState(PTRITON12_DEVICE p,
@@ -682,17 +682,11 @@ t12CreateStreamPipelineState(PTRITON12_DEVICE p,
 #undef PUT_SHADER
 #undef PUT
 
-    ID3D12Device2 *dev2 = NULL;
-    HRESULT hr = ID3D12Device_QueryInterface(p->pDev, &IID_ID3D12Device2,
-                                             (void **)&dev2);
-    if (FAILED(hr))
-        return hr;
     D3D12_PIPELINE_STATE_STREAM_DESC sd;
     sd.SizeInBytes = off;
     sd.pPipelineStateSubobjectStream = buf;
-    hr = ID3D12Device2_CreatePipelineState(dev2, &sd, &IID_ID3D12PipelineState,
-                                           (void **)&pso->pPSO);
-    ID3D12Device2_Release(dev2);
+    HRESULT hr = ID3D12Device14_CreatePipelineState(
+        p->pDev, &sd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
     TR_LOG_HR(hr, "12.CreatePipelineState(stream): mesh=%d bounds=%d rts=%u "
            "stream=%zu -> 0x%08lx", (int)(ms != NULL), (int)depthBounds,
            gd->NumRenderTargets, (size_t)off, (unsigned long)hr);
@@ -789,7 +783,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         cd.pRootSignature = triton12RootSig(pArgs->hRootSignature);
         cd.CS.pShaderBytecode = cs->pDxbc;
         cd.CS.BytecodeLength  = cs->cbDxbc;
-        hr = ID3D12Device_CreateComputePipelineState(
+        hr = ID3D12Device14_CreateComputePipelineState(
             p->pDev, &cd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
         TR_LOG_HR(hr, "12.CreatePipelineState(compute) -> 0x%08lx", (unsigned long)hr);
         return hr;
@@ -993,7 +987,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     if (depthBounds) {
         hr = t12CreateStreamPipelineState(p, &gd, NULL, NULL, TRUE, pso);
     } else {
-        hr = ID3D12Device_CreateGraphicsPipelineState(
+        hr = ID3D12Device14_CreateGraphicsPipelineState(
             p->pDev, &gd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
         TR_LOG_HR(hr, "12.CreatePipelineState(graphics): rts=%u rtv0=%d dsv=%d "
                "samples=%u forced=%u -> 0x%08lx",

@@ -36,27 +36,6 @@ t12ListApiType(D3D12DDI_COMMAND_LIST_TYPE Type,
     return D3D12_COMMAND_LIST_TYPE_DIRECT;
 }
 
-enum { T12_LIST1, T12_LIST2, T12_LIST6 };
-
-static void *
-t12ListIface(PTRITON12_LIST l, UINT which)
-{
-    static const IID *const iids[] = {
-        &IID_ID3D12GraphicsCommandList1,
-        &IID_ID3D12GraphicsCommandList2,
-        &IID_ID3D12GraphicsCommandList6,
-    };
-    if (!l || !l->pList)
-        return NULL;
-    if (!(l->IfaceTried & (1u << which))) {
-        l->IfaceTried |= 1u << which;
-        if (FAILED(ID3D12GraphicsCommandList_QueryInterface(
-                l->pList, iids[which], &l->pIface[which])))
-            l->pIface[which] = NULL;
-    }
-    return l->pIface[which];
-}
-
 /* Hand the runtime the list's dispatch table (direct or bundle), captured
  * in pfnFillDDITable. */
 static void
@@ -102,7 +81,7 @@ t12CreateCommandAllocator(D3D12DDI_HDEVICE hDevice,
     PTRITON12_ALLOCATOR a =
         (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
     memset(a, 0, sizeof(*a));
-    HRESULT hr = ID3D12Device_CreateCommandAllocator(
+    HRESULT hr = ID3D12Device14_CreateCommandAllocator(
         p->pDev, t12ListApiType(pArgs->Type, pArgs->QueueFlags),
         &IID_ID3D12CommandAllocator, (void **)&a->pAlloc);
     TR_LOG_HR(hr, "12.CreateCommandAllocator: type=%d qflags=0x%x -> 0x%08lx",
@@ -193,7 +172,7 @@ t12PoolAllocator(PTRITON12_DEVICE p, PTRITON12_POOL pool,
 {
     const UINT i = t12PoolIndex(type);
     if (!pool->pAlloc[i]) {
-        HRESULT hr = ID3D12Device_CreateCommandAllocator(
+        HRESULT hr = ID3D12Device14_CreateCommandAllocator(
             p->pDev, type, &IID_ID3D12CommandAllocator,
             (void **)&pool->pAlloc[i]);
         TR_LOG_HR(hr, "12.CommandPool: allocator for type %d -> 0x%08lx", (int)type,
@@ -267,9 +246,9 @@ t12CreateCommandList(D3D12DDI_HDEVICE hDevice,
     l->pDev = p;
     l->hRTList = pArgs->hRTCommandList;
 
-    HRESULT hr = ID3D12Device_CreateCommandList(
+    HRESULT hr = ID3D12Device14_CreateCommandList(
         p->pDev, 0, t12ListApiType(pArgs->Type, pArgs->QueueFlags), a->pAlloc,
-        NULL, &IID_ID3D12GraphicsCommandList, (void **)&l->pList);
+        NULL, &IID_ID3D12GraphicsCommandList10, (void **)&l->pList);
     TR_LOG_HR(hr, "12.CreateCommandList: type=%d qflags=0x%x -> 0x%08lx",
            (int)pArgs->Type, (unsigned)pArgs->QueueFlags, (unsigned long)hr);
     if (FAILED(hr))
@@ -344,7 +323,7 @@ t12CreateCommandList0040(D3D12DDI_HDEVICE hDevice,
     HRESULT hr;
     EnterCriticalSection(&p->ScratchLock);
     if (!p->pScratchAlloc[si]) {
-        HRESULT ahr = ID3D12Device_CreateCommandAllocator(
+        HRESULT ahr = ID3D12Device14_CreateCommandAllocator(
             p->pDev, type, &IID_ID3D12CommandAllocator,
             (void **)&p->pScratchAlloc[si]);
         if (FAILED(ahr))
@@ -354,11 +333,11 @@ t12CreateCommandList0040(D3D12DDI_HDEVICE hDevice,
         LeaveCriticalSection(&p->ScratchLock);
         return E_OUTOFMEMORY;
     }
-    hr = ID3D12Device_CreateCommandList(
+    hr = ID3D12Device14_CreateCommandList(
         p->pDev, 0, type, p->pScratchAlloc[si], NULL,
-        &IID_ID3D12GraphicsCommandList, (void **)&l->pList);
+        &IID_ID3D12GraphicsCommandList10, (void **)&l->pList);
     if (SUCCEEDED(hr)) {
-        ID3D12GraphicsCommandList_Close(l->pList);
+        ID3D12GraphicsCommandList10_Close(l->pList);
         p->ScratchUsers[si]++;
         p->ScratchCreated[si]++;
         l->ScratchPoolPlus1 = si + 1;
@@ -396,7 +375,7 @@ t12ResetCommandList0040(D3D12DDI_HCOMMANDLIST hList,
         return;
     l->RecordTid = GetCurrentThreadId();
     l->AwaitingReset = FALSE;
-    HRESULT hr = ID3D12GraphicsCommandList_Reset(l->pList, alloc, NULL);
+    HRESULT hr = ID3D12GraphicsCommandList10_Reset(l->pList, alloc, NULL);
     TR_LOG_HOT("12.ResetCommandList(0040) -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
         t12ListError(l, "ResetCommandList(0040)", hr);
@@ -411,14 +390,8 @@ t12DestroyCommandList(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDLIST hList)
     (void)hDevice;
     if (!l)
         return;
-    for (UINT i = 0; i < ARRAYSIZE(l->pIface); i++) {
-        if (l->pIface[i])
-            IUnknown_Release((IUnknown *)l->pIface[i]);
-        l->pIface[i] = NULL;
-    }
-    l->IfaceTried = 0;
     if (l->pList) {
-        ID3D12GraphicsCommandList_Release(l->pList);
+        ID3D12GraphicsCommandList10_Release(l->pList);
         l->pList = NULL;
     }
     t12ScratchRelease(l->pDev, l);
@@ -441,7 +414,7 @@ t12CloseCommandList(D3D12DDI_HCOMMANDLIST hList)
         return;
     }
     t12ListStampTid(l);
-    HRESULT hr = ID3D12GraphicsCommandList_Close(l->pList);
+    HRESULT hr = ID3D12GraphicsCommandList10_Close(l->pList);
     TR_LOG_HOT("12.CloseCommandList -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
         t12ListError(l, "CloseCommandList", hr);
@@ -455,7 +428,7 @@ t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
     PTRITON12_ALLOCATOR a =
         (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
     l->RecordTid = GetCurrentThreadId();
-    HRESULT hr = ID3D12GraphicsCommandList_Reset(l->pList, a->pAlloc, NULL);
+    HRESULT hr = ID3D12GraphicsCommandList10_Reset(l->pList, a->pAlloc, NULL);
     TR_LOG_HOT("12.ResetCommandList -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
         t12ListError(l, "ResetCommandList", hr);
@@ -471,7 +444,7 @@ t12CopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
         (PTRITON12_RESOURCE)Dst.BaseAddress.UMD.hResource.pDrvPrivate;
     PTRITON12_RESOURCE src =
         (PTRITON12_RESOURCE)Src.BaseAddress.UMD.hResource.pDrvPrivate;
-    ID3D12GraphicsCommandList_CopyBufferRegion(
+    ID3D12GraphicsCommandList10_CopyBufferRegion(
         l->pList, dst->pResource, Dst.BaseAddress.UMD.Offset,
         src->pResource, Src.BaseAddress.UMD.Offset, SrcBytes);
 }
@@ -490,20 +463,19 @@ t12AtomicCopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
         (PTRITON12_RESOURCE)Dst.BaseAddress.UMD.hResource.pDrvPrivate;
     PTRITON12_RESOURCE src =
         (PTRITON12_RESOURCE)Src.BaseAddress.UMD.hResource.pDrvPrivate;
-    ID3D12GraphicsCommandList1 *l1 = t12ListIface(l, T12_LIST1);
-    if (!l1 || (SrcBytes != 4 && SrcBytes != 8)) {
-        ID3D12GraphicsCommandList_CopyBufferRegion(
+    if (SrcBytes != 4 && SrcBytes != 8) {
+        ID3D12GraphicsCommandList10_CopyBufferRegion(
             l->pList, dst->pResource, Dst.BaseAddress.UMD.Offset,
             src->pResource, Src.BaseAddress.UMD.Offset, SrcBytes);
         return;
     }
     if (SrcBytes == 8)
-        ID3D12GraphicsCommandList1_AtomicCopyBufferUINT64(
-            l1, dst->pResource, Dst.BaseAddress.UMD.Offset,
+        ID3D12GraphicsCommandList10_AtomicCopyBufferUINT64(
+            l->pList, dst->pResource, Dst.BaseAddress.UMD.Offset,
             src->pResource, Src.BaseAddress.UMD.Offset, 0, NULL, NULL);
     else
-        ID3D12GraphicsCommandList1_AtomicCopyBufferUINT(
-            l1, dst->pResource, Dst.BaseAddress.UMD.Offset,
+        ID3D12GraphicsCommandList10_AtomicCopyBufferUINT(
+            l->pList, dst->pResource, Dst.BaseAddress.UMD.Offset,
             src->pResource, Src.BaseAddress.UMD.Offset, 0, NULL, NULL);
 }
 
@@ -521,7 +493,7 @@ t12ResourceBarrier(D3D12DDI_HCOMMANDLIST hList, UINT Count,
     UINT n = 0;
     for (UINT i = 0; i < Count; i++) {
         if (n == ARRAYSIZE(bar)) {
-            ID3D12GraphicsCommandList_ResourceBarrier(l->pList, n, bar);
+            ID3D12GraphicsCommandList10_ResourceBarrier(l->pList, n, bar);
             n = 0;
         }
         const D3D12DDIARG_RESOURCE_BARRIER_0022 *b = &pBarriers[i];
@@ -586,7 +558,7 @@ t12ResourceBarrier(D3D12DDI_HCOMMANDLIST hList, UINT Count,
         }
     }
     if (n)
-        ID3D12GraphicsCommandList_ResourceBarrier(l->pList, n, bar);
+        ID3D12GraphicsCommandList10_ResourceBarrier(l->pList, n, bar);
 }
 
 /* ---------- command signatures (ExecuteIndirect) ----------
@@ -632,7 +604,7 @@ t12CreateCommandSignature(D3D12DDI_HDEVICE hDevice,
     d.NodeMask = 0;
 
     ID3D12RootSignature *rs = triton12RootSig(pArgs->hRootSignature);
-    HRESULT hr = ID3D12Device_CreateCommandSignature(
+    HRESULT hr = ID3D12Device14_CreateCommandSignature(
         p->pDev, &d, rs, &IID_ID3D12CommandSignature, (void **)&s->pSig);
     TR_LOG_HR(hr, "12.CreateCommandSignature: stride=%u nargs=%u rs=%p -> 0x%08lx",
            pArgs->ByteStride, pArgs->NumArgumentDescs, (void *)rs,
@@ -674,7 +646,7 @@ t12ExecuteIndirect(D3D12DDI_HCOMMANDLIST hList,
         CountBuffer.BaseAddress.UMD.hResource.pDrvPrivate;
     if (!s || !s->pSig || !arg || !arg->pResource)
         return;
-    ID3D12GraphicsCommandList_ExecuteIndirect(
+    ID3D12GraphicsCommandList10_ExecuteIndirect(
         l->pList, s->pSig, MaxCommandCount, arg->pResource,
         ArgumentBuffer.BaseAddress.UMD.Offset,
         (cnt && cnt->pResource) ? cnt->pResource : NULL,
@@ -745,7 +717,7 @@ t12SetDescriptorHeaps(D3D12DDI_HCOMMANDLIST hList, UINT Num,
             heaps[n++] = h->pHeap;
     }
     if (n)
-        ID3D12GraphicsCommandList_SetDescriptorHeaps(l->pList, n, heaps);
+        ID3D12GraphicsCommandList10_SetDescriptorHeaps(l->pList, n, heaps);
 }
 
 static VOID APIENTRY
@@ -767,7 +739,7 @@ t12OMSetRenderTargets(D3D12DDI_HCOMMANDLIST hList, UINT Num,
         rts[i].ptr = (SIZE_T)pRTs[SingleHandle ? 0 : i].ptr;
     if (pDSV)
         dsv.ptr = (SIZE_T)pDSV->ptr;
-    ID3D12GraphicsCommandList_OMSetRenderTargets(
+    ID3D12GraphicsCommandList10_OMSetRenderTargets(
         l->pList, n, (n && pRTs) ? rts : NULL, SingleHandle,
         pDSV ? &dsv : NULL);
 }
@@ -830,7 +802,7 @@ t12CopyTextureRegion(D3D12DDI_HCOMMANDLIST hList,
     t12CopyLocation(pSrc, SrcPlaced, &src);
     if (!dst.pResource || !src.pResource)
         return;
-    ID3D12GraphicsCommandList_CopyTextureRegion(
+    ID3D12GraphicsCommandList10_CopyTextureRegion(
         l->pList, &dst, DstX, DstY, DstZ, &src, (const D3D12_BOX *)pSrcBox);
 }
 
@@ -865,7 +837,7 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
 
     if (r->TiledHost) {
         /* Sparsely backed on the host: it owns the tile addressing. */
-        ID3D12GraphicsCommandList_CopyTiles(
+        ID3D12GraphicsCommandList10_CopyTiles(
             l->pList, r->pResource,
             (const D3D12_TILED_RESOURCE_COORDINATE *)pStart,
             (const D3D12_TILE_REGION_SIZE *)pSize, b->pResource,
@@ -884,11 +856,11 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
         UINT64 resOff = (UINT64)pStart->X * T12_TILE_BYTES;
         UINT64 bytes = (UINT64)pSize->NumTiles * T12_TILE_BYTES;
         if (toResource)
-            ID3D12GraphicsCommandList_CopyBufferRegion(
+            ID3D12GraphicsCommandList10_CopyBufferRegion(
                 l->pList, r->pResource, resOff, b->pResource,
                 BufferStartOffsetInBytes, bytes);
         else
-            ID3D12GraphicsCommandList_CopyBufferRegion(
+            ID3D12GraphicsCommandList10_CopyBufferRegion(
                 l->pList, b->pResource, BufferStartOffsetInBytes,
                 r->pResource, resOff, bytes);
         return;
@@ -955,11 +927,11 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
         buf.PlacedFootprint.Footprint.RowPitch = tile.RowBytes;
 
         if (toResource) {
-            ID3D12GraphicsCommandList_CopyTextureRegion(
+            ID3D12GraphicsCommandList10_CopyTextureRegion(
                 l->pList, &tex, x0, y0, 0, &buf, NULL);
         } else {
             D3D12_BOX box = {x0, y0, 0, x0 + cw, y0 + ch, 1};
-            ID3D12GraphicsCommandList_CopyTextureRegion(
+            ID3D12GraphicsCommandList10_CopyTextureRegion(
                 l->pList, &buf, 0, 0, 0, &tex, &box);
         }
 
@@ -988,7 +960,7 @@ t12DiscardResource(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hResource,
     region.pRects = pArgs ? (const D3D12_RECT *)pArgs->pRects : NULL;
     region.FirstSubresource = pArgs ? pArgs->FirstSubresource : 0;
     region.NumSubresources = pArgs ? pArgs->NumSubresources : 1;
-    ID3D12GraphicsCommandList_DiscardResource(l->pList, r->pResource,
+    ID3D12GraphicsCommandList10_DiscardResource(l->pList, r->pResource,
                                               pArgs ? &region : NULL);
 }
 
@@ -1020,7 +992,7 @@ t12CreateQueryHeap(D3D12DDI_HDEVICE hDevice,
     desc.Type = (D3D12_QUERY_HEAP_TYPE)pArgs->Type;
     desc.Count = pArgs->Count;
     desc.NodeMask = 0;
-    HRESULT hr = ID3D12Device_CreateQueryHeap(
+    HRESULT hr = ID3D12Device14_CreateQueryHeap(
         p->pDev, &desc, &IID_ID3D12QueryHeap, (void **)&q->pHeap);
     TR_LOG_HR(hr, "12.CreateQueryHeap: type=%d n=%u -> 0x%08lx",
            (int)pArgs->Type, pArgs->Count, (unsigned long)hr);
@@ -1061,9 +1033,7 @@ triton12InstallQueryDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
 static VOID APIENTRY
 t12OMSetDepthBounds(D3D12DDI_HCOMMANDLIST hList, FLOAT Min, FLOAT Max)
 {
-    ID3D12GraphicsCommandList1 *l1 = t12ListIface(t12List(hList), T12_LIST1);
-    if (l1)
-        ID3D12GraphicsCommandList1_OMSetDepthBounds(l1, Min, Max);
+    ID3D12GraphicsCommandList10_OMSetDepthBounds(t12List(hList)->pList, Min, Max);
 }
 
 static VOID APIENTRY
@@ -1072,15 +1042,12 @@ t12SetSamplePositions(D3D12DDI_HCOMMANDLIST hList, UINT NumSamplesPerPixel,
 {
     /* D3D12DDI_SAMPLE_POSITION and D3D12_SAMPLE_POSITION are both
      * {INT8 X; INT8 Y}, so the array passes through unchanged. */
-    ID3D12GraphicsCommandList1 *l1 = t12ListIface(t12List(hList), T12_LIST1);
-    if (!l1)
-        return;
     TR_LOG_HOT("12.SetSamplePositions: samples=%u pixels=%u first=(%d,%d)",
            NumSamplesPerPixel, NumPixels,
            (NumSamplesPerPixel && NumPixels && pPositions) ? pPositions[0].X : 0,
            (NumSamplesPerPixel && NumPixels && pPositions) ? pPositions[0].Y : 0);
-    ID3D12GraphicsCommandList1_SetSamplePositions(
-        l1, NumSamplesPerPixel, NumPixels,
+    ID3D12GraphicsCommandList10_SetSamplePositions(
+        t12List(hList)->pList, NumSamplesPerPixel, NumPixels,
         (D3D12_SAMPLE_POSITION *)pPositions);
 }
 
@@ -1099,22 +1066,14 @@ t12ResourceResolveSubresourceRegion(D3D12DDI_HCOMMANDLIST hList,
         return;
     TR_LOG_HOT("12.ResolveSubresourceRegion: dst=%p sub=%u (%u,%u) src=%p sub=%u fmt=%d mode=%d",
            (void *)d, DstSub, DstX, DstY, (void *)src, SrcSub, (int)Format, (int)Mode);
-    ID3D12GraphicsCommandList1 *l1 = t12ListIface(l, T12_LIST1);
-    if (l1) {
-        D3D12_RECT rc;
-        if (pSrcRect) {
-            rc.left = pSrcRect->left; rc.top = pSrcRect->top;
-            rc.right = pSrcRect->right; rc.bottom = pSrcRect->bottom;
-        }
-        ID3D12GraphicsCommandList1_ResolveSubresourceRegion(
-            l1, d->pResource, DstSub, DstX, DstY, src->pResource,
-            SrcSub, pSrcRect ? &rc : NULL, Format, (D3D12_RESOLVE_MODE)Mode);
-    } else {
-        /* No region variant on the host list: whole-subresource resolve
-         * is the nearest the backend offers. */
-        ID3D12GraphicsCommandList_ResolveSubresource(
-            l->pList, d->pResource, DstSub, src->pResource, SrcSub, Format);
+    D3D12_RECT rc;
+    if (pSrcRect) {
+        rc.left = pSrcRect->left; rc.top = pSrcRect->top;
+        rc.right = pSrcRect->right; rc.bottom = pSrcRect->bottom;
     }
+    ID3D12GraphicsCommandList10_ResolveSubresourceRegion(
+        l->pList, d->pResource, DstSub, DstX, DstY, src->pResource,
+        SrcSub, pSrcRect ? &rc : NULL, Format, (D3D12_RESOLVE_MODE)Mode);
 }
 
 static VOID APIENTRY
@@ -1141,25 +1100,10 @@ t12WriteBufferImmediate(D3D12DDI_HCOMMANDLIST hList, UINT Count,
     PTRITON12_LIST l = t12List(hList);
     if (!Count || !pParams)
         return;
-    ID3D12GraphicsCommandList2 *l2 = t12ListIface(l, T12_LIST2);
-    if (l2) {
-        static LONG once;
-        if (!InterlockedExchange(&once, 1))
-            TR_LOG("12.WriteBufferImmediate: forwarding to the host "
-                   "(count=%u mode0=%u)", Count,
-                   pModes ? (unsigned)pModes[0] : 0u);
-        ID3D12GraphicsCommandList2_WriteBufferImmediate(
-            l2, Count,
-            (const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER *)pParams,
-            (const D3D12_WRITEBUFFERIMMEDIATE_MODE *)pModes);
-    } else {
-        /* OPTIONS reports the host's queue support, so dropping the
-         * writes here is silent data loss.  Say so once. */
-        static LONG qiFail;
-        if (!InterlockedExchange(&qiFail, 1))
-            TR_LOG("12.WriteBufferImmediate: host list has no "
-                   "ID3D12GraphicsCommandList2 -- writes DROPPED");
-    }
+    ID3D12GraphicsCommandList10_WriteBufferImmediate(
+        l->pList, Count,
+        (const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER *)pParams,
+        (const D3D12_WRITEBUFFERIMMEDIATE_MODE *)pModes);
 }
 
 static VOID APIENTRY
@@ -1374,9 +1318,7 @@ t12ImplicitShaderCacheControl(D3D12DDI_HDEVICE hDevice,
 static VOID APIENTRY
 t12DispatchMesh(D3D12DDI_HCOMMANDLIST hList, UINT x, UINT y, UINT z)
 {
-    ID3D12GraphicsCommandList6 *l6 = t12ListIface(t12List(hList), T12_LIST6);
-    if (l6)
-        ID3D12GraphicsCommandList6_DispatchMesh(l6, x, y, z);
+    ID3D12GraphicsCommandList10_DispatchMesh(t12List(hList)->pList, x, y, z);
 }
 
 void

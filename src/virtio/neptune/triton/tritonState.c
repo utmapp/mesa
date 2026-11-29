@@ -191,8 +191,7 @@ tritonDestroyDepthStencilState(D3D10DDI_HDEVICE hDev, D3D10DDI_HDEPTHSTENCILSTAT
 /* ---------- Rasterizer ----------
  * All three DDI desc generations (10.0 in the 11.0 table, 11.1, WDDM 2.0)
  * are widened to the WDDM 2.0 desc and created through one path,
- * ID3D11Device3::CreateRasterizerState2; the result is stored as the base
- * pointer. */
+ * ID3D11Device3::CreateRasterizerState2. */
 
 static void
 tritonCreateRasterizerCommon(PTRITON_DEVICE pD, PTRITON_RASTERIZERSTATE s,
@@ -216,9 +215,7 @@ tritonCreateRasterizerCommon(PTRITON_DEVICE pD, PTRITON_RASTERIZERSTATE s,
     d.ConservativeRaster    = (D3D11_CONSERVATIVE_RASTERIZATION_MODE)
                               a->ConservativeRasterizationMode;
 
-    ID3D11RasterizerState2 *pState2 = NULL;
-    HRESULT hr = ID3D11Device5_CreateRasterizerState2(pD->pDev, &d, &pState2);
-    s->pState = (ID3D11RasterizerState1 *)pState2;
+    HRESULT hr = ID3D11Device5_CreateRasterizerState2(pD->pDev, &d, &s->pState);
     if (FAILED(hr) || !s->pState) {
         TR_LOG("CreateRasterizerState: failed 0x%08lx", hr);
         s->pState = NULL;
@@ -294,7 +291,7 @@ void APIENTRY
 tritonDestroyRasterizerState(D3D10DDI_HDEVICE hDev, D3D10DDI_HRASTERIZERSTATE hState)
 {
     PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
-    if (s && s->pState) { ID3D11RasterizerState1_Release(s->pState); s->pState = NULL; }
+    if (s && s->pState) { ID3D11RasterizerState2_Release(s->pState); s->pState = NULL; }
 }
 
 void APIENTRY

@@ -407,7 +407,7 @@ typedef struct TRITON_DEPTHSTENCILSTATE {
 } TRITON_DEPTHSTENCILSTATE, *PTRITON_DEPTHSTENCILSTATE;
 
 typedef struct TRITON_RASTERIZERSTATE {
-    ID3D11RasterizerState1       *pState;
+    ID3D11RasterizerState2       *pState;
     UINT                          ForcedSampleCount;
 } TRITON_RASTERIZERSTATE, *PTRITON_RASTERIZERSTATE;
 

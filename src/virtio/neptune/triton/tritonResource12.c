@@ -250,7 +250,7 @@ triton12CreateCompanion(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     cd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     cd.SampleDesc.Count = 1;
     cd.SampleDesc.Quality = 0;
-    HRESULT hr = ID3D12Device_CreateCommittedResource(
+    HRESULT hr = ID3D12Device14_CreateCommittedResource(
         p->pDev, props, hf, &cd, D3D12_RESOURCE_STATE_COMMON, NULL,
         &IID_ID3D12Resource, (void **)&r->pCompanion);
     if (FAILED(hr) || !r->pCompanion) {
@@ -388,10 +388,10 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                             pHeapDesc->Alignment == 0x400000ull)
                                ? pHeapDesc->Alignment : 0;
             hd.Flags = D3D12_HEAP_FLAG_NONE;
-            HRESULT hhr = ID3D12Device_CreateHeap(
+            HRESULT hhr = ID3D12Device14_CreateHeap(
                 p->pDev, &hd, &IID_ID3D12Heap, (void **)&h->pHeap);
             if (SUCCEEDED(hhr)) {
-                hhr = ID3D12Device_CreatePlacedResource(
+                hhr = ID3D12Device14_CreatePlacedResource(
                     p->pDev, h->pHeap, 0, &desc,
                     (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
                     pClear, &IID_ID3D12Resource, (void **)&r->pResource);
@@ -416,7 +416,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                    (unsigned long)hhr);
         }
 
-        HRESULT hr = ID3D12Device_CreateCommittedResource(
+        HRESULT hr = ID3D12Device14_CreateCommittedResource(
             p->pDev, &props, hf, &desc,
             (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
             pClear, &IID_ID3D12Resource, (void **)&r->pResource);
@@ -450,7 +450,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                     hf = D3D12_HEAP_FLAG_ALLOW_DISPLAY |
                          D3D12_HEAP_FLAG_SHARED |
                          (D3D12_HEAP_FLAGS)0x40000000u;
-                    hr = ID3D12Device_CreateCommittedResource(
+                    hr = ID3D12Device14_CreateCommittedResource(
                         p->pDev, &props, hf, &desc,
                         (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
                         pClear, &IID_ID3D12Resource, (void **)&r->pResource);
@@ -486,7 +486,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                           pHeapDesc->Alignment == 0x400000ull)
                              ? pHeapDesc->Alignment : 0;
         desc.Flags = t12StandaloneHeapFlags(pHeapDesc);
-        HRESULT hr = ID3D12Device_CreateHeap(
+        HRESULT hr = ID3D12Device14_CreateHeap(
             p->pDev, &desc, &IID_ID3D12Heap, (void **)&h->pHeap);
         if (SUCCEEDED(hr))
             h->Desc = desc;
@@ -534,7 +534,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
              * instead of the textures' virtual size. */
             D3D12_RESOURCE_DESC rdesc = desc;
             rdesc.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
-            hr = ID3D12Device_CreateReservedResource(
+            hr = ID3D12Device14_CreateReservedResource(
                 p->pDev, &rdesc,
                 (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
                 pClear, &IID_ID3D12Resource, (void **)&r->pResource);
@@ -567,7 +567,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
             D3D12_HEAP_PROPERTIES props;
             memset(&props, 0, sizeof(props));
             props.Type = D3D12_HEAP_TYPE_DEFAULT;
-            hr = ID3D12Device_CreateCommittedResource(
+            hr = ID3D12Device14_CreateCommittedResource(
                 p->pDev, &props, D3D12_HEAP_FLAG_NONE, &desc,
                 (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
                 pClear, &IID_ID3D12Resource, (void **)&r->pResource);
@@ -583,7 +583,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         }
         if (base && base->pPlaceHeap) {
             t12UseCpuLayout(p, r, pResDesc, &base->PlaceProps, &desc);
-            hr = ID3D12Device_CreatePlacedResource(
+            hr = ID3D12Device14_CreatePlacedResource(
                 p->pDev, base->pPlaceHeap, off, &desc,
                 (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
                 pClear, &IID_ID3D12Resource, (void **)&r->pResource);
@@ -603,7 +603,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         D3D12_HEAP_PROPERTIES props;
         memset(&props, 0, sizeof(props));
         props.Type = D3D12_HEAP_TYPE_DEFAULT;
-        hr = ID3D12Device_CreateCommittedResource(
+        hr = ID3D12Device14_CreateCommittedResource(
             p->pDev, &props, D3D12_HEAP_FLAG_NONE, &desc,
             (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
             pClear, &IID_ID3D12Resource, (void **)&r->pResource);
@@ -1142,7 +1142,7 @@ t12CreateFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence,
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_FENCE f = (PTRITON12_FENCE)hFence.pDrvPrivate;
     memset(f, 0, sizeof(*f));
-    HRESULT hr = ID3D12Device_CreateFence(
+    HRESULT hr = ID3D12Device14_CreateFence(
         p->pDev, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence,
         (void **)&f->pFence);
     TR_LOG_HR(hr, "12.CreateFence: count=%u -> 0x%08lx",
@@ -1210,7 +1210,26 @@ t12OpenHeapAndResource0043(D3D12DDI_HDEVICE hDevice,
 }
 
 /* _0075 appends SamplerFeedbackMipRegion to the resource desc; sampler
- * feedback is tier 0, so the _0003 prefix the handlers read is all. */
+ * feedback is tier 0, so the _0003 prefix the handlers read is all.  The
+ * casts below rest on that prefix. */
+#define T12_SAME_FIELD(f)                                                    \
+    C_ASSERT(offsetof(D3D12DDIARG_CREATERESOURCE_0075, f) ==                 \
+             offsetof(D3D12DDIARG_CREATERESOURCE_0003, f) &&                 \
+             sizeof(((D3D12DDIARG_CREATERESOURCE_0075 *)0)->f) ==            \
+             sizeof(((D3D12DDIARG_CREATERESOURCE_0003 *)0)->f))
+T12_SAME_FIELD(ReuseBufferGPUVA);
+T12_SAME_FIELD(ResourceType);
+T12_SAME_FIELD(Width);
+T12_SAME_FIELD(Height);
+T12_SAME_FIELD(DepthOrArraySize);
+T12_SAME_FIELD(MipLevels);
+T12_SAME_FIELD(Format);
+T12_SAME_FIELD(SampleDesc);
+T12_SAME_FIELD(Layout);
+T12_SAME_FIELD(Flags);
+T12_SAME_FIELD(InitialResourceState);
+T12_SAME_FIELD(pRowMajorLayout);
+#undef T12_SAME_FIELD
 static D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
 t12CalcPrivateHeapAndResourceSizes0075(D3D12DDI_HDEVICE hDevice,
                                        const D3D12DDIARG_CREATEHEAP_0001 *pHeap,

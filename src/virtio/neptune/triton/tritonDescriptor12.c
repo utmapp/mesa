@@ -48,7 +48,7 @@ t12CreateDescriptorHeap(D3D12DDI_HDEVICE hDevice,
                             : D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     desc.NodeMask       = 0;
 
-    HRESULT hr = ID3D12Device_CreateDescriptorHeap(
+    HRESULT hr = ID3D12Device14_CreateDescriptorHeap(
         p->pDev, &desc, &IID_ID3D12DescriptorHeap, (void **)&h->pHeap);
     TR_LOG_HR(hr, "12.CreateDescriptorHeap: type=%d n=%u ddiflags=0x%x -> 0x%08lx",
            (int)pArgs->Type, pArgs->NumDescriptors, (unsigned)pArgs->Flags,
@@ -75,7 +75,7 @@ t12GetDescriptorSizeInBytes(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     /* Answered from the guest-side increment cache after first fetch. */
-    return ID3D12Device_GetDescriptorHandleIncrementSize(
+    return ID3D12Device14_GetDescriptorHandleIncrementSize(
         p->pDev, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
 }
 
@@ -211,7 +211,7 @@ t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
     /* A NULL resource is a null view, which is how an app clears a heap
      * slot.  It must still be written: skipping it leaves the slot naming
      * whatever it named before, which may since have been destroyed. */
-    ID3D12Device_CreateRenderTargetView(p->pDev, r ? r->pResource : NULL,
+    ID3D12Device14_CreateRenderTargetView(p->pDev, r ? r->pResource : NULL,
                                         &vd, dst);
 }
 
@@ -305,7 +305,7 @@ t12CreateShaderResourceView(D3D12DDI_HDEVICE hDevice,
         }
         break;
     }
-    ID3D12Device_CreateShaderResourceView(
+    ID3D12Device14_CreateShaderResourceView(
         p->pDev, r ? r->pResource : NULL, &vd, dst);
 }
 
@@ -322,7 +322,7 @@ t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
     D3D12_CONSTANT_BUFFER_VIEW_DESC vd;
     vd.BufferLocation = pDesc->BufferLocation; /* host VA, verbatim */
     vd.SizeInBytes = pDesc->SizeInBytes;
-    ID3D12Device_CreateConstantBufferView(p->pDev, &vd, dst);
+    ID3D12Device14_CreateConstantBufferView(p->pDev, &vd, dst);
 }
 
 static VOID APIENTRY
@@ -348,7 +348,7 @@ t12CreateSampler(D3D12DDI_HDEVICE hDevice,
     memcpy(vd.BorderColor, sd->BorderColor, sizeof(vd.BorderColor));
     vd.MinLOD = sd->MinLOD;
     vd.MaxLOD = sd->MaxLOD;
-    ID3D12Device_CreateSampler(p->pDev, &vd, dst);
+    ID3D12Device14_CreateSampler(p->pDev, &vd, dst);
 }
 
 static VOID APIENTRY
@@ -411,7 +411,7 @@ t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
         }
         break;
     }
-    ID3D12Device_CreateUnorderedAccessView(
+    ID3D12Device14_CreateUnorderedAccessView(
         p->pDev, r ? r->pResource : NULL, counter, &vd, dst);
 }
 
@@ -472,7 +472,7 @@ t12CreateDepthStencilView(D3D12DDI_HDEVICE hDevice,
         break;
     }
     /* NULL resource is a null view, as for render targets above. */
-    ID3D12Device_CreateDepthStencilView(p->pDev, r ? r->pResource : NULL,
+    ID3D12Device14_CreateDepthStencilView(p->pDev, r ? r->pResource : NULL,
                                         &vd, dst);
 }
 
@@ -487,7 +487,7 @@ t12CopyDescriptors(D3D12DDI_HDEVICE hDevice, UINT NumDest,
     PTRITON12_DEVICE p = triton12Device(hDevice);
     /* Handles are host values -- forward arrays verbatim (layout-identical
      * 8-byte structs). */
-    ID3D12Device_CopyDescriptors(
+    ID3D12Device14_CopyDescriptors(
         p->pDev, NumDest, (const D3D12_CPU_DESCRIPTOR_HANDLE *)pDestStarts,
         pDestSizes, NumSrc, (const D3D12_CPU_DESCRIPTOR_HANDLE *)pSrcStarts,
         pSrcSizes, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
@@ -503,7 +503,7 @@ t12CopyDescriptorsSimple(D3D12DDI_HDEVICE hDevice, UINT Num,
     D3D12_CPU_DESCRIPTOR_HANDLE d, sh;
     d.ptr = (SIZE_T)Dest.ptr;
     sh.ptr = (SIZE_T)Src.ptr;
-    ID3D12Device_CopyDescriptorsSimple(
+    ID3D12Device14_CopyDescriptorsSimple(
         p->pDev, Num, d, sh, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
 }
 

@@ -47,7 +47,7 @@ typedef struct TRITON12_ADAPTER
      * the process's own transport up until CloseAdapter, which a later
      * adapter's snapshot reuses: releasing it at once made each D3D12
      * device creation ~85 ms slower (D3DMetal). */
-    ID3D12Device           *pCapsDev;
+    ID3D12Device14           *pCapsDev;
     /* Whether a texture on a CPU-visible custom heap can be given a CPU
      * address: the host backend takes the ROW_MAJOR layout, the only one
      * with one (npt_d3d12_host_takes_row_major_texture).  Probed with the
@@ -91,7 +91,7 @@ typedef struct TRITON12_DEVICE
     /* Neptune COM wrappers (host-side ID3D12Device behind the wrapper
      * vtbl layer).  Populated by tritonCreateDevice12 via
      * npt_d3d12_create_device_internal. */
-    ID3D12Device                *pDev;
+    ID3D12Device14                *pDev;
     /* As TRITON_DEVICE.pNptDevice. */
     struct npt_device           *pNptDevice;
     /* Host TiledResourcesTier (D3D12_OPTIONS on the inner device),
@@ -364,7 +364,7 @@ typedef struct TRITON12_QUEUE
 #define TRITON12_COPY_RING 4
     ID3D12CommandAllocator      *pCopyAlloc[TRITON12_COPY_RING];
     UINT64                       CopyAllocValue[TRITON12_COPY_RING];
-    ID3D12GraphicsCommandList   *pCopyList;
+    ID3D12GraphicsCommandList10   *pCopyList;
     UINT                         CopyIdx;
     BOOL                         CopyRigDead; /* build failed; don't retry */
 } TRITON12_QUEUE, *PTRITON12_QUEUE;
@@ -425,13 +425,7 @@ typedef struct TRITON12_RECORDER
 
 typedef struct TRITON12_LIST
 {
-    ID3D12GraphicsCommandList   *pList;
-    /* Newer interfaces of pList, resolved on first use (t12ListIface) so
-     * recording entries do not QueryInterface per call.  IfaceTried marks
-     * an index as resolved, NULL included.  A list records on one thread
-     * at a time, so no lock. */
-    void                        *pIface[3];
-    UINT                         IfaceTried;
+    ID3D12GraphicsCommandList10   *pList;
     PTRITON12_DEVICE             pDev;
     /* For pfnSetCommandListErrorCb: a failed Reset or Close is the list's
      * error, which the app gets from Close, not the device's. */

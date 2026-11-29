@@ -305,11 +305,11 @@ t12PollDrain(PTRITON12_QUEUE q, UINT64 v, DWORD timeoutMs)
  * explicitly and returned to PRESENT (COMMON), where the copy path also
  * leaves the source. */
 static void
-t12RecordCompanionFill(ID3D12GraphicsCommandList *list,
+t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
                        PTRITON12_RESOURCE src)
 {
     if (src->Desc.SampleDesc.Count <= 1) {
-        ID3D12GraphicsCommandList_CopyResource(list, src->pCompanion,
+        ID3D12GraphicsCommandList10_CopyResource(list, src->pCompanion,
                                                src->pResource);
         return;
     }
@@ -323,15 +323,15 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList *list,
     b[1] = b[0];
     b[1].Transition.pResource = src->pCompanion;
     b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RESOLVE_DEST;
-    ID3D12GraphicsCommandList_ResourceBarrier(list, 2, b);
-    ID3D12GraphicsCommandList_ResolveSubresource(
+    ID3D12GraphicsCommandList10_ResourceBarrier(list, 2, b);
+    ID3D12GraphicsCommandList10_ResolveSubresource(
         list, src->pCompanion, 0, src->pResource, 0,
         (DXGI_FORMAT)src->Desc.Format);
     b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
     b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
     b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RESOLVE_DEST;
     b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-    ID3D12GraphicsCommandList_ResourceBarrier(list, 2, b);
+    ID3D12GraphicsCommandList10_ResourceBarrier(list, 2, b);
 }
 
 /* ---------- companion present copy ----------
@@ -371,18 +371,18 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
 
     if (!q->pCopyList) {
         for (i = 0; i < TRITON12_COPY_RING; i++) {
-            if (FAILED(ID3D12Device_CreateCommandAllocator(
+            if (FAILED(ID3D12Device14_CreateCommandAllocator(
                     p->pDev, D3D12_COMMAND_LIST_TYPE_DIRECT,
                     &IID_ID3D12CommandAllocator,
                     (void **)&q->pCopyAlloc[i])))
                 break;
         }
         if (i == TRITON12_COPY_RING &&
-            SUCCEEDED(ID3D12Device_CreateCommandList(
+            SUCCEEDED(ID3D12Device14_CreateCommandList(
                 p->pDev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                q->pCopyAlloc[0], NULL, &IID_ID3D12GraphicsCommandList,
+                q->pCopyAlloc[0], NULL, &IID_ID3D12GraphicsCommandList10,
                 (void **)&q->pCopyList)))
-            ID3D12GraphicsCommandList_Close(q->pCopyList);
+            ID3D12GraphicsCommandList10_Close(q->pCopyList);
         if (!q->pCopyList) {
             for (i = 0; i < TRITON12_COPY_RING; i++) {
                 if (q->pCopyAlloc[i]) {
@@ -416,14 +416,14 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
     }
 
     if (FAILED(ID3D12CommandAllocator_Reset(q->pCopyAlloc[idx])) ||
-        FAILED(ID3D12GraphicsCommandList_Reset(q->pCopyList,
+        FAILED(ID3D12GraphicsCommandList10_Reset(q->pCopyList,
                                                q->pCopyAlloc[idx], NULL))) {
         TR_LOG("12.CompanionCopy: list reset FAILED; skipping copy");
         npt_log("companion-copy list reset FAILED");
         return;
     }
     t12RecordCompanionFill(q->pCopyList, src);
-    if (FAILED(ID3D12GraphicsCommandList_Close(q->pCopyList)))
+    if (FAILED(ID3D12GraphicsCommandList10_Close(q->pCopyList)))
         return;
     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)q->pCopyList };
     if (q->HasHwQueue) {
@@ -489,7 +489,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
             D3D12_FEATURE_DATA_FORMAT_SUPPORT fs;
             memset(&fs, 0, sizeof(fs));
             fs.Format = desc.Format;
-            resolvable = SUCCEEDED(ID3D12Device_CheckFeatureSupport(
+            resolvable = SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
                              q->pDev->pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs,
                              sizeof(fs))) &&
                          (fs.Support1 &

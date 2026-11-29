@@ -205,17 +205,52 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
      * kernel device, which is what lets the scheduler order them.  The
      * device the caps snapshot made runs on the process's transport and is
      * not adopted. */
-    ID3D12Device *dev = NULL;
+    ID3D12Device14 *dev = NULL;
     HRESULT hr = npt_d3d12_create_device_ddi(
-        &p->Km.Runtime, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device,
+        &p->Km.Runtime, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device14,
         (void **)&dev);
     if (FAILED(hr) || !dev) {
-        TR_LOG("12.CreateDevice: inner device create failed 0x%08lx",
+        TR_LOG("12.CreateDevice: host has no ID3D12Device14 (0x%08lx)",
                (unsigned long)hr);
         tritonKmDestroy(&p->Km);
         return FAILED(hr) ? hr : E_FAIL;
     }
     TR_LOG("12.CreateDevice: inner Neptune ID3D12Device up (%p)", (void *)dev);
+
+    /* The driver holds a command list as ID3D12GraphicsCommandList10.  A
+     * list is created without waiting for the host's answer, so whether the
+     * host has that interface is asked here, once, of a list made for the
+     * question. */
+    {
+        ID3D12CommandAllocator *alloc = NULL;
+        ID3D12GraphicsCommandList *base = NULL;
+        ID3D12GraphicsCommandList10 *list = NULL;
+        hr = ID3D12Device14_CreateCommandAllocator(
+            dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator,
+            (void **)&alloc);
+        if (SUCCEEDED(hr))
+            hr = ID3D12Device14_CreateCommandList(
+                dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, NULL,
+                &IID_ID3D12GraphicsCommandList, (void **)&base);
+        if (SUCCEEDED(hr)) {
+            hr = ID3D12GraphicsCommandList_QueryInterface(
+                base, &IID_ID3D12GraphicsCommandList10, (void **)&list);
+            ID3D12GraphicsCommandList_Close(base);
+        }
+        if (list)
+            ID3D12GraphicsCommandList10_Release(list);
+        if (base)
+            ID3D12GraphicsCommandList_Release(base);
+        if (alloc)
+            ID3D12CommandAllocator_Release(alloc);
+        if (FAILED(hr)) {
+            TR_LOG("12.CreateDevice: host has no ID3D12GraphicsCommandList10 "
+                   "(0x%08lx)", (unsigned long)hr);
+            ID3D12Device14_Release(dev);
+            tritonKmDestroy(&p->Km);
+            return hr;
+        }
+    }
     p->pDev = dev;
     p->pNptDevice = npt_device_ref_of_wrapper(dev);
     /* Before anything on the device arms an event: the queues' gates get
@@ -230,7 +265,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
         D3D12_FEATURE_DATA_D3D12_OPTIONS opts;
         memset(&opts, 0, sizeof(opts));
         p->HostTiledTier = 0;
-        if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(
+        if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
                 dev, D3D12_FEATURE_D3D12_OPTIONS, &opts, sizeof(opts))))
             p->HostTiledTier = (UINT)opts.TiledResourcesTier;
         TR_LOG("12.CreateDevice: host TiledResourcesTier=%u -> reserved resources %s",
@@ -274,7 +309,7 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
     /* Before the device: the entries hold its children. */
     triton12ShareFini(p);
     if (p->pDev) {
-        ID3D12Device_Release(p->pDev);
+        ID3D12Device14_Release(p->pDev);
         p->pDev = NULL;
     }
     npt_device_unref_runtime_destroyed(p->pNptDevice);
@@ -298,7 +333,7 @@ triton12CloseAdapter(D3D12DDI_HADAPTER hAdapter)
     TR_LOG("12.CloseAdapter");
     if (pAdapter) {
         if (pAdapter->pCapsDev)
-            ID3D12Device_Release(pAdapter->pCapsDev);
+            ID3D12Device14_Release(pAdapter->pCapsDev);
         if (pAdapter->pHostCaps12)
             HeapFree(GetProcessHeap(), 0, pAdapter->pHostCaps12);
         HeapFree(GetProcessHeap(), 0, pAdapter);
@@ -356,7 +391,7 @@ triton12HostCapsInit(PINIT_ONCE once, PVOID param, PVOID *ctx)
         GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s));
     if (!s)
         return TRUE;
-    ID3D12Device *dev = NULL;
+    ID3D12Device14 *dev = NULL;
     tritonHostCaps12Snapshot(s, &dev);
     pAdapter->CpuVisibleTextures =
         dev && npt_d3d12_host_takes_row_major_texture(dev);
@@ -1136,7 +1171,7 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
     q.SampleCount = SampleCount;
     q.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
     q.NumQualityLevels = 0;
-    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(
+    if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
             p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q)))) {
         n = q.NumQualityLevels;
         fromHost = TRUE;
@@ -1158,7 +1193,7 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
         qd.SampleCount = SampleCount;
         qd.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
         qd.NumQualityLevels = 0;
-        if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(
+        if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
                 p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &qd,
                 sizeof(qd))) && qd.NumQualityLevels > n)
             n = qd.NumQualityLevels;
@@ -1195,7 +1230,7 @@ triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
     fs.Format = Format;
     fs.Support1 = 0;
     fs.Support2 = 0;
-    HRESULT hr = ID3D12Device_CheckFeatureSupport(
+    HRESULT hr = ID3D12Device14_CheckFeatureSupport(
         p->pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof(fs));
 
     UINT caps = 0;

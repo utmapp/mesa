@@ -372,7 +372,7 @@ for ddi, api in STAGES:
 # its host list while the runtime records into it.
 # ---------------------------------------------------------------------------
 UNWRAPS12 = [
-    ("D3D12DDI_HCOMMANDLIST", "ID3D12GraphicsCommandList", "TRITON12_LIST", "p->pList", False),
+    ("D3D12DDI_HCOMMANDLIST", "ID3D12GraphicsCommandList10", "TRITON12_LIST", "p->pList", False),
     ("D3D12DDI_HRESOURCE", "ID3D12Resource", "TRITON12_RESOURCE", "p->pResource", True),
     ("D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "TRITON12_QUERYHEAP", "p->pHeap", True),
     # Their driver structures are private to tritonPipeline12.c.
@@ -387,7 +387,7 @@ STRUCTS12 = {
 }
 
 HLIST = ("D3D12DDI_HCOMMANDLIST", "hList")
-LIST = "ID3D12GraphicsCommandList"
+LIST = "ID3D12GraphicsCommandList10"
 # Where a recording thread changes, under NPT_DEBUG=d3d12_list_migration.
 STAMP = ("call", "t12ListStampTid((PTRITON12_LIST)hList.pDrvPrivate)")
 
@@ -536,7 +536,7 @@ FUNCS12 = [
 
     ("ExecuteBundle", [HLIST, ("D3D12DDI_HCOMMANDLIST", "hBundle")],
      [("unwrap", "D3D12DDI_HCOMMANDLIST", LIST, "hBundle", "Bundle"),
-      ("invoke", LIST, "hList", "ExecuteBundle", ["Bundle"])]),
+      ("invoke", LIST, "hList", "ExecuteBundle", ["(ID3D12GraphicsCommandList *)Bundle"])]),
 ]
 
 for kind in ("Compute", "Graphics"):

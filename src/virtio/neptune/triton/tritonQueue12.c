@@ -125,7 +125,7 @@ triton12SerialBatchesOn(PTRITON12_DEVICE p)
             D3D12_COMMAND_QUEUE_DESC desc;
             memset(&desc, 0, sizeof(desc));
             desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-            if (SUCCEEDED(ID3D12Device_CreateCommandQueue(
+            if (SUCCEEDED(ID3D12Device14_CreateCommandQueue(
                     p->pDev, &desc, &IID_ID3D12CommandQueue,
                     (void **)&p->pSerialQueue)))
                 npt_d3d12_queue_roundtrip(p->pSerialQueue);
@@ -156,7 +156,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     memset(&desc, 0, sizeof(desc));
     desc.Type = t12QueueFlagsToApiType(pArgs->QueueFlags);
     desc.Priority = priority;
-    HRESULT hr = ID3D12Device_CreateCommandQueue(
+    HRESULT hr = ID3D12Device14_CreateCommandQueue(
         p->pDev, &desc, &IID_ID3D12CommandQueue, (void **)&q->pQueue);
     TR_LOG_HR(hr, "12.CreateCommandQueue: flags=0x%x priority=%d -> 0x%08lx",
            (unsigned)pArgs->QueueFlags, (int)priority, (unsigned long)hr);
@@ -242,7 +242,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     }
 
     if (q->HasHwQueue) {
-        hr = ID3D12Device_CreateFence(p->pDev, 0, D3D12_FENCE_FLAG_NONE,
+        hr = ID3D12Device14_CreateFence(p->pDev, 0, D3D12_FENCE_FLAG_NONE,
                                       &IID_ID3D12Fence,
                                       (void **)&q->pStartFence);
         if (FAILED(hr)) {
@@ -276,7 +276,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
      * t12ExecuteCommandLists).  A queue whose fences can't be gated would
      * complete every app fence at CPU speed -- fail the create loudly
      * instead. */
-    hr = ID3D12Device_CreateFence(p->pDev, 0, D3D12_FENCE_FLAG_NONE,
+    hr = ID3D12Device14_CreateFence(p->pDev, 0, D3D12_FENCE_FLAG_NONE,
                                   &IID_ID3D12Fence, (void **)&q->pDrainFence);
     if (FAILED(hr)) {
         TR_LOG("12.CreateCommandQueue: drain-fence create FAILED 0x%08lx",
@@ -402,7 +402,7 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
     }
     q->GateRingPlus1 = 0;
     if (q->pCopyList) {
-        ID3D12GraphicsCommandList_Release(q->pCopyList);
+        ID3D12GraphicsCommandList10_Release(q->pCopyList);
         q->pCopyList = NULL;
     }
     for (UINT ci = 0; ci < TRITON12_COPY_RING; ci++) {

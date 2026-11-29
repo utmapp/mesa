@@ -49,7 +49,7 @@ hc_elapsed_ms(const LARGE_INTEGER *t0)
 /* ---------- D3D12 ---------- */
 
 BOOL
-tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device **ppDev)
+tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device14 **ppDev)
 {
     memset(s, 0, sizeof(*s));
     *ppDev = NULL;
@@ -57,9 +57,9 @@ tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device **ppDev)
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
 
-    ID3D12Device *dev = NULL;
+    ID3D12Device14 *dev = NULL;
     HRESULT hr = npt_d3d12_create_device_internal(
-        NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev);
+        NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device14, (void **)&dev);
     if (FAILED(hr) || !dev) {
         TR_LOG("caps[d3d12]: inner device create failed 0x%08lx; "
                "reporting zero fill", (unsigned long)hr);
@@ -71,7 +71,7 @@ tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device **ppDev)
 #define HC12_QUERY(bit, feature, field)                                      \
     do {                                                                     \
         asked++;                                                             \
-        if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(                      \
+        if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(                      \
                 dev, (D3D12_FEATURE)(feature), &s->field, sizeof(s->field))))\
             s->have |= (bit);                                                \
     } while (0)
@@ -105,7 +105,7 @@ tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device **ppDev)
             q.CommandListType = kTypes[i].type;
             q.Priority = D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME;
             asked++;
-            if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(
+            if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
                     dev, D3D12_FEATURE_COMMAND_QUEUE_PRIORITY, &q, sizeof(q)))) {
                 s->have |= TRITON_HC12_QUEUE_PRIORITY;
                 if (q.PriorityForTypeIsSupported)
@@ -122,7 +122,7 @@ tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device **ppDev)
         for (UINT i = 0; i < sizeof(asks) / sizeof(asks[0]); i++) {
             asked++;
             s->shaderModel.HighestShaderModel = (D3D_SHADER_MODEL)asks[i];
-            if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(
+            if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
                     dev, D3D12_FEATURE_SHADER_MODEL, &s->shaderModel,
                     sizeof(s->shaderModel)))) {
                 s->have |= TRITON_HC12_SHADER_MODEL;
