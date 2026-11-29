@@ -36,6 +36,8 @@ libdxil_compiler = static_library(
   'dxil_compiler',
   [files_libdxil_compiler, dxil_nir_algebraic_c, sha1_h],
   include_directories : [inc_include, inc_src],
+  cpp_args : ['-DDXIL_DLL_NAME="@0@"'.format(get_option('microsoft-dxil-dll-name'))] +
+             (get_option('microsoft-dxil-dll-name') != 'DXIL.dll' ? ['-DDXIL_DLL_NAME_IS_OWN'] : []),
   dependencies: [idep_nir_headers, dep_valgrind],
   gnu_symbol_visibility : 'hidden',
 )

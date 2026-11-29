@@ -1,0 +1,158 @@
+@echo off
+setlocal enableextensions enabledelayedexpansion
+rem ===========================================================================
+rem  make-arm64x-wgl.bat - build the ARM64X gallium WGL OpenGL ICD.
+rem
+rem  Like the venus Vulkan ICD (src\virtio\vulkan\tools\make-arm64x-vk.bat),
+rem  the WGL ICD is built twice, for arm64 and arm64ec, and the two builds ship
+rem  behind one ARM64X DLL so that both native ARM64 and ARM64EC / x64-emulated
+rem  OpenGL applications can load it.  opengl32 looks the Drv* entry points up
+rem  with GetProcAddress, so the front DLL is a small loader stub
+rem  (wgl_arm64x_stub.c) rather than a forwarder; each view loads its payload
+rem  from the directory the stub lives in:
+rem
+rem     ARM64 native view --> <name>_arm64.dll  (arm64 build)
+rem     EC view           --> <name>_ec.dll     (arm64ec build)
+rem
+rem  <name> is the base name of the inputs (both must have the same one), so the
+rem  stub takes over the name the ICD was built with (-Dgallium-wgl-dll-name).
+rem
+rem  The deliverable is THREE files that must ship side by side:
+rem     <name>.dll        <- the ARM64X stub (what OpenGLDriverName names)
+rem     <name>_arm64.dll  <- the arm64 build, renamed
+rem     <name>_ec.dll     <- the arm64ec build, renamed
+rem
+rem  Usage:
+rem     make-arm64x-wgl.bat <dll_a> <dll_b> [output_dir]
+rem
+rem     <dll_a> <dll_b>  the two builds of the ICD, in either order
+rem     [output_dir]     where the three files are written (default: .\arm64x)
+rem ===========================================================================
+
+set "SCRIPT_DIR=%~dp0"
+set "SRC_STUB=%SCRIPT_DIR%wgl_arm64x_stub.c"
+
+if "%~1"=="" goto :usage
+if "%~2"=="" goto :usage
+set "DLL_A=%~f1"
+set "DLL_B=%~f2"
+if "%~3"=="" (
+  set "OUT_DIR=%CD%\arm64x"
+) else (
+  set "OUT_DIR=%~f3"
+)
+
+if not exist "%DLL_A%"    ( echo [error] input DLL not found: %DLL_A%& exit /b 1 )
+if not exist "%DLL_B%"    ( echo [error] input DLL not found: %DLL_B%& exit /b 1 )
+if not exist "%SRC_STUB%" ( echo [error] stub source not found: %SRC_STUB%& exit /b 1 )
+for %%F in ("%DLL_A%") do set "NAME=%%~nF"
+for %%F in ("%DLL_B%") do set "NAME_B=%%~nF"
+if /i not "%NAME%"=="%NAME_B%" ( echo [error] the two inputs must have the same base name: %NAME% and %NAME_B%& exit /b 1 )
+
+rem --- Locate VsDevCmd.bat via vswhere. ---------------------------------------
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" set "VSWHERE=%ProgramFiles%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" (
+  echo [error] vswhere.exe not found; is Visual Studio installed?
+  exit /b 1
+)
+set "VSINSTALL="
+for /f "usebackq delims=" %%I in (`"%VSWHERE%" -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath 2^>nul`) do set "VSINSTALL=%%I"
+if not defined VSINSTALL (
+  echo [error] no Visual Studio installation with the ARM64 build tools found.
+  exit /b 1
+)
+set "VSDEVCMD=%VSINSTALL%\Common7\Tools\VsDevCmd.bat"
+if not exist "%VSDEVCMD%" (
+  echo [error] VsDevCmd.bat not found under: %VSINSTALL%
+  exit /b 1
+)
+
+set "HOST_ARCH=x64"
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "HOST_ARCH=arm64"
+if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "HOST_ARCH=arm64"
+
+echo [info] Visual Studio : %VSINSTALL%
+echo [info] host/target    : %HOST_ARCH% -^> arm64x
+echo [info] output dir     : %OUT_DIR%
+
+for %%V in ("%VSWHERE%") do set "PATH=%%~dpV;%PATH%"
+call "%VSDEVCMD%" -arch=arm64 -host_arch=%HOST_ARCH% -startdir=none -no_logo >nul
+if errorlevel 1 (
+  echo [error] VsDevCmd.bat failed to initialize the arm64 environment.
+  exit /b 1
+)
+
+rem --- Route each input to a view by its machine type. -------------------------
+set "NATIVE_INPUT="
+set "EC_INPUT="
+call :classify "%DLL_A%" ROLE_A
+call :classify "%DLL_B%" ROLE_B
+echo [info] %DLL_A% -^> %ROLE_A%
+echo [info] %DLL_B% -^> %ROLE_B%
+if "%ROLE_A%"=="native" if "%ROLE_B%"=="ec"     ( set "NATIVE_INPUT=%DLL_A%" & set "EC_INPUT=%DLL_B%" )
+if "%ROLE_A%"=="ec"     if "%ROLE_B%"=="native" ( set "NATIVE_INPUT=%DLL_B%" & set "EC_INPUT=%DLL_A%" )
+if not defined NATIVE_INPUT (
+  echo [error] expected one arm64 input and one arm64ec input; got '%ROLE_A%' and '%ROLE_B%'.
+  exit /b 1
+)
+
+rem --- Build the stub in a scratch directory. ----------------------------------
+set "WORK=%TEMP%\wgl-arm64x-%RANDOM%%RANDOM%"
+mkdir "%WORK%" 2>nul
+if not exist "%WORK%" ( echo [error] could not create work dir: %WORK%& exit /b 1 )
+
+set "RC=0"
+rem /guard:cf on both compiles and the link: a process with strict Control
+rem Flow Guard refuses to load a DLL that is not a CFG image.
+cl /nologo /c /O2 /MT /W3 /guard:cf /DWGL_PAYLOAD_BASE=L\"%NAME%\" /Fo"%WORK%\stub_arm64.obj" "%SRC_STUB%" || set "RC=1"
+if "%RC%"=="0" cl /nologo /c /O2 /MT /W3 /guard:cf /arm64EC /DWGL_PAYLOAD_BASE=L\"%NAME%\" /Fo"%WORK%\stub_ec.obj" "%SRC_STUB%" || set "RC=1"
+if "%RC%"=="0" link /nologo /dll /machine:arm64x /guard:cf /out:"%WORK%\%NAME%.dll" "%WORK%\stub_arm64.obj" "%WORK%\stub_ec.obj" || set "RC=1"
+if not "%RC%"=="0" (
+  echo [error] building the ARM64X stub failed.
+  rmdir /s /q "%WORK%" 2>nul
+  exit /b 1
+)
+
+if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+copy /y "%WORK%\%NAME%.dll" "%OUT_DIR%\%NAME%.dll" >nul || set "RC=1"
+copy /y "%NATIVE_INPUT%" "%OUT_DIR%\%NAME%_arm64.dll" >nul || set "RC=1"
+copy /y "%EC_INPUT%" "%OUT_DIR%\%NAME%_ec.dll" >nul || set "RC=1"
+rmdir /s /q "%WORK%" 2>nul
+if not "%RC%"=="0" ( echo [error] copying the outputs failed.& exit /b 1 )
+
+dumpbin /nologo /headers "%OUT_DIR%\%NAME%.dll" | findstr /i "machine"
+dumpbin /nologo /exports "%OUT_DIR%\%NAME%.dll" | findstr /i "Drv"
+rem Strict-CFG processes need all three files to be CFG images.
+for %%F in (%NAME% %NAME%_arm64 %NAME%_ec) do (
+  dumpbin /nologo /headers "%OUT_DIR%\%%F.dll" | findstr /i /c:"Control Flow Guard" >nul
+  if errorlevel 1 ( echo [warn] %%F.dll is not a CFG image; strict-CFG processes will not load it ) else ( echo [info] %%F.dll: Control Flow Guard )
+)
+echo [ok] wrote %NAME%.dll, %NAME%_arm64.dll, %NAME%_ec.dll to %OUT_DIR%
+exit /b 0
+
+:usage
+echo usage: %~nx0 ^<dll_a^> ^<dll_b^> [output_dir]
+echo        the arm64 and arm64ec builds of the WGL ICD, in either order
+exit /b 2
+
+rem ---------------------------------------------------------------------------
+rem  :classify <dll> <out_var> - native (AA64), ec (8664), arm64x or unknown
+rem ---------------------------------------------------------------------------
+:classify
+setlocal enabledelayedexpansion
+set "_line="
+for /f "usebackq delims=" %%H in (`dumpbin /nologo /headers "%~1" 2^>nul ^| findstr /i "machine"`) do set "_line=%%H"
+set "_role=unknown"
+echo(!_line! | findstr /i "8664" >nul
+if not errorlevel 1 (
+  set "_role=ec"
+) else (
+  echo(!_line! | findstr /i "AA64" >nul
+  if not errorlevel 1 (
+    echo(!_line! | findstr /i "ARM64X" >nul
+    if not errorlevel 1 ( set "_role=arm64x" ) else ( set "_role=native" )
+  )
+)
+endlocal & set "%~2=%_role%"
+exit /b

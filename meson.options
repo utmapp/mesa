@@ -424,6 +424,16 @@ option(
 )
 
 option(
+  'microsoft-dxil-dll-name',
+  type : 'string',
+  value : 'DXIL.dll',
+  description : 'File name of the DXIL validator that Windows builds look ' +
+                'for next to their own DLL when the default search path ' +
+                'has none. Builds for several architectures that ship in ' +
+                'one directory (a driver package) give each its own name.'
+)
+
+option(
   'spirv-to-dxil',
   type : 'boolean',
   value : false,

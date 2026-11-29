@@ -27,24 +27,17 @@ extern "C" {
 extern IMAGE_DOS_HEADER __ImageBase;
 }
 
-static HMODULE
-load_dxil_mod()
-{
-   /* First, try to load DXIL.dll from the default search-path */
-#if defined(_GAMING_XBOX_SCARLETT)
-   HMODULE mod = LoadLibraryA("dxcompiler_xs.dll");
-#elif defined (_GAMING_XBOX)
-   HMODULE mod = LoadLibraryA("dxcompiler_x.dll");
-#else
-   HMODULE mod = LoadLibraryA("DXIL.dll");
+#ifndef DXIL_DLL_NAME
+#define DXIL_DLL_NAME "DXIL.dll"
 #endif
-   if (mod)
-      return mod;
 
-   /* If that fails, try to load it next to the current module, so we can
-    * ship DXIL.dll next to the GLon12 DLL.
-    */
-
+/* The DXIL validator next to the current module, so it can ship next to the
+ * GLon12 DLL. A driver package holds the builds for several architectures in
+ * one directory, so the file name there is a build option
+ * (microsoft-dxil-dll-name). */
+static HMODULE
+load_dxil_mod_next_to_self()
+{
    char self_path[MAX_PATH];
    uint32_t path_size = GetModuleFileNameA((HINSTANCE)&__ImageBase,
                                            self_path, sizeof(self_path));
@@ -60,12 +53,42 @@ load_dxil_mod()
    }
 
    *(last_slash + 1) = '\0';
-   if (strcat_s(self_path, "DXIL.dll") != 0) {
-      debug_printf("DXIL: Unable to get path to DXIL.dll next to self");
+   if (strcat_s(self_path, DXIL_DLL_NAME) != 0) {
+      debug_printf("DXIL: Unable to get path to " DXIL_DLL_NAME " next to self");
       return NULL;
    }
 
    return LoadLibraryA(self_path);
+}
+
+static HMODULE
+load_dxil_mod()
+{
+#ifdef DXIL_DLL_NAME_IS_OWN
+   /* A build that names its own validator ships it, and should not pick up
+    * whatever DXIL.dll the application has in its own directory instead. */
+   HMODULE own = load_dxil_mod_next_to_self();
+   if (own)
+      return own;
+#endif
+
+   /* First, try to load DXIL.dll from the default search-path */
+#if defined(_GAMING_XBOX_SCARLETT)
+   HMODULE mod = LoadLibraryA("dxcompiler_xs.dll");
+#elif defined (_GAMING_XBOX)
+   HMODULE mod = LoadLibraryA("dxcompiler_x.dll");
+#else
+   HMODULE mod = LoadLibraryA("DXIL.dll");
+#endif
+   if (mod)
+      return mod;
+
+#ifdef DXIL_DLL_NAME_IS_OWN
+   return NULL;
+#else
+   /* If that fails, try to load it next to the current module. */
+   return load_dxil_mod_next_to_self();
+#endif
 }
 
 static IDxcValidator *
