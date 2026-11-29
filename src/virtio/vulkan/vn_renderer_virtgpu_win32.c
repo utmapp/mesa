@@ -671,6 +671,62 @@ virtgpu_bo_export_handle(struct vn_renderer *renderer,
    return (void *)nt_handle;
 }
 
+static inline VkResult
+virtgpu_bo_acquire(struct vn_renderer *renderer, struct vn_renderer_bo *bo_,
+                   uint64_t key, uint32_t timeout)
+{
+   struct virtgpu *gpu = (struct virtgpu *)renderer;
+   struct virtgpu_bo *bo = (struct virtgpu_bo *)bo_;
+
+   assert(bo->bo.keyed_mutex != 0 && bo->bo.legacy_fence != 0);
+
+   NTSTATUS status = wddm_acquire_keyed_mutex(gpu->wddm, &bo->bo, key, timeout);
+   if (status == STATUS_TIMEOUT)
+      return VK_TIMEOUT;
+   if (!NT_SUCCESS(status)) {
+      vn_log(gpu->instance, "failed to acquire keyed mutex: 0x%lx", status);
+      return VK_ERROR_DEVICE_LOST;
+   }
+
+   status = wddm_submit_wait_syncs_to_hw_queue(gpu->wddm, &gpu->hw_queue,
+      1, &bo->bo.legacy_fence, &bo->bo.fence_value);
+   if (!NT_SUCCESS(status)) {
+      vn_log(gpu->instance,
+             "failed to submit wait for keyed mutex: 0x%lx", status);
+      return VK_ERROR_DEVICE_LOST;
+   }
+
+   return VK_SUCCESS;
+}
+
+static inline VkResult
+virtgpu_bo_release(struct vn_renderer *renderer, struct vn_renderer_bo *bo_,
+                   uint64_t key)
+{
+   struct virtgpu *gpu = (struct virtgpu *)renderer;
+   struct virtgpu_bo *bo = (struct virtgpu_bo *)bo_;
+
+   assert(bo->bo.keyed_mutex != 0 && bo->bo.legacy_fence != 0);
+
+   /* wddm_release_keyed_mutex bumps bo->fence_value internally */
+   NTSTATUS status = wddm_release_keyed_mutex(gpu->wddm, &bo->bo, key);
+   if (!NT_SUCCESS(status)) {
+      vn_log(gpu->instance, "failed to release keyed mutex: 0x%lx", status);
+      return VK_ERROR_DEVICE_LOST;
+   }
+
+   status = wddm_submit_signal_syncs_to_hw_queue(gpu->wddm, &gpu->hw_queue,
+      1, &bo->bo.legacy_fence, &bo->bo.fence_value,
+      /* rewind */ false, /* signal_at_submission */ false);
+   if (!NT_SUCCESS(status)) {
+      vn_log(gpu->instance,
+             "failed to submit signal for keyed mutex: 0x%lx", status);
+      return VK_ERROR_DEVICE_LOST;
+   }
+
+   return VK_SUCCESS;
+}
+
 static VkResult
 virtgpu_bo_query_info(struct vn_renderer *renderer,
                       struct vn_renderer_bo *bo_,
@@ -1258,6 +1314,7 @@ virtgpu_init_renderer_info(struct virtgpu *gpu)
    info->max_timeline_count = gpu->max_timeline_count;
 
    info->has_guest_vram = false;
+   info->has_keyed_mutex = true;
 
    struct wddm_luid luid = wddm_device_get_luid(gpu->wddm);
    STATIC_ASSERT(sizeof(luid) == VK_LUID_SIZE);
@@ -1330,6 +1387,8 @@ virtgpu_init(struct virtgpu *gpu)
    gpu->base.bo_ops.create_from_device_memory =
       virtgpu_bo_create_from_device_memory;
    gpu->base.bo_ops.create_from_handle = virtgpu_bo_create_from_handle;
+   gpu->base.bo_ops.acquire = virtgpu_bo_acquire;
+   gpu->base.bo_ops.release = virtgpu_bo_release;
    gpu->base.bo_ops.query_info = virtgpu_bo_query_info;
    gpu->base.bo_ops.export_handle = virtgpu_bo_export_handle;
    gpu->base.bo_ops.destroy = virtgpu_bo_destroy;
