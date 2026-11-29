@@ -134,12 +134,11 @@ typedef struct TRITON_DEVICE {
     D3D10DDI_HRTCORELAYER                            hRTCoreLayer;
     const D3D11DDI_CORELAYER_DEVICECALLBACKS        *pUMCallbacks;
 
-    /* Kernel context for present submission, created lazily via
-     * KTCallbacks.pfnCreateContextCb on the first primary-create or present
-     * (tritonPresentEnsureKernelContext). pfnPresentCb (recorded from
+    /* Kernel context for present submission, created with the device
+     * (tritonPresentCreateKernelContext). pfnPresentCb (recorded from
      * DXGIBaseDDI.pDXGIBaseCallbacks) consumes it to reach the KMD's
-     * DxgkDdiPresent / DxgkDdiSetVidPnSourceAddress. NULL until created:
-     * present is then unavailable but rendering still works. */
+     * DxgkDdiPresent / DxgkDdiSetVidPnSourceAddress. NULL when the create
+     * failed: present is then unavailable but rendering still works. */
     HANDLE                                           hKMContext;
     PFNDDXGIDDI_PRESENTCB                            pfnPresentCb;
 
@@ -271,8 +270,7 @@ typedef struct TRITON_DEVICE {
 
 static inline void tritonSetError(PTRITON_DEVICE pD, HRESULT hr)
 {
-    if (pD && pD->pUMCallbacks && pD->pUMCallbacks->pfnSetErrorCb)
-        pD->pUMCallbacks->pfnSetErrorCb(pD->hRTCoreLayer, hr);
+    pD->pUMCallbacks->pfnSetErrorCb(pD->hRTCoreLayer, hr);
 }
 
 /* The transport lost its host (its worker died): the runtime removes the
@@ -280,7 +278,7 @@ static inline void tritonSetError(PTRITON_DEVICE pD, HRESULT hr)
  * timeouts against a device which is gone.  TRUE when it was lost. */
 static inline BOOL tritonReportLost(PTRITON_DEVICE pD)
 {
-    if (!pD || !npt_device_lost(pD->pNptDevice))
+    if (!npt_device_lost(pD->pNptDevice))
         return FALSE;
     tritonSetError(pD, D3DDDIERR_DEVICEREMOVED);
     return TRUE;

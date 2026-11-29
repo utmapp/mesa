@@ -127,9 +127,6 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
                          const DXGI_DDI_PRIMARY_DESC *pPrimary)
 {
     const BOOL primary = pPrimary != NULL;
-    if (!pD->KTCallbacks.pfnAllocateCb)
-        return FALSE;
-
     TRITON_KM_SHARED_DESC d;
     memset(&d, 0, sizeof(d));
     d.Width          = r->Width;
@@ -287,8 +284,6 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
             tritonSetCreateError(pD, E_INVALIDARG);
             return;
         }
-        tritonPresentEnsureKernelContext(pD);
-
         /* Shared textures reject *_SRGB and TYPELESS formats; primaries
          * for SRGB backbuffers must be created with the UNORM base
          * (gamma is applied through SRGB views, which dxvk permits on
@@ -523,7 +518,7 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
 
     /* Exporter: the KM allocation owns the virtio blob; deallocating it
      * unrefs the host resource once every opener has closed. */
-    if (r->AllocMinted && pD && pD->KTCallbacks.pfnDeallocateCb) {
+    if (r->AllocMinted) {
         /* The allocation was minted against the runtime resource
          * (ALLOCATE.hResource, tritonRegisterSharedBlob), and the runtime
          * refuses to free those by HandleList (E_INVALIDARG; they stayed
@@ -558,7 +553,7 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
      * opener lets go instead of when this process exits (#20).
      * D3DDDICB_DEALLOCATE: a non-NULL hResource releases the resource's
      * associated allocations; NumAllocations and HandleList are ignored. */
-    if (r->IsOpened && pD && pD->KTCallbacks.pfnDeallocateCb) {
+    if (r->IsOpened) {
         D3DDDICB_DEALLOCATE da;
         memset(&da, 0, sizeof(da));
         da.hResource = r->hRTResource.handle;

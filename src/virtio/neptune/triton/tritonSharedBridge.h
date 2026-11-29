@@ -47,7 +47,6 @@ struct triton_adapter_probe {
    uint32_t caps_flags;
    /* NPT_DEBUG policy bits, resolved here so the Triton TUs need not
     * reach the npt env machinery. */
-   bool no_wddm2_ddi;
    bool wddm2_0_only;
 };
 

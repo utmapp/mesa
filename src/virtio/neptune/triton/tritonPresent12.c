@@ -48,23 +48,21 @@ triton12DeallocateKM(PTRITON12_DEVICE p, HANDLE hRTResource,
 {
     if (!p || !phAllocation || !*phAllocation)
         return;
-    if (p->pUMCallbacks && p->pUMCallbacks->pfnDeallocateCb) {
-        /* D3DDDICB_DEALLOCATE: a non-NULL hResource releases the
-         * allocations associated with that resource (NumAllocations and
-         * HandleList are ignored); HandleList is for allocations minted
-         * without one, which this driver never makes. */
-        D3D12DDICB_DEALLOCATE_0022 da;
-        memset(&da, 0, sizeof(da));
-        da.hResource = hRTResource;
-        if (!hRTResource) {
-            da.NumAllocations = 1;
-            da.HandleList     = phAllocation;
-        }
-        HRESULT hr = p->pUMCallbacks->pfnDeallocateCb(p->hRTDevice, &da);
-        if (FAILED(hr))
-            TR_LOG("12.dealloc: pfnDeallocateCb(alloc=0x%x res=%p) failed 0x%08lx",
-                   *phAllocation, hRTResource, (unsigned long)hr);
+    /* D3DDDICB_DEALLOCATE: a non-NULL hResource releases the allocations
+     * associated with that resource (NumAllocations and HandleList are
+     * ignored); HandleList is for allocations minted without one, which
+     * this driver never makes. */
+    D3D12DDICB_DEALLOCATE_0022 da;
+    memset(&da, 0, sizeof(da));
+    da.hResource = hRTResource;
+    if (!hRTResource) {
+        da.NumAllocations = 1;
+        da.HandleList     = phAllocation;
     }
+    HRESULT hr = p->pUMCallbacks->pfnDeallocateCb(p->hRTDevice, &da);
+    if (FAILED(hr))
+        TR_LOG("12.dealloc: pfnDeallocateCb(alloc=0x%x res=%p) failed 0x%08lx",
+               *phAllocation, hRTResource, (unsigned long)hr);
     *phAllocation = 0;
 }
 
@@ -76,7 +74,7 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
      * allocation rides the corelayer callback instead. */
     if (!pSurf)
         pSurf = r->pResource;
-    if (!p->pUMCallbacks || !p->pUMCallbacks->pfnAllocateCb || !pSurf)
+    if (!pSurf)
         return FALSE;
 
     TRITON_KM_SHARED_DESC d;
@@ -170,9 +168,6 @@ triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource,
 {
     if (!p || !hRTResource)
         return 0;
-    if (!p->pUMCallbacks || !p->pUMCallbacks->pfnAllocateCb)
-        return 0;
-
     /* A blob without memory: the kernel driver makes an allocation which
      * exists for dxgkrnl only, with no resource on the host and nothing on
      * the wire.  One page of the segment's address space is the whole cost;

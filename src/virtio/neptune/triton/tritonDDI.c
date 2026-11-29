@@ -14,6 +14,7 @@
 #include "triton.h"
 #include "tritonDdiGen.h"
 #include "triton_log.h"
+#include "tritonCallbacks.h"
 /* npt_log for the DestroyDevice drain timeout: unbuffered WriteFile, so the
  * report survives a run with no debugger attached and output redirected. */
 #include "npt_common.h"
@@ -774,7 +775,7 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     /* Tear down the present kernel context before the device goes away, under
      * the HCONTEXT-domain lock (see kmCtxLock in triton.h) so it cannot run
      * against a pfnPresentCb on the same handle. */
-    if (p->hKMContext && p->KTCallbacks.pfnDestroyContextCb) {
+    if (p->hKMContext) {
         D3DDDICB_DESTROYCONTEXT dc;
         memset(&dc, 0, sizeof(dc));
         dc.hContext = p->hKMContext;
@@ -832,6 +833,93 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
 
 /* ---------- pfnCreateDevice ---------- */
 
+/* The runtime callbacks the D3D10/11 driver calls (tritonCallbacks.h), by
+ * the table they are in.  In the comments, the first version of the table
+ * which has the callback. */
+#define KT(f) TRITON_REQUIRED_CALLBACK(D3DDDI_DEVICECALLBACKS, f)
+static const struct triton_required_callback kTritonKTCallbacks[] = {
+    KT(pfnAllocateCb),                                /* base */
+    KT(pfnDeallocateCb),
+    KT(pfnQueryResidencyCb),
+    KT(pfnEscapeCb),
+    KT(pfnSetDisplayModeCb),
+    KT(pfnCreateContextCb),
+    KT(pfnDestroyContextCb),
+    KT(pfnCreateContextVirtualCb),                    /* WDDM 2.0 */
+    KT(pfnCreatePagingQueueCb),
+    KT(pfnMakeResidentCb),
+    KT(pfnWaitForSynchronizationObjectFromGpuCb),
+    KT(pfnWaitForSynchronizationObjectFromCpuCb),
+    KT(pfnCreateHwQueueCb),                           /* WDDM 2.2 */
+    KT(pfnDestroyHwQueueCb),
+    KT(pfnSubmitCommandToHwQueueCb),
+};
+#undef KT
+
+/* D3D11DDI_CORELAYER_DEVICECALLBACKS is the start of the core layer's
+ * table at every WDDM 2 version. */
+#define UM(f) TRITON_REQUIRED_CALLBACK(D3D11DDI_CORELAYER_DEVICECALLBACKS, f)
+static const struct triton_required_callback kTritonUMCallbacks[] = {
+    UM(pfnSetErrorCb),                                /* D3D10.0 */
+    UM(pfnStateVsSrvCb),
+    UM(pfnStateGsSrvCb),
+    UM(pfnStatePsSrvCb),
+    UM(pfnStatePsSamplerCb),
+    UM(pfnStatePsConstBufCb),
+    UM(pfnStateVsShaderCb),
+    UM(pfnStateGsShaderCb),
+    UM(pfnStatePsShaderCb),
+    UM(pfnStateIaInputLayoutCb),
+    UM(pfnStateIaPrimitiveTopologyCb),
+    UM(pfnStateOmRenderTargetsCb),
+    UM(pfnStateOmBlendStateCb),
+    UM(pfnStateOmDepthStateCb),
+    UM(pfnStateRsRastStateCb),
+    UM(pfnStateRsViewportsCb),
+    UM(pfnStateHsSrvCb),                              /* D3D11.0 */
+    UM(pfnStateDsSrvCb),
+    UM(pfnStateHsShaderCb),
+    UM(pfnStateDsShaderCb),
+    UM(pfnStateCsSrvCb),
+    UM(pfnStateCsUavCb),
+    UM(pfnPerformAmortizedProcessingCb),
+};
+#undef UM
+
+static const struct triton_required_callback kTritonDXGICallbacks[] = {
+    TRITON_REQUIRED_CALLBACK(DXGI_DDI_BASE_CALLBACKS, pfnPresentCb),
+};
+
+static BOOL tritonCheckCallbacks(const D3D10DDIARG_CREATEDEVICE *pArgs)
+{
+    const struct {
+        const char *name;
+        const void *table;
+        const struct triton_required_callback *rows;
+        size_t count;
+    } tables[] = {
+        { "KTCallbacks", pArgs->pKTCallbacks,
+          kTritonKTCallbacks, ARRAYSIZE(kTritonKTCallbacks) },
+        { "UMCallbacks", pArgs->p11UMCallbacks,
+          kTritonUMCallbacks, ARRAYSIZE(kTritonUMCallbacks) },
+        { "DXGIBaseCallbacks", pArgs->DXGIBaseDDI.pDXGIBaseCallbacks,
+          kTritonDXGICallbacks, ARRAYSIZE(kTritonDXGICallbacks) },
+    };
+    for (size_t i = 0; i < ARRAYSIZE(tables); i++) {
+        const char *missing = tables[i].table
+            ? tritonMissingCallback(tables[i].table, tables[i].rows,
+                                    tables[i].count)
+            : "(the table)";
+        if (missing) {
+            TR_LOG("CreateDevice: runtime callback %s.%s is NULL "
+                   "(Interface=0x%08x); refusing the device",
+                   tables[i].name, missing, pArgs->Interface);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
                                            D3D10DDIARG_CREATEDEVICE *pArgs)
 {
@@ -856,18 +944,10 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     TR_LOG("CreateDevice: Interface=0x%08x Version=0x%08x Flags=0x%08x",
            pArgs->Interface, pArgs->Version, pArgs->Flags);
 
-    /* Install the device-funcs table for the requested interface.
-     * Higher-tier fillers chain-call the lower-tier ones. */
+    /* Install the device-funcs table for the requested interface, one of
+     * the WDDM 2 versions tritonSelectVersions offers.  Higher-tier fillers
+     * chain-call the lower-tier ones. */
     switch (pArgs->Interface) {
-    case D3D11_0_DDI_INTERFACE_VERSION:
-        tritonFillD3D11DeviceFuncs(pArgs->p11DeviceFuncs);
-        break;
-    case D3D11_1_DDI_INTERFACE_VERSION:
-        tritonFillD3D11_1DeviceFuncs(pArgs->p11_1DeviceFuncs);
-        break;
-    case D3DWDDM1_3_DDI_INTERFACE_VERSION:
-        tritonFillWDDM1_3DeviceFuncs(pArgs->pWDDM1_3DeviceFuncs);
-        break;
     case D3DWDDM2_0_DDI_INTERFACE_VERSION:
         tritonFillWDDM2_0DeviceFuncs(pArgs->pWDDM2_0DeviceFuncs);
         break;
@@ -885,6 +965,10 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         TR_LOG("CreateDevice: unsupported interface 0x%08x", pArgs->Interface);
         return E_FAIL;
     }
+
+    /* Every callback the driver calls, once: nothing tests one after this. */
+    if (!tritonCheckCallbacks(pArgs))
+        return E_FAIL;
 
     p->hRTDevice    = pArgs->hRTDevice;
     p->uIfVersion   = pArgs->Interface;
@@ -982,11 +1066,8 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * the UMD (there are no fence DDIs), the runtime signals from GPU on
      * the device's context itself -- and a headless device (no swapchain,
      * no primary; the EOS overlay's in-game D3D11 device is one) fails
-     * that with E_INVALIDARG when the context is still missing.  Create
-     * it up front on the WDDM2 (virtual) path; the legacy path keeps its
-     * lazy creation on the first present. */
-    if (p->KTCallbacks.pfnCreateContextVirtualCb)
-        tritonPresentEnsureKernelContext(p);
+     * that with E_INVALIDARG when the context is still missing. */
+    tritonPresentCreateKernelContext(p);
     return S_OK;
 }
 
@@ -1029,6 +1110,10 @@ static HRESULT APIENTRY tritonCloseAdapter(D3D10DDI_HADAPTER hAdapter)
  * offer/reclaim v2, sync tokens, shader-cache sessions -- against the
  * kernel driver's version).  The runtime picks the highest; NPT_DEBUG=wddm2_0_only clamps for triage.
  *
+ * Nothing below WDDM 2.0 is offered: the driver needs the kernel driver in
+ * WDDM 2 mode and a host it can talk to, and without them it has no
+ * interface version to give, so the runtime makes no device.
+ *
  * The 2.3 UMD DDI is the highest offered.  It adds no device-funcs entry
  * of its own -- the CREATEDEVICE union skips from pWDDM2_2DeviceFuncs to
  * pWDDM2_6DeviceFuncs, so 2.3 reuses the 2.2 struct -- but the runtime's
@@ -1043,18 +1128,13 @@ static UINT32 tritonSelectVersions(UINT64 *pVersions)
     tritonSharedBridgeAdapterProbe(&probe);
 
     UINT32 n = 0;
-    pVersions[n++] = D3D11_0_DDI_SUPPORTED;
-    pVersions[n++] = D3D11_1_DDI_SUPPORTED;
-    if (!probe.viogpu || probe.no_wddm2_ddi)
+    if (!probe.viogpu || !probe.wddm2 || !probe.host_ok)
         return n;
-    pVersions[n++] = D3DWDDM1_3_DDI_SUPPORTED;
-    if (probe.wddm2 && probe.host_ok) {
-        pVersions[n++] = D3DWDDM2_0_DDI_SUPPORTED;
-        if (!probe.wddm2_0_only) {
-            pVersions[n++] = D3DWDDM2_1_DDI_SUPPORTED;
-            pVersions[n++] = D3DWDDM2_2_DDI_SUPPORTED;
-            pVersions[n++] = D3DWDDM2_3_DDI_SUPPORTED;
-        }
+    pVersions[n++] = D3DWDDM2_0_DDI_SUPPORTED;
+    if (!probe.wddm2_0_only) {
+        pVersions[n++] = D3DWDDM2_1_DDI_SUPPORTED;
+        pVersions[n++] = D3DWDDM2_2_DDI_SUPPORTED;
+        pVersions[n++] = D3DWDDM2_3_DDI_SUPPORTED;
     }
     return n;
 }
@@ -1080,7 +1160,7 @@ static HRESULT APIENTRY tritonGetSupportedVersions(D3D10DDI_HADAPTER hAdapter,
         pSupportedDDIInterfaceVersions[i] = versions[i];
     *puEntries = toCopy;
     TR_LOG("GetSupportedVersions: %u entries (ceiling 0x%08x)",
-           toCopy, (UINT32)(versions[kCount - 1] >> 32));
+           toCopy, kCount ? (UINT32)(versions[kCount - 1] >> 32) : 0);
     return S_OK;
 }
 

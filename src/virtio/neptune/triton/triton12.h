@@ -73,7 +73,8 @@ typedef struct TRITON12_DEVICE
     D3DDDI_DEVICECALLBACKS       KTCallbacks;
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *pUMCallbacks;
     /* The same table when the runtime speaks 0050 or later, which adds
-     * pfnCreateHwQueueCb; NULL otherwise. */
+     * pfnCreateHwQueueCb; NULL below that version, which a host without
+     * DXIL gets (triton12GetSupportedVersions). */
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0050 *pUMCallbacks50;
     /* Rings set aside for hardware-queue submissions: 0 not asked yet,
      * 1 yes, -1 the host has none to spare (t12HwQueueEnabled). */
@@ -468,10 +469,9 @@ BOOL triton12QueueGate(PTRITON12_QUEUE q);
 static inline BOOL
 triton12ReportLost(PTRITON12_DEVICE p)
 {
-    if (!p || !npt_device_lost(p->pNptDevice))
+    if (!npt_device_lost(p->pNptDevice))
         return FALSE;
-    if (p->pUMCallbacks && p->pUMCallbacks->pfnSetErrorCb)
-        p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, D3DDDIERR_DEVICEREMOVED);
+    p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, D3DDDIERR_DEVICEREMOVED);
     return TRUE;
 }
 void triton12SerialBatchesOn(PTRITON12_DEVICE p);

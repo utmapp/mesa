@@ -17,10 +17,9 @@
 extern "C" {
 #endif
 
-/* Create the kernel context on demand: deferred out of
- * tritonCreateDevice because creating it during the runtime's device
- * probe leads the runtime to reject the adapter. */
-void tritonPresentEnsureKernelContext(PTRITON_DEVICE pD);
+/* Create the device's kernel context.  Called once, by tritonCreateDevice
+ * after the present locks exist. */
+void tritonPresentCreateKernelContext(PTRITON_DEVICE pD);
 
 #ifdef __cplusplus
 }

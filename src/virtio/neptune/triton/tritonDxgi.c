@@ -208,8 +208,7 @@ tritonPresentSubmitCb(PTRITON_DEVICE pD, DXGIDDICB_PRESENT *cb)
 static void
 tritonPresentAmortize(PTRITON_DEVICE pD)
 {
-   if (pD->pUMCallbacks && pD->pUMCallbacks->pfnPerformAmortizedProcessingCb)
-      pD->pUMCallbacks->pfnPerformAmortizedProcessingCb(pD->hRTCoreLayer);
+   pD->pUMCallbacks->pfnPerformAmortizedProcessingCb(pD->hRTCoreLayer);
 }
 
 static HRESULT APIENTRY
@@ -229,11 +228,7 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
       return D3DDDIERR_DEVICEREMOVED;
    /* Pin the device for the whole present (see presentInFlight in triton.h). */
    InterlockedIncrement(&pD->presentInFlight);
-   /* Windowed flip-model devices never created a primary, so the kernel
-    * context may not exist yet; create it here or the present is lost. */
-   if (!pD->hKMContext)
-      tritonPresentEnsureKernelContext(pD);
-   if (!pD->hKMContext || !pD->pfnPresentCb || !src->hKMAllocation) {
+   if (!pD->hKMContext || !src->hKMAllocation) {
       /* Presents must not be dropped silently in steady state; a burst
        * here means a device lost its kernel context or an allocation-less
        * surface is being presented. */
@@ -303,7 +298,7 @@ tritonDxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *pArgs)
    PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(uintptr_t)pArgs->hResource;
    if (!pD || !r)
       return E_INVALIDARG;
-   if (!r->hKMAllocation || !pD->KTCallbacks.pfnSetDisplayModeCb)
+   if (!r->hKMAllocation)
       return E_INVALIDARG;
 
    D3DDDICB_SETDISPLAYMODE cb;
@@ -440,33 +435,15 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
     * required to reapply currently bound views" — MSDN). */
    {
       const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->pUMCallbacks;
-      if (cb) {
-         if (cb->pfnStateVsSrvCb)
-            cb->pfnStateVsSrvCb(pD->hRTCoreLayer, 0,
-                                D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
-         if (cb->pfnStateGsSrvCb)
-            cb->pfnStateGsSrvCb(pD->hRTCoreLayer, 0,
-                                D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
-         if (cb->pfnStatePsSrvCb)
-            cb->pfnStatePsSrvCb(pD->hRTCoreLayer, 0,
-                                D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
-         if (cb->pfnStateHsSrvCb)
-            cb->pfnStateHsSrvCb(pD->hRTCoreLayer, 0,
-                                D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
-         if (cb->pfnStateDsSrvCb)
-            cb->pfnStateDsSrvCb(pD->hRTCoreLayer, 0,
-                                D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
-         if (cb->pfnStateCsSrvCb)
-            cb->pfnStateCsSrvCb(pD->hRTCoreLayer, 0,
-                                D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
-         if (cb->pfnStateCsUavCb)
-            cb->pfnStateCsUavCb(pD->hRTCoreLayer, 0,
-                                pD->uIfVersion >= D3D11_1_DDI_INTERFACE_VERSION
-                                   ? D3D11_1_UAV_SLOT_COUNT
-                                   : D3D11_PS_CS_UAV_REGISTER_COUNT);
-         if (cb->pfnStateOmRenderTargetsCb)
-            cb->pfnStateOmRenderTargetsCb(pD->hRTCoreLayer);
-      }
+      const UINT srvs = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+      cb->pfnStateVsSrvCb(pD->hRTCoreLayer, 0, srvs);
+      cb->pfnStateGsSrvCb(pD->hRTCoreLayer, 0, srvs);
+      cb->pfnStatePsSrvCb(pD->hRTCoreLayer, 0, srvs);
+      cb->pfnStateHsSrvCb(pD->hRTCoreLayer, 0, srvs);
+      cb->pfnStateDsSrvCb(pD->hRTCoreLayer, 0, srvs);
+      cb->pfnStateCsSrvCb(pD->hRTCoreLayer, 0, srvs);
+      cb->pfnStateCsUavCb(pD->hRTCoreLayer, 0, D3D11_1_UAV_SLOT_COUNT);
+      cb->pfnStateOmRenderTargetsCb(pD->hRTCoreLayer);
    }
    return S_OK;
 }
@@ -731,38 +708,21 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
    /* Have the runtime replay the app's bindings for everything touched. */
    {
       const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->pUMCallbacks;
-      if (cb) {
-         if (cb->pfnStateOmRenderTargetsCb)
-            cb->pfnStateOmRenderTargetsCb(pD->hRTCoreLayer);
-         if (cb->pfnStateOmBlendStateCb)
-            cb->pfnStateOmBlendStateCb(pD->hRTCoreLayer);
-         if (cb->pfnStateOmDepthStateCb)
-            cb->pfnStateOmDepthStateCb(pD->hRTCoreLayer);
-         if (cb->pfnStateRsRastStateCb)
-            cb->pfnStateRsRastStateCb(pD->hRTCoreLayer);
-         if (cb->pfnStateRsViewportsCb)
-            cb->pfnStateRsViewportsCb(pD->hRTCoreLayer);
-         if (cb->pfnStateIaInputLayoutCb)
-            cb->pfnStateIaInputLayoutCb(pD->hRTCoreLayer);
-         if (cb->pfnStateIaPrimitiveTopologyCb)
-            cb->pfnStateIaPrimitiveTopologyCb(pD->hRTCoreLayer);
-         if (cb->pfnStateVsShaderCb)
-            cb->pfnStateVsShaderCb(pD->hRTCoreLayer);
-         if (cb->pfnStatePsShaderCb)
-            cb->pfnStatePsShaderCb(pD->hRTCoreLayer);
-         if (cb->pfnStateGsShaderCb)
-            cb->pfnStateGsShaderCb(pD->hRTCoreLayer);
-         if (cb->pfnStateHsShaderCb)
-            cb->pfnStateHsShaderCb(pD->hRTCoreLayer);
-         if (cb->pfnStateDsShaderCb)
-            cb->pfnStateDsShaderCb(pD->hRTCoreLayer);
-         if (cb->pfnStatePsSrvCb)
-            cb->pfnStatePsSrvCb(pD->hRTCoreLayer, 0, 1);
-         if (cb->pfnStatePsSamplerCb)
-            cb->pfnStatePsSamplerCb(pD->hRTCoreLayer, 0, 1);
-         if (cb->pfnStatePsConstBufCb)
-            cb->pfnStatePsConstBufCb(pD->hRTCoreLayer, 0, 1);
-      }
+      cb->pfnStateOmRenderTargetsCb(pD->hRTCoreLayer);
+      cb->pfnStateOmBlendStateCb(pD->hRTCoreLayer);
+      cb->pfnStateOmDepthStateCb(pD->hRTCoreLayer);
+      cb->pfnStateRsRastStateCb(pD->hRTCoreLayer);
+      cb->pfnStateRsViewportsCb(pD->hRTCoreLayer);
+      cb->pfnStateIaInputLayoutCb(pD->hRTCoreLayer);
+      cb->pfnStateIaPrimitiveTopologyCb(pD->hRTCoreLayer);
+      cb->pfnStateVsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStatePsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStateGsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStateHsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStateDsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStatePsSrvCb(pD->hRTCoreLayer, 0, 1);
+      cb->pfnStatePsSamplerCb(pD->hRTCoreLayer, 0, 1);
+      cb->pfnStatePsConstBufCb(pD->hRTCoreLayer, 0, 1);
    }
    return S_OK;
 }
@@ -1011,9 +971,7 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
    if (npt_device_lost(pD->pNptDevice))
       return D3DDDIERR_DEVICEREMOVED;
    InterlockedIncrement(&pD->presentInFlight);   /* see tritonDxgiPresent */
-   if (!pD->hKMContext)
-      tritonPresentEnsureKernelContext(pD);
-   if (!pD->hKMContext || !pD->pfnPresentCb || !src->hKMAllocation) {
+   if (!pD->hKMContext || !src->hKMAllocation) {
       static LONG dropCount1;
       LONG n = InterlockedIncrement(&dropCount1);
       if (n == 1 || (n & 1023) == 0)
@@ -1196,15 +1154,14 @@ tritonInstallDXGIFuncs(PTRITON_DEVICE pD,
     * (with the kernel context) to submit the flip/blit to dxgkrnl, which
     * drives the KMD's scanout. The base callbacks pointer is an IN field
     * the runtime asks us to retain (dxgiddi.h DXGI_DDI_BASE_ARGS). */
-   if (pD && pArgs->DXGIBaseDDI.pDXGIBaseCallbacks)
-      pD->pfnPresentCb = pArgs->DXGIBaseDDI.pDXGIBaseCallbacks->pfnPresentCb;
+   pD->pfnPresentCb = pArgs->DXGIBaseDDI.pDXGIBaseCallbacks->pfnPresentCb;
 
    /* Pick the tier matching the runtime-requested DDI interface.  The
     * SDK overlays the version-specific pointers as a union inside
     * DXGI_DDI_BASE_ARGS, so the chosen field aliases the same storage.
     * ORDER MATTERS: the IS_* macros are >= comparisons, so the highest
-    * tier must be tested first (IS_DXGI1_4 is already true at WDDM 2.1+,
-    * where the runtime actually supplies a 1.5 or 1.6.1 struct). */
+    * tier must be tested first (a lower tier's test is also true at every
+    * later interface version). */
    if (IS_DXGI1_6_1_BASE_FUNCTIONS(pArgs->Interface, pArgs->Version)) {
       triton_fill_1_6_1(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions6_1);
       TR_LOG("InstallDXGIFuncs: tier DXGI1_6_1");
@@ -1213,19 +1170,10 @@ tritonInstallDXGIFuncs(PTRITON_DEVICE pD,
        * 1.5 struct via pDXGIDDIBaseFunctions6. */
       triton_fill_1_5(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions6);
       TR_LOG("InstallDXGIFuncs: tier DXGI1_5");
-   } else if (IS_DXGI1_4_BASE_FUNCTIONS(pArgs->Interface, pArgs->Version)) {
+   } else {
+      /* WDDM 2.0: CreateDevice takes no interface older than that, so
+       * no runtime asks for a table older than 1.4. */
       triton_fill_1_4(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions5);
       TR_LOG("InstallDXGIFuncs: tier DXGI1_4");
-   } else if (IS_DXGI1_3_BASE_FUNCTIONS(pArgs->Interface, pArgs->Version)) {
-      triton_fill_1_3(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions4);
-      TR_LOG("InstallDXGIFuncs: tier DXGI1_3");
-   } else if (IS_DXGI1_2_BASE_FUNCTIONS(pArgs->Interface, pArgs->Version)) {
-      triton_fill_1_2(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions3);
-      TR_LOG("InstallDXGIFuncs: tier DXGI1_2");
-   } else {
-      /* DXGI 1.0/1.1 callers get the base table; the 1.1-only
-       * pfnResolveSharedResource is a no-op, so nothing is lost. */
-      triton_fill_base(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions);
-      TR_LOG("InstallDXGIFuncs: tier DXGI1_0");
    }
 }

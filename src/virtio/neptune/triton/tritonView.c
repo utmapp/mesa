@@ -195,7 +195,6 @@ static void
 tritonCreateRtvCommon(PTRITON_DEVICE pD, TRITON_RTVIEW *v, const D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW *a)
 {
     PTRITON_RESOURCE r = (PTRITON_RESOURCE)(a->hDrvResource.pDrvPrivate);
-    if (!pD || !v || !r || !r->pResource) { tritonSetCreateError(pD, E_INVALIDARG); return; }
     v->pResource = r;
     v->pRTV = NULL;
 
@@ -253,7 +252,7 @@ void APIENTRY
 tritonFlush(D3D10DDI_HDEVICE hDevice)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx || tritonReportLost(pD)) return;
+    if (tritonReportLost(pD)) return;
     ID3D11DeviceContext4_Flush(pD->pCtx);
 }
 
@@ -262,7 +261,7 @@ tritonFlush11_1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
 {
     (void)FlushFlags;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx || tritonReportLost(pD)) return FALSE;
+    if (tritonReportLost(pD)) return FALSE;
     ID3D11DeviceContext4_Flush(pD->pCtx);
     return TRUE;
 }
@@ -281,8 +280,6 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
                        UINT UAVRangeSize)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx) return;
-
     /* `ClearSlots` (DDI) signals additional slots beyond NumRTVs that
      * were previously bound and should be unbound. D3D11's
      * `OMSetRenderTargets*` already auto-unbinds slots beyond the
@@ -451,7 +448,6 @@ static void
 tritonCreateSrvCommon(PTRITON_DEVICE pD, TRITON_SRVIEW *v, const D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW *a)
 {
     PTRITON_RESOURCE r = (PTRITON_RESOURCE)(a->hDrvResource.pDrvPrivate);
-    if (!pD || !v || !r || !r->pResource) { tritonSetCreateError(pD, E_INVALIDARG); return; }
     v->pResource = r;
     v->pSRV = NULL;
 
@@ -518,7 +514,6 @@ tritonCreateDSV(D3D10DDI_HDEVICE hDevice,
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_DSVIEW   v  = (PTRITON_DSVIEW)(hDSV.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(pArgs->hDrvResource.pDrvPrivate);
-    if (!pD || !v || !r || !r->pResource) { tritonSetCreateError(pD, E_INVALIDARG); return; }
     v->pResource = r;
     v->pDSV      = NULL;
 
@@ -663,7 +658,6 @@ static void
 tritonCreateUavCommon(PTRITON_DEVICE pD, TRITON_UAVIEW *v, const D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW *a)
 {
     PTRITON_RESOURCE r = (PTRITON_RESOURCE)(a->hDrvResource.pDrvPrivate);
-    if (!pD || !v || !r || !r->pResource) { tritonSetCreateError(pD, E_INVALIDARG); return; }
     v->pResource = r;
     v->pUAV = NULL;
 
@@ -740,7 +734,7 @@ tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
 {
     (void)FlushFlags;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD || !pD->pCtx || tritonReportLost(pD))
+    if (tritonReportLost(pD))
         return FALSE;
     ID3D11DeviceContext4_Flush1(pD->pCtx, tritonContextFlagToEnum(ContextType), NULL);
     return TRUE;

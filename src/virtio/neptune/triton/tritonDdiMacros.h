@@ -14,21 +14,13 @@
  *   UNWRAP_MANY   the same for an array of at most `max`
  *   INVOKE        the call, on the object a handle unwraps to
  *
- * A count over its `max` is a broken runtime, not an input to handle:
- * TRITON_DDI_ASSERT stops a debug build there, and a release build leaves
- * the entry point without touching anything.
+ * A count over its `max` is a broken runtime, not an input to handle: an
+ * assert says so in a debug build and a release build does not test it.
  */
 #ifndef TRITON_DDI_MACROS_H
 #define TRITON_DDI_MACROS_H
 
 #include <assert.h>
-
-#define TRITON_DDI_ASSERT(cond)                                              \
-    do {                                                                     \
-        assert(cond);                                                        \
-        if (!(cond))                                                         \
-            return;                                                          \
-    } while (0)
 
 /* Generated conversions. */
 #define CONVERT_DISPATCH(type, in_prefix, out_prefix, in_name, out_name)     \
@@ -43,7 +35,7 @@
     CONVERT_DISPATCH(type, in_prefix, out_prefix, in_name, &out_name)
 
 #define CONVERT_MANY(type, in_prefix, out_prefix, in_name, out_name, count, max) \
-    TRITON_DDI_ASSERT((count) <= (max));                                     \
+    assert((count) <= (max));                                                \
     out_prefix##_##type out_name[max] = { 0 };                               \
     for (UINT i_ = 0; i_ < (count); i_++)                                    \
         CONVERT_DISPATCH(type, in_prefix, out_prefix, &(in_name)[i_],        \
@@ -53,7 +45,7 @@
 
 /* A NULL array with a count unbinds that many slots. */
 #define UNWRAP_MANY(in_type, out_type, in_name, out_name, count, max)        \
-    TRITON_DDI_ASSERT((count) <= (max));                                     \
+    assert((count) <= (max));                                                \
     out_type *out_name[max] = { 0 };                                         \
     for (UINT i_ = 0; (in_name) && i_ < (count); i_++)                       \
         out_name[i_] = UNWRAP(out_type, (in_name)[i_])

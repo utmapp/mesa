@@ -462,7 +462,7 @@ t12CreateRootSignature(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     TRITON12_ROOTSIG *rs = (TRITON12_ROOTSIG *)hRootSignature.pDrvPrivate;
-    if (!p || !p->pDev || !rs || !pArgs || !pArgs->pRootSignature_1_1)
+    if (!pArgs->pRootSignature_1_1)
         return E_INVALIDARG;
     memset(rs, 0, sizeof(*rs));
 
@@ -779,8 +779,6 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     PTRITON12_DEVICE p = triton12Device(hDevice);
     TRITON12_PSO *pso = (TRITON12_PSO *)hPipelineState.pDrvPrivate;
     (void)hRTPipelineState;
-    if (!p || !p->pDev || !pso || !pArgs)
-        return E_INVALIDARG;
     memset(pso, 0, sizeof(*pso));
 
     HRESULT hr;
@@ -1115,8 +1113,7 @@ t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
             hr = E_OUTOFMEMORY;
     }
     if (FAILED(hr)) {
-        if (p && p->pUMCallbacks && p->pUMCallbacks->pfnSetErrorCb)
-            p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, hr);
+        p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, hr);
         return;
     }
     if (NumEntries) {

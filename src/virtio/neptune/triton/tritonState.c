@@ -35,7 +35,6 @@ tritonCreateBlendState(D3D10DDI_HDEVICE hDevice,
 {
     PTRITON_DEVICE     pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_BLENDSTATE s  = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
-    if (!pD || !s) return;
     s->pState = NULL;
 
     D3D11_BLEND_DESC1 d = {};
@@ -114,7 +113,6 @@ tritonSetBlendState(D3D10DDI_HDEVICE hDevice,
                     UINT SampleMask)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD) return;
     PTRITON_BLENDSTATE s = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
     pD->pOmBlend = s ? (ID3D11BlendState *)s->pState : NULL;
     memcpy(pD->omBlendFactor, BlendFactor, sizeof(pD->omBlendFactor));
@@ -144,7 +142,6 @@ tritonCreateDepthStencilState(D3D10DDI_HDEVICE hDevice,
 {
     PTRITON_DEVICE             pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_DEPTHSTENCILSTATE  s  = (PTRITON_DEPTHSTENCILSTATE)(hState.pDrvPrivate);
-    if (!pD || !s) return;
     s->pState = NULL;
 
     D3D11_DEPTH_STENCIL_DESC d = {};
@@ -201,7 +198,6 @@ static void
 tritonCreateRasterizerCommon(PTRITON_DEVICE pD, PTRITON_RASTERIZERSTATE s,
                              const D3DWDDM2_0DDI_RASTERIZER_DESC *a)
 {
-    if (!pD || !s) return;
     s->pState = NULL;
     s->ForcedSampleCount = a->ForcedSampleCount;
 
@@ -305,7 +301,6 @@ void APIENTRY
 tritonSetRasterizerState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRASTERIZERSTATE hState)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (!pD) return;
     PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
     ID3D11DeviceContext4_RSSetState(
         pD->pCtx, s ? (ID3D11RasterizerState *)s->pState : NULL);
@@ -326,7 +321,6 @@ tritonCreateSampler(D3D10DDI_HDEVICE hDevice,
 {
     PTRITON_DEVICE  pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_SAMPLER s  = (PTRITON_SAMPLER)(hState.pDrvPrivate);
-    if (!pD || !s) return;
     s->pState = NULL;
 
     D3D11_SAMPLER_DESC d = {};
@@ -413,7 +407,6 @@ tritonIaSetInputLayout(D3D10DDI_HDEVICE hDevice, D3D10DDI_HELEMENTLAYOUT hLayout
 {
     PTRITON_DEVICE        pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_ELEMENTLAYOUT e  = (PTRITON_ELEMENTLAYOUT)(hLayout.pDrvPrivate);
-    if (!pD) return;
     pD->pCurrentLayout = e;
     /* Layout unbound: propagate immediately so a previous layout stays
      * unbound; the resolver below early-returns on NULL. */

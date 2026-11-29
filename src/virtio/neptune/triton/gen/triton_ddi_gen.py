@@ -65,7 +65,6 @@ STRUCTS = {
 #   ("unwrap_many", HANDLE_TYPE, OUT_TYPE, in, out, count, max)   in may be NULL (unbinds)
 #   ("copy_many_or_zero", TYPE, in, out, count, max)   in may be NULL
 #   ("range", start, count, max)            slots [start, start + count) of max, start < max
-#   ("require", name)                       leave when the unwrapped object is NULL
 #   ("invoke", OUT_TYPE, handle, method, [args])
 #   ("convert", SUFFIX, in, out)            in is a structure passed by value
 #   ("call", statement)                     a call into the hand-written driver
@@ -145,13 +144,11 @@ FUNCS = [
     ("DrawInstancedIndirect",
      [HDEV, ("D3D10DDI_HRESOURCE", "hBufferForArgs"), ("UINT", "Offset")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Buffer", "hBufferForArgs", "Buffer"),
-      ("require", "Buffer"),
       ("invoke", CTX, "hDevice", "DrawInstancedIndirect", ["Buffer", "Offset"])]),
 
     ("DrawIndexedInstancedIndirect",
      [HDEV, ("D3D10DDI_HRESOURCE", "hBufferForArgs"), ("UINT", "Offset")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Buffer", "hBufferForArgs", "Buffer"),
-      ("require", "Buffer"),
       ("invoke", CTX, "hDevice", "DrawIndexedInstancedIndirect", ["Buffer", "Offset"])]),
 
     ("Dispatch",
@@ -161,7 +158,6 @@ FUNCS = [
     ("DispatchIndirect",
      [HDEV, ("D3D10DDI_HRESOURCE", "hBufferForArgs"), ("UINT", "Offset")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Buffer", "hBufferForArgs", "Buffer"),
-      ("require", "Buffer"),
       ("invoke", CTX, "hDevice", "DispatchIndirect", ["Buffer", "Offset"])]),
 
     ("SoSetTargets",
@@ -180,7 +176,6 @@ FUNCS = [
      [HDEV, ("D3D10DDI_HRENDERTARGETVIEW", "hRenderTargetView"), ("FLOAT", "ColorRGBA[4]")],
      [("unwrap", "D3D10DDI_HRENDERTARGETVIEW", "ID3D11RenderTargetView",
        "hRenderTargetView", "View"),
-      ("require", "View"),
       ("invoke", CTX, "hDevice", "ClearRenderTargetView", ["View", "ColorRGBA"])]),
 
     ("ClearDepthStencilView",
@@ -189,7 +184,6 @@ FUNCS = [
      # The DDI's clear flags have the layout of D3D11_CLEAR_DEPTH/_STENCIL.
      [("unwrap", "D3D10DDI_HDEPTHSTENCILVIEW", "ID3D11DepthStencilView",
        "hDepthStencilView", "View"),
-      ("require", "View"),
       ("invoke", CTX, "hDevice", "ClearDepthStencilView",
        ["View", "Flags", "Depth", "Stencil"])]),
 
@@ -198,7 +192,6 @@ FUNCS = [
       ("const UINT", "Values[4]")],
      [("unwrap", "D3D11DDI_HUNORDEREDACCESSVIEW", "ID3D11UnorderedAccessView",
        "hUnorderedAccessView", "View"),
-      ("require", "View"),
       ("invoke", CTX, "hDevice", "ClearUnorderedAccessViewUint", ["View", "Values"])]),
 
     ("ClearUAVFloat",
@@ -206,7 +199,6 @@ FUNCS = [
       ("const FLOAT", "Values[4]")],
      [("unwrap", "D3D11DDI_HUNORDEREDACCESSVIEW", "ID3D11UnorderedAccessView",
        "hUnorderedAccessView", "View"),
-      ("require", "View"),
       ("invoke", CTX, "hDevice", "ClearUnorderedAccessViewFloat", ["View", "Values"])]),
 
     ("CopyStructureCount",
@@ -215,8 +207,6 @@ FUNCS = [
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Buffer", "hDstBuffer", "Buffer"),
       ("unwrap", "D3D11DDI_HUNORDEREDACCESSVIEW", "ID3D11UnorderedAccessView",
        "hSrcView", "View"),
-      ("require", "Buffer"),
-      ("require", "View"),
       ("invoke", CTX, "hDevice", "CopyStructureCount",
        ["Buffer", "DstAlignedByteOffset", "View"])]),
 
@@ -224,7 +214,6 @@ FUNCS = [
      [HDEV, ("D3D10DDI_HSHADERRESOURCEVIEW", "hShaderResourceView")],
      [("unwrap", "D3D10DDI_HSHADERRESOURCEVIEW", "ID3D11ShaderResourceView",
        "hShaderResourceView", "View"),
-      ("require", "View"),
       ("invoke", CTX, "hDevice", "GenerateMips", ["View"])]),
 
     ("CsSetUAVs",
@@ -242,7 +231,6 @@ FUNCS = [
       ("const D3D10_DDI_BOX *", "pDstBox"), ("const VOID *", "pSysMemUP"),
       ("UINT", "RowPitch"), ("UINT", "DepthPitch")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
-      ("require", "Dst"),
       ("convert_opt", "BOX", "pDstBox", "DstBox"),
       ("invoke", CTX, "hDevice", "UpdateSubresource",
        ["Dst", "DstSubresource", "DstBox", "pSysMemUP", "RowPitch", "DepthPitch"])]),
@@ -252,7 +240,6 @@ FUNCS = [
       ("const D3D10_DDI_BOX *", "pDstBox"), ("const VOID *", "pSysMemUP"),
       ("UINT", "RowPitch"), ("UINT", "DepthPitch"), ("UINT", "CopyFlags")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
-      ("require", "Dst"),
       ("convert_opt", "BOX", "pDstBox", "DstBox"),
       ("invoke", CTX, "hDevice", "UpdateSubresource1",
        ["Dst", "DstSubresource", "DstBox", "pSysMemUP", "RowPitch", "DepthPitch",
@@ -262,8 +249,6 @@ FUNCS = [
      [HDEV, ("D3D10DDI_HRESOURCE", "hDstResource"), ("D3D10DDI_HRESOURCE", "hSrcResource")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
-      ("require", "Dst"),
-      ("require", "Src"),
       ("invoke", CTX, "hDevice", "CopyResource", ["Dst", "Src"])]),
 
     ("ResourceCopyRegion",
@@ -273,8 +258,6 @@ FUNCS = [
       ("const D3D10_DDI_BOX *", "pSrcBox")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
-      ("require", "Dst"),
-      ("require", "Src"),
       ("convert_opt", "BOX", "pSrcBox", "SrcBox"),
       ("invoke", CTX, "hDevice", "CopySubresourceRegion",
        ["Dst", "DstSubresource", "DstX", "DstY", "DstZ", "Src", "SrcSubresource",
@@ -287,8 +270,6 @@ FUNCS = [
       ("const D3D10_DDI_BOX *", "pSrcBox"), ("UINT", "CopyFlags")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
-      ("require", "Dst"),
-      ("require", "Src"),
       ("convert_opt", "BOX", "pSrcBox", "SrcBox"),
       ("invoke", CTX, "hDevice", "CopySubresourceRegion1",
        ["Dst", "DstSubresource", "DstX", "DstY", "DstZ", "Src", "SrcSubresource",
@@ -300,21 +281,17 @@ FUNCS = [
       ("DXGI_FORMAT", "ResolveFormat")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
-      ("require", "Dst"),
-      ("require", "Src"),
       ("invoke", CTX, "hDevice", "ResolveSubresource",
        ["Dst", "DstSubresource", "Src", "SrcSubresource", "ResolveFormat"])]),
 
     ("QueryBegin",
      [HDEV, ("D3D10DDI_HQUERY", "hQuery")],
      [("unwrap", "D3D10DDI_HQUERY", "ID3D11Asynchronous", "hQuery", "Query"),
-      ("require", "Query"),
       ("invoke", CTX, "hDevice", "Begin", ["Query"])]),
 
     ("QueryEnd",
      [HDEV, ("D3D10DDI_HQUERY", "hQuery")],
      [("unwrap", "D3D10DDI_HQUERY", "ID3D11Asynchronous", "hQuery", "Query"),
-      ("require", "Query"),
       ("invoke", CTX, "hDevice", "End", ["Query"])]),
 
     ("SetPredication",
@@ -325,7 +302,6 @@ FUNCS = [
     ("SetResourceMinLOD",
      [HDEV, ("D3D10DDI_HRESOURCE", "hResource"), ("FLOAT", "MinLOD")],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hResource", "Resource"),
-      ("require", "Resource"),
       ("invoke", CTX, "hDevice", "SetResourceMinLOD", ["Resource", "MinLOD"])]),
 
     ("SetDepthStencilState",
@@ -424,17 +400,19 @@ FUNCS12 = [
 
     ("SetPipelineState", [HLIST, ("D3D12DDI_HPIPELINESTATE", "hPso")],
      [("unwrap", "D3D12DDI_HPIPELINESTATE", "ID3D12PipelineState", "hPso", "Pso"),
-      ("require", "Pso"),
+      # ClearState takes an optional pipeline state and has no DDI of its
+      # own, so the runtime can hand on its NULL here.  The API's
+      # SetPipelineState takes none, and a list may not draw or dispatch
+      # before it is given one.
+      ("skip_if", "!Pso", "ClearState without a pipeline state: nothing to set."),
       ("invoke", LIST, "hList", "SetPipelineState", ["Pso"])]),
 
     ("SetGraphicsRootSignature", [HLIST, ("D3D12DDI_HROOTSIGNATURE", "hRS")],
      [("unwrap", "D3D12DDI_HROOTSIGNATURE", "ID3D12RootSignature", "hRS", "RootSig"),
-      ("require", "RootSig"),
       ("invoke", LIST, "hList", "SetGraphicsRootSignature", ["RootSig"])]),
 
     ("SetComputeRootSignature", [HLIST, ("D3D12DDI_HROOTSIGNATURE", "hRS")],
      [("unwrap", "D3D12DDI_HROOTSIGNATURE", "ID3D12RootSignature", "hRS", "RootSig"),
-      ("require", "RootSig"),
       ("invoke", LIST, "hList", "SetComputeRootSignature", ["RootSig"])]),
 
     ("IaSetTopology", [HLIST, ("D3D12DDI_PRIMITIVE_TOPOLOGY", "Topo")],
@@ -486,8 +464,6 @@ FUNCS12 = [
     ("ResourceCopy", [HLIST, ("D3D12DDI_HRESOURCE", "hDst"), ("D3D12DDI_HRESOURCE", "hSrc")],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDst", "Dst"),
       ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hSrc", "Src"),
-      ("require", "Dst"),
-      ("require", "Src"),
       ("invoke", LIST, "hList", "CopyResource", ["Dst", "Src"])]),
 
     ("ResourceResolveSubresource",
@@ -495,8 +471,6 @@ FUNCS12 = [
       ("UINT", "SrcSub"), ("DXGI_FORMAT", "Format")],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDst", "Dst"),
       ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hSrc", "Src"),
-      ("require", "Dst"),
-      ("require", "Src"),
       ("invoke", LIST, "hList", "ResolveSubresource", ["Dst", "DstSub", "Src", "SrcSub", "Format"])]),
 
     # The views hold host GPU addresses in structures laid out as the API's.
@@ -520,7 +494,6 @@ FUNCS12 = [
       ("D3D12DDI_CPU_DESCRIPTOR_HANDLE", "CpuHandle"), ("D3D12DDI_HRESOURCE", "hResource"),
       ("const UINT", "Values[4]"), ("UINT", "NumRects"), ("const D3D12DDI_RECT *", "pRects")],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
-      ("require", "Resource"),
       ("convert", "GPU_DESCRIPTOR_HANDLE", "GpuHandle", "Gpu"),
       ("convert", "CPU_DESCRIPTOR_HANDLE", "CpuHandle", "Cpu"),
       ("invoke", LIST, "hList", "ClearUnorderedAccessViewUint",
@@ -531,7 +504,6 @@ FUNCS12 = [
       ("D3D12DDI_CPU_DESCRIPTOR_HANDLE", "CpuHandle"), ("D3D12DDI_HRESOURCE", "hResource"),
       ("const FLOAT", "Values[4]"), ("UINT", "NumRects"), ("const D3D12DDI_RECT *", "pRects")],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
-      ("require", "Resource"),
       ("convert", "GPU_DESCRIPTOR_HANDLE", "GpuHandle", "Gpu"),
       ("convert", "CPU_DESCRIPTOR_HANDLE", "CpuHandle", "Cpu"),
       ("invoke", LIST, "hList", "ClearUnorderedAccessViewFloat",
@@ -540,13 +512,11 @@ FUNCS12 = [
     ("BeginQuery",
      [HLIST, ("D3D12DDI_HQUERYHEAP", "hHeap"), ("D3D12DDI_QUERY_TYPE", "Type"), ("UINT", "Index")],
      [("unwrap", "D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "hHeap", "Heap"),
-      ("require", "Heap"),
       ("invoke", LIST, "hList", "BeginQuery", ["Heap", "(D3D12_QUERY_TYPE)Type", "Index"])]),
 
     ("EndQuery",
      [HLIST, ("D3D12DDI_HQUERYHEAP", "hHeap"), ("D3D12DDI_QUERY_TYPE", "Type"), ("UINT", "Index")],
      [("unwrap", "D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "hHeap", "Heap"),
-      ("require", "Heap"),
       ("invoke", LIST, "hList", "EndQuery", ["Heap", "(D3D12_QUERY_TYPE)Type", "Index"])]),
 
     ("ResolveQueryData",
@@ -554,8 +524,6 @@ FUNCS12 = [
       ("UINT", "Count"), ("D3D12DDI_HRESOURCE", "hDest"), ("UINT64", "Offset")],
      [("unwrap", "D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "hHeap", "Heap"),
       ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDest", "Dest"),
-      ("require", "Heap"),
-      ("require", "Dest"),
       ("invoke", LIST, "hList", "ResolveQueryData",
        ["Heap", "(D3D12_QUERY_TYPE)Type", "Start", "Count", "Dest", "Offset"])]),
 
@@ -700,13 +668,13 @@ def gen_funcs(sfx, prefix, include, unwraps, structs, funcs):
                            % (handle, typ, inn, outn, count, mx))
             elif kind == "copy_many_or_zero":
                 _, typ, inn, outn, count, mx = step
-                out.append("    TRITON_DDI_ASSERT(%s <= %s);" % (count, mx))
+                out.append("    assert(%s <= %s);" % (count, mx))
                 out.append("    %s %s[%s] = { 0 };" % (typ, outn, mx))
                 out.append("    for (UINT i_ = 0; %s && i_ < %s; i_++)\n        %s[i_] = %s[i_];"
                            % (inn, count, outn, inn))
             elif kind == "range":
                 _, start, count, mx = step
-                out.append("    TRITON_DDI_ASSERT(%s < %s &&\n                      %s <= %s - %s);"
+                out.append("    assert(%s < %s && %s <= %s - %s);"
                            % (start, mx, count, mx, start))
             elif kind == "convert":
                 _, suffix, inn, outn = step
@@ -714,8 +682,6 @@ def gen_funcs(sfx, prefix, include, unwraps, structs, funcs):
                 out.append("    CONVERT(%s, %s, %s, &%s, %s);" % (suffix, inp, outp, inn, outn))
             elif kind == "call":
                 out.append("    %s;" % step[1])
-            elif kind == "require":
-                out.append("    if (!%s)\n        return;" % step[1])
             elif kind == "invoke":
                 _, typ, handle, method, margs = step
                 out.append("    INVOKE(%s);" % ", ".join([typ, handle, method] + margs))

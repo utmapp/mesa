@@ -87,16 +87,15 @@ static HRESULT APIENTRY
 t12CreateCommandQueue(D3D12DDI_HDEVICE hDevice,
                       const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs);
 
-/* Whether command queues are hardware queues: the runtime must offer
- * pfnCreateHwQueueCb (DDI 0050), and the device have event rings to set
- * aside for submissions which carry their gate (once, before its first
- * queue). */
+/* Whether command queues are hardware queues: the runtime must be at
+ * DDI 0050, which has pfnCreateHwQueueCb, and the device have event rings
+ * to set aside for submissions which carry their gate (once, before its
+ * first queue). */
 static BOOL
 t12HwQueueEnabled(PTRITON12_DEVICE p)
 {
     npt_env_init();
-    if (NPT_DEBUG(NO_D3D12_HWQUEUE) || !p->pUMCallbacks50 ||
-        !p->pUMCallbacks50->pfnCreateHwQueueCb)
+    if (NPT_DEBUG(NO_D3D12_HWQUEUE) || !p->pUMCallbacks50)
         return FALSE;
     /* Once per device; CreateCommandQueue is free-threaded. */
     if (!p->QueueLockInit)
@@ -118,8 +117,7 @@ t12HwQueueEnabled(PTRITON12_DEVICE p)
 void
 triton12SerialBatchesOn(PTRITON12_DEVICE p)
 {
-    if (!p || !p->QueueLockInit ||
-        ReadAcquire((volatile LONG *)&p->SerialBatches))
+    if (!p->QueueLockInit || ReadAcquire((volatile LONG *)&p->SerialBatches))
         return;
     EnterCriticalSection(&p->QueueLock);
     if (!p->SerialBatches) {
@@ -150,9 +148,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
                                   D3D12_COMMAND_QUEUE_PRIORITY priority)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_QUEUE q = pArgs ? (PTRITON12_QUEUE)pArgs->hDrvCommandQueue.pDrvPrivate : NULL;
-    if (!p || !p->pDev || !q)
-        return E_INVALIDARG;
+    PTRITON12_QUEUE q = (PTRITON12_QUEUE)pArgs->hDrvCommandQueue.pDrvPrivate;
     memset(q, 0, sizeof(*q));
     q->pDev = p;
 
@@ -187,66 +183,62 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
         LeaveCriticalSection(&p->QueueLock);
     }
 
-    if (p->pUMCallbacks && p->pUMCallbacks->pfnCreateContextVirtualCb) {
-        /* A context of the hardware node, for a hardware queue.  Else, and
-         * when the runtime gives no hardware queue, a virtual one: the queue
-         * submits nothing to the kernel on it, the runtime's fence signals
-         * and presents are all it carries, behind the waits of the gate. */
-        BOOL hwq = q->GateRingPlus1 && t12HwQueueEnabled(p);
-        for (;;) {
-            D3DDDICB_CREATECONTEXTVIRTUAL ctx;
-            memset(&ctx, 0, sizeof(ctx));
-            ctx.NodeOrdinal = hwq ? p->Km.HwNode : NPT_WDDM_VIRTUAL_NODE;
-            if (hwq)
-                ctx.Flags.HwQueueSupported = 1;
-            HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
-                pArgs->hRTCommandQueue, &ctx);
-            TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb(%s) -> "
-                   "0x%08lx hCtx=%p", hwq ? "hw" : "virtual",
-                   (unsigned long)chr, ctx.hContext);
-            if (FAILED(chr)) {
-                if (hwq) {
-                    hwq = FALSE;
-                    continue;
-                }
-                /* Releases the queue and gives the gate ring back. */
-                t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
-                return chr;
-            }
-            q->hKMContext = ctx.hContext;
-            if (!hwq)
-                break;
-
-            /* Without the GPU timeout, as every hardware queue here: the
-             * scheduler would take one long submission for a hung node. */
-            D3DDDICB_CREATEHWQUEUE hq;
-            memset(&hq, 0, sizeof(hq));
-            hq.hHwContext = ctx.hContext;
-            hq.Flags.DisableGpuTimeout = 1;
-            chr = p->pUMCallbacks50->pfnCreateHwQueueCb(pArgs->hRTCommandQueue,
-                                                        &hq);
-            TR_LOG("12.CreateCommandQueue: CreateHwQueueCb -> 0x%08lx hQueue=%p",
-                   (unsigned long)chr, hq.hHwQueue);
-            if (FAILED(chr)) {
-                /* The queue of the gate's own instead: its context goes. */
-                if (p->pUMCallbacks->pfnDestroyContextCb) {
-                    D3DDDICB_DESTROYCONTEXT dc;
-                    memset(&dc, 0, sizeof(dc));
-                    dc.hContext = ctx.hContext;
-                    p->pUMCallbacks->pfnDestroyContextCb(pArgs->hRTCommandQueue,
-                                                         &dc);
-                }
-                q->hKMContext = NULL;
+    /* A context of the hardware node, for a hardware queue.  Else, and
+     * when the runtime gives no hardware queue, a virtual one: the queue
+     * submits nothing to the kernel on it, the runtime's fence signals
+     * and presents are all it carries, behind the waits of the gate. */
+    BOOL hwq = q->GateRingPlus1 && t12HwQueueEnabled(p);
+    for (;;) {
+        D3DDDICB_CREATECONTEXTVIRTUAL ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.NodeOrdinal = hwq ? p->Km.HwNode : NPT_WDDM_VIRTUAL_NODE;
+        if (hwq)
+            ctx.Flags.HwQueueSupported = 1;
+        HRESULT chr = p->pUMCallbacks->pfnCreateContextVirtualCb(
+            pArgs->hRTCommandQueue, &ctx);
+        TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb(%s) -> "
+               "0x%08lx hCtx=%p", hwq ? "hw" : "virtual",
+               (unsigned long)chr, ctx.hContext);
+        if (FAILED(chr)) {
+            if (hwq) {
                 hwq = FALSE;
                 continue;
             }
-            q->HwQueue.hw.d3d = (uintptr_t)hq.hHwQueue;
-            q->HwQueue.hw.progress_fence.handle = hq.hHwQueueProgressFence;
-            q->HwQueue.hw.progress_fence.value_map =
-                (volatile uint64_t *)hq.HwQueueProgressFenceCPUVirtualAddress;
-            q->HasHwQueue = TRUE;
-            break;
+            /* Releases the queue and gives the gate ring back. */
+            t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
+            return chr;
         }
+        q->hKMContext = ctx.hContext;
+        if (!hwq)
+            break;
+
+        /* Without the GPU timeout, as every hardware queue here: the
+         * scheduler would take one long submission for a hung node. */
+        D3DDDICB_CREATEHWQUEUE hq;
+        memset(&hq, 0, sizeof(hq));
+        hq.hHwContext = ctx.hContext;
+        hq.Flags.DisableGpuTimeout = 1;
+        chr = p->pUMCallbacks50->pfnCreateHwQueueCb(pArgs->hRTCommandQueue,
+                                                    &hq);
+        TR_LOG("12.CreateCommandQueue: CreateHwQueueCb -> 0x%08lx hQueue=%p",
+               (unsigned long)chr, hq.hHwQueue);
+        if (FAILED(chr)) {
+            /* The queue of the gate's own instead: its context goes. */
+            D3DDDICB_DESTROYCONTEXT dc;
+            memset(&dc, 0, sizeof(dc));
+            dc.hContext = ctx.hContext;
+            p->pUMCallbacks->pfnDestroyContextCb(pArgs->hRTCommandQueue,
+                                                 &dc);
+            q->hKMContext = NULL;
+            hwq = FALSE;
+            continue;
+        }
+        q->HwQueue.hw.d3d = (uintptr_t)hq.hHwQueue;
+        q->HwQueue.hw.progress_fence.handle = hq.hHwQueueProgressFence;
+        q->HwQueue.hw.progress_fence.value_map =
+            (volatile uint64_t *)hq.HwQueueProgressFenceCPUVirtualAddress;
+        q->HasHwQueue = TRUE;
+        break;
     }
 
     if (q->HasHwQueue) {
@@ -341,14 +333,12 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
-    if (!q)
-        return;
 
     /* Leave the registry before anything is released: a concurrent ECL on a
      * sibling walks Queues[] and touches pDrainFence.  Compact by moving the
      * tail entry down and fixing its Slot, so slots stay dense and every
      * queue's XQueueSeen[] indices remain valid. */
-    if (p && p->QueueLockInit) {
+    if (p->QueueLockInit) {
         EnterCriticalSection(&p->QueueLock);
         for (UINT i = 0; i < p->QueueCount; i++) {
             if (p->Queues[i] != (struct TRITON12_QUEUE *)q)
@@ -374,7 +364,7 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
 
     /* The edge names this queue's ring, which dies with the queue's COM
      * wrapper below; drop it before it can dangle. */
-    if (p && p->QueueLockInit && q->pQueue) {
+    if (p->QueueLockInit && q->pQueue) {
         struct npt_ring *ring = npt_com_object_ring_seqno(q->pQueue, NULL);
         EnterCriticalSection(&p->QueueLock);
         if (p->TileMapRing == ring)
@@ -384,17 +374,16 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
 
     /* The context which waits on the gate's progress fence first, then the
      * gate queue and its context (a queue before its context). */
-    if (q->hKMContext && p && p->pUMCallbacks &&
-        p->pUMCallbacks->pfnDestroyContextCb) {
+    if (q->hKMContext) {
         D3DDDICB_DESTROYCONTEXT dc;
         memset(&dc, 0, sizeof(dc));
         dc.hContext = q->hKMContext;
         p->pUMCallbacks->pfnDestroyContextCb(q->hRTCommandQueue, &dc);
         q->hKMContext = NULL;
     }
-    if (p && q->HasGateQueue)
+    if (q->HasGateQueue)
         wddm_destroy_hw_queue(p->Km.pWddm, NULL, &q->GateQueue.hw);
-    if (p && q->HasGateCtx)
+    if (q->HasGateCtx)
         wddm_destroy_context_virtual(p->Km.pWddm, &q->GateCtx);
     q->HasGateQueue = q->HasGateCtx = FALSE;
     /* The hardware queue is the runtime's to destroy: it made it for its
@@ -406,7 +395,7 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
     if (q->HasHwQueue && q->pStartFence && q->StartValue)
         ID3D12Fence_Signal(q->pStartFence, q->StartValue);
     q->HasHwQueue = FALSE;
-    if (p && q->GateRingPlus1 && p->QueueLockInit) {
+    if (q->GateRingPlus1 && p->QueueLockInit) {
         EnterCriticalSection(&p->QueueLock);
         p->GateRingUsers[q->GateRingPlus1 - 1]--;
         LeaveCriticalSection(&p->QueueLock);
@@ -688,7 +677,7 @@ static void
 t12OrderAgainstSiblings(PTRITON12_QUEUE q)
 {
     PTRITON12_DEVICE p = q->pDev;
-    if (!p || !p->QueueLockInit || !t12XQueueOrderEnabled())
+    if (!p->QueueLockInit || !t12XQueueOrderEnabled())
         return;
 
     /* Snapshot under the lock, then issue the waits outside it:
@@ -740,8 +729,7 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
                        const D3D12DDI_HCOMMANDLIST *pCommandLists)
 {
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
-    if (!q || !q->pQueue || !Count || !pCommandLists ||
-        triton12ReportLost(q->pDev))
+    if (!Count || !pCommandLists || triton12ReportLost(q->pDev))
         return;
 
     /* Before the batch reaches the host, not after: the wait has to be on the
@@ -788,7 +776,7 @@ t12SignalFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
         pOp->PhysicalAdapterMask = 1;
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
     PTRITON12_FENCE f = pOp ? (PTRITON12_FENCE)pOp->Fence.pDrvPrivate : NULL;
-    if (!q || !q->pQueue || !f || !f->pFence)
+    if (!f)
         return;
 
     /* A signal is what another queue waits on, so it must not reach the
@@ -815,7 +803,7 @@ t12WaitForFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
         pOp->PhysicalAdapterMask = 1;
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
     PTRITON12_FENCE f = pOp ? (PTRITON12_FENCE)pOp->Fence.pDrvPrivate : NULL;
-    if (!q || !q->pQueue || !f || !f->pFence)
+    if (!f)
         return;
     HRESULT hr = ID3D12CommandQueue_Wait(q->pQueue, f->pFence, pOp->Value);
     TR_LOG_HOT("12.WaitForFence: v=%llu -> 0x%08lx",
@@ -938,7 +926,7 @@ t12TileMapPublish(PTRITON12_QUEUE q)
     PTRITON12_DEVICE p = q->pDev;
     UINT32 seqno = 0;
     struct npt_ring *ring = npt_com_object_ring_seqno(q->pQueue, &seqno);
-    if (!p || !p->QueueLockInit || !ring)
+    if (!p->QueueLockInit || !ring)
         return;
     EnterCriticalSection(&p->QueueLock);
     p->TileMapRing = ring;
@@ -950,7 +938,7 @@ static void
 t12TileMapOrder(PTRITON12_QUEUE q)
 {
     PTRITON12_DEVICE p = q->pDev;
-    if (!p || !p->QueueLockInit)
+    if (!p->QueueLockInit)
         return;
     struct npt_ring *ring = npt_com_object_ring_seqno(q->pQueue, NULL);
     /* Under QueueLock: the queue which published the edge clears it under

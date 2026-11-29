@@ -52,7 +52,6 @@ tritonSharedBridgeAdapterProbe(struct triton_adapter_probe *out)
    out->host_ok = probe->host_ok;
    out->caps_flags = probe->caps_flags;
    npt_env_init();
-   out->no_wddm2_ddi = NPT_DEBUG(NO_WDDM2_DDI);
    out->wddm2_0_only = NPT_DEBUG(WDDM2_0_ONLY);
 }
 

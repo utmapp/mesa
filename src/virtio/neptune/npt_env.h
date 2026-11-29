@@ -37,9 +37,6 @@ enum npt_debug {
     * experiments where the guest is meant to drive resolution changes. */
    NPT_DEBUG_EXPOSE_ALL_MODES        = 1ull << 3,
 
-   /* Cap the D3D11 DDI advertisement at D3D11.1 regardless of KMD mode. */
-   NPT_DEBUG_NO_WDDM2_DDI            = 1ull << 4,
-
    /* Cap the D3D11 DDI advertisement at D3DWDDM2_0 (drop 2_1/2_2).
     * Triage lever: separates "new-tier DDI table bug" from "cap bug"
     * without a rebuild. */

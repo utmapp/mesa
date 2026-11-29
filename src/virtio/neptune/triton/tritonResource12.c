@@ -284,8 +284,6 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
-    if (!p || !p->pDev)
-        return E_INVALIDARG;
     if (h) {
         memset(h, 0, sizeof(*h));
         h->Share = *pShare;
@@ -911,7 +909,7 @@ t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
     pOut->ResourceDataAlignment = 65536;
     pOut->AdditionalDataHeaderAlignment = 65536;
     pOut->AdditionalDataAlignment = 65536;
-    if (!p || !p->pDev || !pRes)
+    if (!pRes)
         return;
 
     D3D12_RESOURCE_DESC desc;
@@ -993,7 +991,7 @@ t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
     if (!pOut)
         return;
     memset(pOut, 0, sizeof(*pOut));
-    if (!p || !p->pDev || !r)
+    if (!r)
         return;
 
     D3D12_RESOURCE_DESC desc;
@@ -1143,8 +1141,6 @@ t12CreateFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_FENCE f = (PTRITON12_FENCE)hFence.pDrvPrivate;
-    if (!p || !p->pDev || !f || !pArgs)
-        return E_INVALIDARG;
     memset(f, 0, sizeof(*f));
     HRESULT hr = ID3D12Device_CreateFence(
         p->pDev, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence,

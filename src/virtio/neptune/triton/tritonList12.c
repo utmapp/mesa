@@ -63,9 +63,6 @@ static void
 t12ListSetTable(PTRITON12_DEVICE p, D3D12DDI_COMMAND_LIST_TYPE type,
                 D3D12DDI_HRTCOMMANDLIST hRTList)
 {
-    if (!p->pUMCallbacks || !p->pUMCallbacks->pfnSetCommandListDDITableCb ||
-        !p->pAdapter)
-        return;
     const UINT idx = (type == D3D12DDI_COMMAND_LIST_TYPE_BUNDLE) ? 1 : 0;
     p->pUMCallbacks->pfnSetCommandListDDITableCb(
         hRTList, p->pAdapter->hRTTableCmdList[idx]);
@@ -80,11 +77,10 @@ t12ListError(PTRITON12_LIST l, const char *what, HRESULT hr)
 {
     TR_LOG("12.%s FAILED hr=0x%08lx list=%p tid=%lu", what,
            (unsigned long)hr, (void *)l, (unsigned long)GetCurrentThreadId());
-    const D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *cb =
-        l->pDev ? l->pDev->pUMCallbacks : NULL;
-    if (cb && cb->pfnSetCommandListErrorCb && l->hRTList.handle)
+    const D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *cb = l->pDev->pUMCallbacks;
+    if (l->hRTList.handle)
         cb->pfnSetCommandListErrorCb(l->hRTList, hr);
-    else if (cb && cb->pfnSetErrorCb)
+    else
         cb->pfnSetErrorCb(l->pDev->hRTDevice, hr);
 }
 
@@ -104,9 +100,7 @@ t12CreateCommandAllocator(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_ALLOCATOR a =
-        pArgs ? (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate : NULL;
-    if (!p || !p->pDev || !a)
-        return E_INVALIDARG;
+        (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
     memset(a, 0, sizeof(*a));
     HRESULT hr = ID3D12Device_CreateCommandAllocator(
         p->pDev, t12ListApiType(pArgs->Type, pArgs->QueueFlags),
@@ -266,11 +260,9 @@ t12CreateCommandList(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_LIST l =
-        pArgs ? (PTRITON12_LIST)pArgs->hDrvCommandList.pDrvPrivate : NULL;
+        (PTRITON12_LIST)pArgs->hDrvCommandList.pDrvPrivate;
     PTRITON12_ALLOCATOR a =
-        pArgs ? (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate : NULL;
-    if (!p || !p->pDev || !l || !a || !a->pAlloc)
-        return E_INVALIDARG;
+        (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
     memset(l, 0, sizeof(*l));
     l->pDev = p;
     l->hRTList = pArgs->hRTCommandList;
@@ -333,8 +325,6 @@ t12CreateCommandList0040(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
-    if (!p || !p->pDev || !l || !pArgs)
-        return E_INVALIDARG;
     memset(l, 0, sizeof(*l));
     l->pDev = p;
     l->hRTList = hRTList;
@@ -440,8 +430,6 @@ static VOID APIENTRY
 t12CloseCommandList(D3D12DDI_HCOMMANDLIST hList)
 {
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
-    if (!l || !l->pList)
-        return;
     if (l->AwaitingReset) {
         /* R4 create-then-close never saw its paired reset: the host list
          * is already closed, so this close is a no-op and anything the
@@ -465,9 +453,7 @@ t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
 {
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
     PTRITON12_ALLOCATOR a =
-        pArgs ? (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate : NULL;
-    if (!l || !l->pList || !a || !a->pAlloc)
-        return;
+        (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
     l->RecordTid = GetCurrentThreadId();
     HRESULT hr = ID3D12GraphicsCommandList_Reset(l->pList, a->pAlloc, NULL);
     TR_LOG_HOT("12.ResetCommandList -> 0x%08lx", (unsigned long)hr);
@@ -485,8 +471,6 @@ t12CopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
         (PTRITON12_RESOURCE)Dst.BaseAddress.UMD.hResource.pDrvPrivate;
     PTRITON12_RESOURCE src =
         (PTRITON12_RESOURCE)Src.BaseAddress.UMD.hResource.pDrvPrivate;
-    if (!l || !l->pList || !dst || !dst->pResource || !src || !src->pResource)
-        return;
     ID3D12GraphicsCommandList_CopyBufferRegion(
         l->pList, dst->pResource, Dst.BaseAddress.UMD.Offset,
         src->pResource, Src.BaseAddress.UMD.Offset, SrcBytes);
@@ -506,8 +490,6 @@ t12AtomicCopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
         (PTRITON12_RESOURCE)Dst.BaseAddress.UMD.hResource.pDrvPrivate;
     PTRITON12_RESOURCE src =
         (PTRITON12_RESOURCE)Src.BaseAddress.UMD.hResource.pDrvPrivate;
-    if (!l || !l->pList || !dst || !dst->pResource || !src || !src->pResource)
-        return;
     ID3D12GraphicsCommandList1 *l1 = t12ListIface(l, T12_LIST1);
     if (!l1 || (SrcBytes != 4 && SrcBytes != 8)) {
         ID3D12GraphicsCommandList_CopyBufferRegion(
@@ -530,7 +512,7 @@ t12ResourceBarrier(D3D12DDI_HCOMMANDLIST hList, UINT Count,
                    const D3D12DDIARG_RESOURCE_BARRIER_0022 *pBarriers)
 {
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
-    if (!l || !l->pList || !Count || !pBarriers)
+    if (!Count || !pBarriers)
         return;
 
     /* Forwarded in stack-sized chunks: a heap allocation that could fail
@@ -639,8 +621,6 @@ t12CreateCommandSignature(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     TRITON12_CMDSIG *s = (TRITON12_CMDSIG *)hSig.pDrvPrivate;
-    if (!p || !p->pDev || !s || !pArgs)
-        return E_INVALIDARG;
     memset(s, 0, sizeof(*s));
 
     D3D12_COMMAND_SIGNATURE_DESC d;
@@ -692,7 +672,7 @@ t12ExecuteIndirect(D3D12DDI_HCOMMANDLIST hList,
         ArgumentBuffer.BaseAddress.UMD.hResource.pDrvPrivate;
     PTRITON12_RESOURCE cnt = (PTRITON12_RESOURCE)
         CountBuffer.BaseAddress.UMD.hResource.pDrvPrivate;
-    if (!l || !l->pList || !s || !s->pSig || !arg || !arg->pResource)
+    if (!s || !s->pSig || !arg || !arg->pResource)
         return;
     ID3D12GraphicsCommandList_ExecuteIndirect(
         l->pList, s->pSig, MaxCommandCount, arg->pResource,
@@ -754,7 +734,7 @@ t12SetDescriptorHeaps(D3D12DDI_HCOMMANDLIST hList, UINT Num,
                       D3D12DDI_HDESCRIPTORHEAP *pHeaps)
 {
     PTRITON12_LIST l = t12List(hList);
-    if (!l || !l->pList || !Num || !pHeaps)
+    if (!Num || !pHeaps)
         return;
     ID3D12DescriptorHeap *heaps[2];
     UINT n = 0;
@@ -775,8 +755,6 @@ t12OMSetRenderTargets(D3D12DDI_HCOMMANDLIST hList, UINT Num,
                       const D3D12DDI_CPU_DESCRIPTOR_HANDLE *pDSV)
 {
     PTRITON12_LIST l = t12List(hList);
-    if (!l || !l->pList)
-        return;
     /* Handles are host descriptor values computed from our host heap
      * starts + host increment: forward verbatim. */
     D3D12_CPU_DESCRIPTOR_HANDLE rts[8];
@@ -845,7 +823,7 @@ t12CopyTextureRegion(D3D12DDI_HCOMMANDLIST hList,
                      const D3D12DDI_BOX *pSrcBox)
 {
     PTRITON12_LIST l = t12List(hList);
-    if (!l || !l->pList || !pDst || !pSrc)
+    if (!pDst || !pSrc)
         return;
     D3D12_TEXTURE_COPY_LOCATION dst, src;
     t12CopyLocation(pDst, DstPlaced, &dst);
@@ -882,8 +860,7 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
     PTRITON12_LIST l = t12List(hList);
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hRes.pDrvPrivate;
     PTRITON12_RESOURCE b = (PTRITON12_RESOURCE)hBuffer.pDrvPrivate;
-    if (!l || !l->pList || !r || !r->pResource || !b || !b->pResource ||
-        !pStart || !pSize)
+    if (!r || !r->pResource || !b || !b->pResource || !pStart || !pSize)
         return;
 
     if (r->TiledHost) {
@@ -1004,7 +981,7 @@ t12DiscardResource(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hResource,
 {
     PTRITON12_LIST l = t12List(hList);
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
-    if (!l || !l->pList || !r || !r->pResource)
+    if (!r || !r->pResource)
         return;
     D3D12_DISCARD_REGION region;
     region.NumRects = pArgs ? pArgs->NumRects : 0;
@@ -1038,8 +1015,6 @@ t12CreateQueryHeap(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_QUERYHEAP q = (PTRITON12_QUERYHEAP)hQueryHeap.pDrvPrivate;
-    if (!p || !p->pDev || !q || !pArgs)
-        return E_INVALIDARG;
     memset(q, 0, sizeof(*q));
     D3D12_QUERY_HEAP_DESC desc;
     desc.Type = (D3D12_QUERY_HEAP_TYPE)pArgs->Type;
@@ -1120,7 +1095,7 @@ t12ResourceResolveSubresourceRegion(D3D12DDI_HCOMMANDLIST hList,
     PTRITON12_LIST l = t12List(hList);
     PTRITON12_RESOURCE d = (PTRITON12_RESOURCE)hDst.pDrvPrivate;
     PTRITON12_RESOURCE src = (PTRITON12_RESOURCE)hSrc.pDrvPrivate;
-    if (!l || !l->pList || !d || !d->pResource || !src || !src->pResource)
+    if (!d || !d->pResource || !src || !src->pResource)
         return;
     TR_LOG_HOT("12.ResolveSubresourceRegion: dst=%p sub=%u (%u,%u) src=%p sub=%u fmt=%d mode=%d",
            (void *)d, DstSub, DstX, DstY, (void *)src, SrcSub, (int)Format, (int)Mode);
@@ -1164,7 +1139,7 @@ t12WriteBufferImmediate(D3D12DDI_HCOMMANDLIST hList, UINT Count,
                         const D3D12DDI_WRITEBUFFERIMMEDIATE_MODE_0032 *pModes)
 {
     PTRITON12_LIST l = t12List(hList);
-    if (!l || !l->pList || !Count || !pParams)
+    if (!Count || !pParams)
         return;
     ID3D12GraphicsCommandList2 *l2 = t12ListIface(l, T12_LIST2);
     if (l2) {

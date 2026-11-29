@@ -13,6 +13,7 @@
 
 #include "triton12.h"
 #include "triton_log.h"
+#include "tritonCallbacks.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
 #include "triton12_tables.h"
@@ -43,8 +44,7 @@ static HRESULT
 t12KmAllocate(void *data, D3DDDICB_ALLOCATE *pAlloc)
 {
     PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
-    if (!p->pUMCallbacks || !p->pUMCallbacks->pfnAllocateCb ||
-        pAlloc->NumAllocations != 1 || !pAlloc->pAllocationInfo)
+    if (pAlloc->NumAllocations != 1 || !pAlloc->pAllocationInfo)
         return E_NOTIMPL;
 
     D3DDDI_ALLOCATIONINFO *in = pAlloc->pAllocationInfo;
@@ -78,8 +78,6 @@ static HRESULT
 t12KmDeallocate(void *data, const D3DDDICB_DEALLOCATE *pDealloc)
 {
     PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
-    if (!p->pUMCallbacks || !p->pUMCallbacks->pfnDeallocateCb)
-        return E_NOTIMPL;
 
     D3D12DDICB_DEALLOCATE_0022 da;
     memset(&da, 0, sizeof(da));
@@ -101,6 +99,76 @@ triton12CalcPrivateDeviceSize(D3D12DDI_HADAPTER hAdapter,
     return sizeof(TRITON12_DEVICE);
 }
 
+/* The runtime callbacks the D3D12 driver calls (tritonCallbacks.h), by the
+ * table they are in.  pfnAllocateCb and pfnDeallocateCb of the kernel
+ * table are not here: the D3D12 runtime leaves them NULL and the core
+ * layer has its own (wddm_d3dddi_hooks). */
+#define KT(f) TRITON_REQUIRED_CALLBACK(D3DDDI_DEVICECALLBACKS, f)
+static const struct triton_required_callback kTriton12KTCallbacks[] = {
+    KT(pfnEscapeCb),                                  /* base */
+    KT(pfnDestroyContextCb),
+    KT(pfnCreateContextVirtualCb),                    /* WDDM 2.0 */
+    KT(pfnCreatePagingQueueCb),
+    KT(pfnMakeResidentCb),
+    KT(pfnWaitForSynchronizationObjectFromGpuCb),
+    KT(pfnWaitForSynchronizationObjectFromCpuCb),
+    KT(pfnCreateHwQueueCb),                           /* WDDM 2.2 */
+    KT(pfnDestroyHwQueueCb),
+    KT(pfnSubmitCommandToHwQueueCb),
+};
+#undef KT
+
+#define UM(f) \
+    TRITON_REQUIRED_CALLBACK(D3D12DDI_CORELAYER_DEVICECALLBACKS_0022, f)
+static const struct triton_required_callback kTriton12UMCallbacks[] = {
+    UM(pfnSetErrorCb),                                /* DDI 0003 */
+    UM(pfnSetCommandListErrorCb),
+    UM(pfnSetCommandListDDITableCb),
+    UM(pfnCreateContextVirtualCb),                    /* DDI 0022 */
+    UM(pfnDestroyContextCb),
+    UM(pfnAllocateCb),
+    UM(pfnDeallocateCb),
+};
+#undef UM
+
+/* A command queue is a hardware queue from DDI 0050 on (tritonQueue12.c). */
+static const struct triton_required_callback kTriton12UMCallbacks50[] = {
+    TRITON_REQUIRED_CALLBACK(D3D12DDI_CORELAYER_DEVICECALLBACKS_0050,
+                             pfnCreateHwQueueCb),
+};
+
+static BOOL
+triton12CheckCallbacks(const D3D12DDIARG_CREATEDEVICE_0003 *pArgs)
+{
+    const BOOL r5 = pArgs->Interface >= D3D12DDI_INTERFACE_VERSION_R5;
+    const struct {
+        const char *name;
+        const void *table;
+        const struct triton_required_callback *rows;
+        size_t count;
+    } tables[] = {
+        { "KTCallbacks", pArgs->pKTCallbacks,
+          kTriton12KTCallbacks, ARRAYSIZE(kTriton12KTCallbacks) },
+        { "UMCallbacks", pArgs->p12UMCallbacks_0022,
+          kTriton12UMCallbacks, ARRAYSIZE(kTriton12UMCallbacks) },
+        { "UMCallbacks", pArgs->p12UMCallbacks_0050,
+          kTriton12UMCallbacks50, r5 ? ARRAYSIZE(kTriton12UMCallbacks50) : 0 },
+    };
+    for (size_t i = 0; i < ARRAYSIZE(tables); i++) {
+        const char *missing = tables[i].table
+            ? tritonMissingCallback(tables[i].table, tables[i].rows,
+                                    tables[i].count)
+            : "(the table)";
+        if (missing) {
+            TR_LOG("12.CreateDevice: runtime callback %s.%s is NULL "
+                   "(Interface=0x%08x); refusing the device",
+                   tables[i].name, missing, pArgs->Interface);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 static HRESULT APIENTRY
 triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
                      const D3D12DDIARG_CREATEDEVICE_0003 *pArgs)
@@ -112,6 +180,9 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
            pArgs->Interface, pArgs->Version, (unsigned)pArgs->Flags);
     if (!pAdapter || !p)
         return E_INVALIDARG;
+    /* Every callback the driver calls, once: nothing tests one after this. */
+    if (!triton12CheckCallbacks(pArgs))
+        return E_FAIL;
 
     memset(p, 0, sizeof(*p));
     p->pAdapter     = pAdapter;
@@ -1112,8 +1183,6 @@ triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
     if (!pOut)
         return;
     *pOut = 0;
-    if (!p || !p->pDev)
-        return;
     if ((UINT)Format < 256u) {
         const LONG64 e = s_fmt12Cache[Format];
         if (e & T12_QCACHE_VALID) {
@@ -1212,8 +1281,6 @@ triton12CheckMultisampleQualityLevels(D3D12DDI_HDEVICE hDevice,
     if (!pNumQualityLevels)
         return;
     *pNumQualityLevels = 0;
-    if (!p || !p->pDev)
-        return;
     if (Flags & D3D12DDI_MULTISAMPLE_QUALITY_LEVEL_FLAG_TILED_RESOURCE)
         return; /* no multisampled reserved resources */
     *pNumQualityLevels = t12MsaaQuality(p, Format, SampleCount);

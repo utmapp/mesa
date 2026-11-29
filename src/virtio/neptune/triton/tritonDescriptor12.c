@@ -38,8 +38,6 @@ t12CreateDescriptorHeap(D3D12DDI_HDEVICE hDevice,
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_DESCRIPTOR_HEAP h =
         (PTRITON12_DESCRIPTOR_HEAP)hDescriptorHeap.pDrvPrivate;
-    if (!p || !p->pDev || !h || !pArgs)
-        return E_INVALIDARG;
     memset(h, 0, sizeof(*h));
 
     D3D12_DESCRIPTOR_HEAP_DESC desc;
@@ -76,8 +74,6 @@ t12GetDescriptorSizeInBytes(D3D12DDI_HDEVICE hDevice,
                             D3D12DDI_DESCRIPTOR_HEAP_TYPE Type)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
-    if (!p || !p->pDev)
-        return 0;
     /* Answered from the guest-side increment cache after first fetch. */
     return ID3D12Device_GetDescriptorHandleIncrementSize(
         p->pDev, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
@@ -148,9 +144,7 @@ t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_RESOURCE r =
-        pArgs ? (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate : NULL;
-    if (!p || !p->pDev || !pArgs)
-        return;
+        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
 
     /* DestDescriptor.ptr is the HOST cpu-descriptor value the runtime
      * computed from our heap-start + host increment: pass verbatim. */
@@ -231,9 +225,7 @@ t12CreateShaderResourceView(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_RESOURCE r =
-        pArgs ? (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate : NULL;
-    if (!p || !p->pDev || !pArgs)
-        return;
+        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
@@ -323,7 +315,7 @@ t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
                             D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
-    if (!p || !p->pDev || !pDesc)
+    if (!pDesc)
         return;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
@@ -339,7 +331,7 @@ t12CreateSampler(D3D12DDI_HDEVICE hDevice,
                  D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
-    if (!p || !p->pDev || !pArgs || !pArgs->pSamplerDesc)
+    if (!pArgs->pSamplerDesc)
         return;
     const D3D12DDI_SAMPLER_DESC *sd = pArgs->pSamplerDesc;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
@@ -366,9 +358,7 @@ t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_RESOURCE r =
-        pArgs ? (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate : NULL;
-    if (!p || !p->pDev || !pArgs)
-        return;
+        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
@@ -432,9 +422,7 @@ t12CreateDepthStencilView(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_RESOURCE r =
-        pArgs ? (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate : NULL;
-    if (!p || !p->pDev || !pArgs)
-        return;
+        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
@@ -497,8 +485,6 @@ t12CopyDescriptors(D3D12DDI_HDEVICE hDevice, UINT NumDest,
                    D3D12DDI_DESCRIPTOR_HEAP_TYPE Type)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
-    if (!p || !p->pDev)
-        return;
     /* Handles are host values -- forward arrays verbatim (layout-identical
      * 8-byte structs). */
     ID3D12Device_CopyDescriptors(
@@ -514,8 +500,6 @@ t12CopyDescriptorsSimple(D3D12DDI_HDEVICE hDevice, UINT Num,
                          D3D12DDI_DESCRIPTOR_HEAP_TYPE Type)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
-    if (!p || !p->pDev)
-        return;
     D3D12_CPU_DESCRIPTOR_HANDLE d, sh;
     d.ptr = (SIZE_T)Dest.ptr;
     sh.ptr = (SIZE_T)Src.ptr;
