@@ -421,7 +421,7 @@ t12GateSubmit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
     const NTSTATUS status = wddm_virtgpu_submit_hw(g->q->core.pDev->km.Km.pWddm,
                                                    &g->q->km.GateQueue, true,
                                                    (uint8_t)ring_idx, cmd,
-                                                   size, &g->id);
+                                                   size, NULL, 0, &g->id);
     ReleaseSRWLockExclusive(&g->q->km.GateLock);
     return NT_SUCCESS(status);
 }
@@ -464,7 +464,7 @@ t12HwQueueSubmitCb(void *data, uint32_t ring_idx, const void *cmd, size_t size)
     return NT_SUCCESS(wddm_virtgpu_submit_hw(g->q->core.pDev->km.Km.pWddm,
                                              &g->q->km.HwQueue, true,
                                              (uint8_t)ring_idx, cmd, size,
-                                             &g->id));
+                                             NULL, 0, &g->id));
 }
 
 /* Under SubmitLock.  *pDrain (optional): the drain value the batch ends

@@ -143,6 +143,8 @@ wddm_virtgpu_submit_hw(const struct wddm_device *wddm,
                        uint8_t ring_idx,
                        const void *cmd,
                        size_t cmd_size,
+                       const D3DKMT_HANDLE *written_primaries,
+                       unsigned written_primary_count,
                        uint64_t *id)
 {
    if (cmd_size > WDDM_VIRTGPU_MAX_COMMAND_SIZE)
@@ -168,7 +170,7 @@ wddm_virtgpu_submit_hw(const struct wddm_device *wddm,
     * driver, and the private data would never be seen. */
    NTSTATUS status = wddm_submit_command_to_hw_queue(
       wddm, &queue->hw, next, 0, priv_size, &priv, priv_size,
-      0, NULL);
+      written_primary_count, (uint32_t *)written_primaries);
    if (NT_SUCCESS(status)) {
       queue->submitted = next;
       if (id)

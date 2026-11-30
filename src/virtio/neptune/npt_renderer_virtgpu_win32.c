@@ -152,7 +152,8 @@ npt_vgw32_queue_submit(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
       return STATUS_DEVICE_REMOVED;
    EnterCriticalSection(&queue->cs);
    NTSTATUS status = wddm_virtgpu_submit_hw(gpu->wddm, &queue->q, true,
-                                            ring_idx, data, size, id);
+                                            ring_idx, data, size, NULL, 0,
+                                            id);
    LeaveCriticalSection(&queue->cs);
    return status;
 }

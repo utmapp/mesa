@@ -121,8 +121,10 @@ wddm_virtgpu_exec(struct wddm_device *wddm,
  * fence takes when the kernel driver is done with it.  The kernel driver
  * sends it to the host with a fence of its own and reports the submission
  * done when the host signals that one, which on a ring the host holds is
- * when the GPU is done.  Not safe against another submission to the same
- * queue. */
+ * when the GPU is done.  written_primaries names the primaries the
+ * command's rendering ends in (allocation handles): the kernel holds what
+ * it shows of them behind the submission.  Not safe against another
+ * submission to the same queue. */
 NTSTATUS
 wddm_virtgpu_submit_hw(const struct wddm_device *wddm,
                        struct wddm_virtgpu_hw_queue *queue,
@@ -130,6 +132,8 @@ wddm_virtgpu_submit_hw(const struct wddm_device *wddm,
                        uint8_t ring_idx,
                        const void *cmd,
                        size_t cmd_size,
+                       const D3DKMT_HANDLE *written_primaries,
+                       unsigned written_primary_count,
                        uint64_t *id);
 
 #ifdef __cplusplus
