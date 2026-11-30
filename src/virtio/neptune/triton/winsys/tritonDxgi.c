@@ -14,37 +14,11 @@
 #include "triton_log.h"
 #include "tritonDxgi.h"
 #include "tritonPresent.h"
-#include "npt_common.h"            /* npt_relax_sleep_us */
 #include "npt_shared_texture.h"   /* host format of a primary */
 
 #include <dxgiddi.h>
 
 #include "tritonSharedBridge.h"
-
-/* Lazily create the GPU-done fence (rationale: the present-fence block in
- * triton.h).  Caller holds presentLock.  Returns TRUE if fencing is
- * available; FALSE => unfenced (bare-Flush) present. */
-static BOOL
-tritonPresentEnsureFenceLocked(PTRITON_DEVICE pD)
-{
-   if (pD->km.presentFenceReady)    return TRUE;
-   if (pD->km.presentFenceDisabled) return FALSE;
-   pD->km.presentFenceDisabled = TRUE;   /* pessimistic; cleared only on full success */
-
-   ID3D11Fence *pFence = NULL;
-   HRESULT hr = ID3D11Device5_CreateFence(pD->core.pDev, 0, D3D11_FENCE_FLAG_NONE,
-                                          &IID_ID3D11Fence, (void **)&pFence);
-   if (FAILED(hr) || !pFence) {
-      TR_LOG("present-fence: CreateFence 0x%08lx; unfenced present", (unsigned long)hr);
-      return FALSE;
-   }
-   pD->km.pPresentFence        = pFence;
-   pD->km.presentFenceValue    = 0;
-   pD->km.presentFenceDisabled = FALSE;
-   pD->km.presentFenceReady    = TRUE;
-   TR_LOG("present-fence: armed (async GPU-gated flips)");
-   return TRUE;
-}
 
 /* Take/drop presentLock where the caller tolerates it not existing yet: the
  * critical sections are created on the CreateDevice success path, and before
@@ -63,7 +37,21 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
       LeaveCriticalSection(&pD->km.presentLock);
 }
 
-/* Flush the frame to the host and order the present behind its completion.
+/* Send what the device has recorded to the host: for a blt which is not a
+ * present by itself.  A rendering operation inside the stream, which the
+ * next present's gate covers. */
+static void
+tritonPresentFlush(PTRITON_DEVICE pD)
+{
+   if (!pD->core.pCtx)
+      return;
+   tritonPresentLock(pD);
+   ID3D11DeviceContext4_Flush(pD->core.pCtx);
+   tritonPresentUnlock(pD);
+}
+
+/* Flush the frame to the host and order the present context behind its
+ * completion on the GPU.
  *
  * Nothing host-side flushes the producing context on present: the scanout and
  * DWM sample the texture's shared memory directly, so an unflushed frame would
@@ -73,113 +61,86 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
  * cross-device sync, so the consumer must not look before the GPU is done
  * either.
  *
- * The frame ends with a Signal of the present fence.  With arm, the transport
- * turns that value into a value of a kernel monitored fence (a command the
- * scheduler holds until the host's GPU has reached it, then a signal), and the
- * present context is made to wait for it.  The pfnPresentCb which follows is
- * queued behind that wait, so dxgkrnl flips, blts or hands the frame to DWM
- * only when it is complete, and this thread goes on with the next frame,
- * up to the pacing depth ahead of the GPU.
+ * The frame ends with a Signal of the present fence.  A command to the
+ * transport's frame queue carries the gate on that value (the host answers
+ * the command when the GPU has reached it; npt_d3d11_fence_gate), and the
+ * present context is made to wait for the command.  What the caller then queues on that context -- pfnPresentCb --
+ * runs behind the wait, so dxgkrnl flips, blts or hands the frame to DWM only
+ * when it is complete, and this thread goes on with the next frame.
  *
- * Where the kernel fence can not be had the wait is done here, by polling the
- * present fence's completed value (the host publishes it into shared memory),
- * which serialises the CPU against the GPU frame by frame.  Past the deadline
- * the frame is presented anyway: only a lost device justifies showing an
- * unfinished frame, and a slow host must not hang the app.
+ * There is no other way to present: a frame which cannot be gated is not
+ * shown.  The gate fails only when the host or the kernel device is gone, so
+ * the device is then lost, and the caller returns that to the runtime.
  *
- * Without arm (a blt which is not a present by itself) the frame is only
- * flushed. */
-static void
-tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
+ * The command does not name the frame's primary as one it writes, though
+ * the kernel call has a place for that: what dxgkrnl does with a command
+ * to a hardware queue which names a primary still queued for a flip is not
+ * known, the kernel driver reads nothing of it, and the wait above already
+ * orders the present. */
+static HRESULT
+tritonPresentSync(PTRITON_DEVICE pD)
 {
-   if (!pD->core.pCtx)
-      return;
+   UINT sync = 0;
+   UINT64 syncValue = 0;
+   BOOL gated = FALSE;
 
-   ID3D11Fence *pFence = NULL;
-   UINT64 v = 0;
-   uint32_t sync = 0;
-   uint64_t syncValue = 0;
-   BOOL queued = FALSE;
+   if (tritonReportLost(pD))
+      return D3DDDIERR_DEVICEREMOVED;
 
    tritonPresentLock(pD);
-   if (arm && tritonPresentEnsureFenceLocked(pD)) {
-      v = ++pD->km.presentFenceValue;
-      if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->core.pCtx, pD->km.pPresentFence, v))) {
-         /* Keep the fence alive across the unlocked wait: teardown releases
-          * the device's reference under presentLock. */
-         pFence = pD->km.pPresentFence;
-         ID3D11Fence_AddRef(pFence);
+   if (pD->core.pCtx && pD->km.pPresentFence && pD->km.hKMContext) {
+      const UINT64 v = ++pD->km.presentFenceValue;
+      if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->core.pCtx,
+                                                pD->km.pPresentFence, v))) {
+         ID3D11DeviceContext4_Flush(pD->core.pCtx);
+         /* Under the lock: the gates of a device's frames go out in the
+          * order of their values, on one ring. */
+         gated = npt_d3d11_fence_gate(pD->km.pPresentFence, v, NULL, 0,
+                                      &sync, &syncValue);
       }
-   }
-   ID3D11DeviceContext4_Flush(pD->core.pCtx);
-   if (pFence && pD->km.hKMContext && !pD->km.presentSyncDisabled) {
-      queued = tritonSharedBridgeFenceSync(pD->core.pDev, pFence, v, &sync,
-                                           &syncValue);
    }
    tritonPresentUnlock(pD);
 
-   if (!pFence)
-      return;
-
-   if (queued) {
+   if (gated) {
       const struct wddm_exec_context_virtual ctx = {
          .d3d = (uintptr_t)pD->km.hKMContext,
       };
       const D3DKMT_HANDLE hSync = sync;
       EnterCriticalSection(&pD->km.kmCtxLock);
-      NTSTATUS status = wddm_wait_syncs_from_gpu(pD->km.Km.pWddm, &ctx, 1,
-                                                 &hSync, &syncValue);
+      const NTSTATUS status = wddm_wait_syncs_from_gpu(pD->km.Km.pWddm, &ctx,
+                                                       1, &hSync, &syncValue);
       LeaveCriticalSection(&pD->km.kmCtxLock);
-      if (NT_SUCCESS(status)) {
-         ID3D11Fence_Release(pFence);
-         /* Nothing else keeps this thread from running ahead of the GPU:
-          * with sync interval 0 dxgkrnl takes any number of presents, and
-          * each one is a frame the host has to render before it gets to a
-          * synchronous call or to the frame which will be shown.  Wait for
-          * the frame which is the pacing depth back (TRITON_PRESENT_MAX_AHEAD
-          * in triton.h); past the deadline go on, as below. */
-         UINT64 ahead = pD->km.lastFlipChainLength;
-         if (ahead == 0 || ahead > TRITON_PRESENT_MAX_AHEAD)
-            ahead = TRITON_PRESENT_MAX_AHEAD;
-         if (syncValue > ahead &&
-             !tritonSharedBridgeFenceSyncWait(pD->core.pDev, syncValue - ahead,
-                                              TRITON_PRESENT_DEADLINE_MS)) {
-            static LONG paN;
-            LONG n = InterlockedIncrement(&paN);
-            if (n == 1 || (n & 255) == 0)
-               TR_LOG("present-fence: pacing wait timed out #%ld "
-                      "(presenting anyway)", n);
-         }
-         return;
+      if (!NT_SUCCESS(status)) {
+         TR_LOG("present: the present context can not wait for the frame "
+                "(0x%08lx)", (unsigned long)status);
+         gated = FALSE;
       }
-      /* The kernel fence is still signalled, nothing waits for it. */
-      pD->km.presentSyncDisabled = TRUE;
-      TR_LOG("present-fence: the present context can not wait (0x%08lx); "
-             "waiting here from now on", (unsigned long)status);
+   }
+   if (!gated) {
+      TR_LOG("present: no gate for the frame; the device is lost");
+      npt_device_set_lost(pD->km.pNptDevice);
+      tritonReportLost(pD);
+      return D3DDDIERR_DEVICEREMOVED;
    }
 
-   const ULONGLONG deadline = GetTickCount64() + TRITON_PRESENT_DEADLINE_MS;
-   unsigned spins = 0;
-   for (;;) {
-      const UINT64 done = ID3D11Fence_GetCompletedValue(pFence);
-      /* UINT64_MAX: the device is lost. */
-      if (done >= v)
-         break;
-      if (GetTickCount64() >= deadline) {
-         static LONG toN;
-         LONG n = InterlockedIncrement(&toN);
-         if (n == 1 || (n & 255) == 0)
-            TR_LOG("present-fence: wait timed out #%ld at %llu < %llu "
-                   "(presenting anyway)", n, (unsigned long long)done,
-                   (unsigned long long)v);
-         break;
-      }
-      if (spins++ < 64)
-         YieldProcessor();
-      else
-         npt_relax_sleep_us(200);
+   /* Nothing else keeps this thread from running ahead of the GPU: with sync
+    * interval 0 dxgkrnl takes any number of presents, and each one is a
+    * frame the host has to render before it gets to a synchronous call or to
+    * the frame which will be shown.  Wait for the frame which is the pacing
+    * depth back (TRITON_PRESENT_MAX_AHEAD in triton.h); past the deadline go
+    * on. */
+   UINT64 ahead = pD->km.lastFlipChainLength;
+   if (ahead == 0 || ahead > TRITON_PRESENT_MAX_AHEAD)
+      ahead = TRITON_PRESENT_MAX_AHEAD;
+   if (syncValue > ahead &&
+       !tritonSharedBridgeFenceSyncWait(pD->core.pDev, syncValue - ahead,
+                                        TRITON_PRESENT_DEADLINE_MS)) {
+      static LONG paN;
+      LONG n = InterlockedIncrement(&paN);
+      if (n == 1 || (n & 255) == 0)
+         TR_LOG("present: pacing wait timed out #%ld (presenting anyway)", n);
    }
-   ID3D11Fence_Release(pFence);
+   return S_OK;
 }
 
 /* Submit the flip/blit to dxgkrnl under kmCtxLock: DWM's present threads
@@ -244,13 +205,19 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
     * would sit in the host D3D command buffer indefinitely and the
     * consumer would composite stale or initial-zero contents.  Flush, and
     * queue the present behind the frame's completion on the GPU: see
-    * tritonPresentFlushAndGate. */
+    * tritonPresentSync. */
    if (src->km.pPresentCompanion) {
       tritonPresentLock(pD);
       tritonResourceSyncPresentCompanion(&pD->core, src);
       tritonPresentUnlock(pD);
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */);
+   {
+      const HRESULT shr = tritonPresentSync(pD);
+      if (FAILED(shr)) {
+         InterlockedDecrement(&pD->km.presentInFlight);
+         return shr;
+      }
+   }
 
    /* DXGIDDICB_PRESENT (MSDN):
     *   hSrcAllocation  the rendered back buffer to present (a flip-primary
@@ -502,7 +469,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                               (DXGI_FORMAT)dst->core.Format);
       tritonPresentUnlock(pD);
       if (Flags.Present)
-         tritonPresentFlushAndGate(pD, FALSE /* arm */);
+         tritonPresentFlush(pD);
       InterlockedDecrement(&pD->km.presentInFlight);
       return S_OK;
    }
@@ -546,7 +513,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                           &srcRect, how);
          if (SUCCEEDED(shr)) {
             if (Flags.Present)
-               tritonPresentFlushAndGate(pD, FALSE /* arm */);
+               tritonPresentFlush(pD);
             InterlockedDecrement(&pD->km.presentInFlight);
             return S_OK;
          }
@@ -586,7 +553,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    }
    /* A presentation blt is the present: nothing later submits it. */
    if (Flags.Present)
-      tritonPresentFlushAndGate(pD, FALSE /* arm */);
+      tritonPresentFlush(pD);
    InterlockedDecrement(&pD->km.presentInFlight);
    return S_OK;
 }
@@ -708,16 +675,21 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
       InterlockedDecrement(&pD->km.presentInFlight);
       return S_OK;
    }
-   /* See tritonDxgiPresent: the frame must be submitted or it never reaches
-    * the shared dmabuf.  Arm always -- the KMD's flip gate is keyed on the
-    * token the arm submits; wait only for composited (non-primary)
-    * surfaces. */
+   /* See tritonDxgiPresent: the frame must reach the host and be gated
+    * before the kernel present (tritonPresentSync); a companion-backed
+    * surface is filled first. */
    if (src->km.pPresentCompanion) {
       tritonPresentLock(pD);
       tritonResourceSyncPresentCompanion(&pD->core, src);
       tritonPresentUnlock(pD);
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */);
+   {
+      const HRESULT shr = tritonPresentSync(pD);
+      if (FAILED(shr)) {
+         InterlockedDecrement(&pD->km.presentInFlight);
+         return shr;
+      }
+   }
 
    DXGIDDICB_PRESENT cb;
    memset(&cb, 0, sizeof(cb));

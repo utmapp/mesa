@@ -182,6 +182,12 @@ npt_device_ref_of_wrapper(void *wrapper);
 bool
 npt_device_lost(struct npt_device *dev);
 
+/* The device is lost from now on: for a caller which found the host or the
+ * kernel unable to go on where the transport did not (a frame's gate which
+ * could not be submitted).  Every later call fails as on a lost host. */
+void
+npt_device_set_lost(struct npt_device *dev);
+
 void
 npt_device_unref_runtime_destroyed(struct npt_device *dev);
 

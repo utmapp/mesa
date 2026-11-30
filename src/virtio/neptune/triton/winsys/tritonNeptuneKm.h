@@ -66,6 +66,15 @@ HRESULT npt_d3d12_create_device_ddi(const struct npt_wddm_runtime *rt,
 struct npt_device *npt_device_ref_of_wrapper(void *wrapper);
 void               npt_device_unref_runtime_destroyed(struct npt_device *dev);
 bool               npt_device_lost(struct npt_device *dev);
+void               npt_device_set_lost(struct npt_device *dev);
+
+/* ---- the frame gate of a D3D11 device (npt_overrides_d3d11_fence.c) ---- */
+
+UINT npt_d3d11_reserve_gate_rings(void *device_wrapper);
+void npt_d3d11_fence_roundtrip(void *fence_wrapper);
+BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
+                          const UINT *primaries, UINT primary_count,
+                          UINT *out_sync, UINT64 *out_sync_value);
 
 /* ---- D3D12 (npt_overrides_d3d12_*.c) ---- */
 

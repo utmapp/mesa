@@ -51,21 +51,11 @@ uint64_t npt_event_arm(struct npt_device *dev, void *hEvent);
 int npt_event_arm_token_fd(struct npt_device *dev, uint64_t token);
 void npt_event_release_token(struct npt_device *dev, uint64_t token);
 
-/* Windows kernel driver: makes `value` of `fence`, an ID3D11Fence of dev,
- * a value of a kernel monitored fence.  *out_sync reaches *out_sync_value
- * when the host's GPU has reached `value`; see submit_fence_sync in
- * npt_renderer.h.  The caller must have flushed the Signal of `value`, or
- * the kernel fence waits for a frame the host has not been given.  false:
- * the transport has no such fence, or too many are outstanding; the caller
- * then waits for the D3D fence itself. */
-bool npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
-                                uint64_t value, uint32_t *out_sync,
-                                uint64_t *out_sync_value);
-
 /* The gate of a D3D11 frame: one submission to the transport's frame queue
  * whose payload is a gate wait on (fence, value), so the submission is
  * answered when the GPU has reached the value -- no reply to wait for and
- * no token to pair.  *out_sync reaches *out_sync_value then; a kernel
+ * no token to pair.  *out_sync, a kernel monitored fence of the device the
+ * transport runs on, reaches *out_sync_value then; a kernel
  * context made to wait for that is held behind the frame.  primaries are
  * the allocation handles of the primaries the frame ends in.  False where
  * the host's gate does not take a D3D11 fence (NPT_CAPSET_CAP_GATE_D3D11),

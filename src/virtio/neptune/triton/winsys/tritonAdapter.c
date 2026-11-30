@@ -106,14 +106,11 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
      * device's allocations. */
     tritonKmDestroy(&p->km.Km);
 
-    /* Release the lazily-created present-fence objects under presentLock,
-     * marking the fence not-ready+disabled first so a present still inside
-     * the fence protocol falls back to unfenced instead of reviving a
-     * torn-down object. */
+    /* Release the present fence and the blit objects under presentLock: a
+     * present still on its way in finds no fence and reports the device
+     * lost. */
     if (p->km.presentLockInit) {
         EnterCriticalSection(&p->km.presentLock);
-        p->km.presentFenceReady    = FALSE;
-        p->km.presentFenceDisabled = TRUE;
         if (p->km.pPresentFence) { ID3D11Fence_Release(p->km.pPresentFence);  p->km.pPresentFence = NULL; }
         if (p->km.pBlitVS)      { ID3D11VertexShader_Release(p->km.pBlitVS);      p->km.pBlitVS = NULL; }
         if (p->km.pBlitPS)      { ID3D11PixelShader_Release(p->km.pBlitPS);       p->km.pBlitPS = NULL; }
@@ -353,6 +350,33 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
     p->km.pNptDevice = npt_device_ref_of_wrapper(p->core.pDev);
+
+    /* The fence whose values end the device's frames, and the gate rings
+     * its gates go out on, before anything on the device arms an event.
+     * The host has to know the fence before the first gate names it: a
+     * gate travels in a kernel submission, not on the fence's ring.  A
+     * device which cannot have them is not created: it could not present.
+     * (A host whose gate takes no D3D11 fence fails at the first present
+     * instead, which loses the device.) */
+    {
+        ID3D11Fence *pFence = NULL;
+        const UINT rings = npt_d3d11_reserve_gate_rings(p->core.pDev);
+        hr = rings ? ID3D11Device5_CreateFence(p->core.pDev, 0, D3D11_FENCE_FLAG_NONE,
+                                               &IID_ID3D11Fence, (void **)&pFence)
+                   : E_FAIL;
+        if (FAILED(hr) || !pFence) {
+            TR_LOG("CreateDevice: no present fence (%u gate rings, 0x%08lx)",
+                   rings, (unsigned long)hr);
+            ID3D11DeviceContext4_Release(p->core.pCtx); p->core.pCtx = NULL;
+            ID3D11Device5_Release(p->core.pDev); p->core.pDev = NULL;
+            npt_device_unref_runtime_destroyed(p->km.pNptDevice);
+            p->km.pNptDevice = NULL;
+            return FAILED(hr) ? hr : E_FAIL;
+        }
+        npt_d3d11_fence_roundtrip(pFence);
+        p->km.pPresentFence = pFence;
+        p->km.presentFenceValue = 0;
+    }
 
     /* The device-funcs table of the requested interface.  The fills are
      * generated (gen/triton_ddi_gen.py): each puts every slot of its table

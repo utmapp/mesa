@@ -68,9 +68,9 @@ typedef struct TRITON_KMD_DEVICE {
      * actual GPU completion.  The presentable blob and the host's render
      * target alias the same shmem across a process boundary, and Metal has
      * no implicit cross-device sync, so without an explicit fence the
-     * KMD/DWM scans out a half-rendered backbuffer.  Lazily created on
-     * first present; *Disabled if the host cannot create it, in which case
-     * present falls back to a bare Flush. */
+     * KMD/DWM scans out a half-rendered backbuffer.  Made with the device,
+     * which is not created without it: there is no present without the
+     * gate (tritonPresentSync). */
     ID3D11Fence                    *pPresentFence;
     UINT64                          presentFenceValue;
     /* Size of the flip chain's rotation set, recorded by
@@ -81,11 +81,6 @@ typedef struct TRITON_KMD_DEVICE {
     /* Last pacing depth reported to TR_LOG, so the depth line is emitted
      * only when it changes. */
     UINT                            lastPaceDepthLogged;
-    BOOL                            presentFenceReady;
-    BOOL                            presentFenceDisabled;
-    /* The present context refused to wait for the transport's kernel fence:
-     * presents wait for their frame themselves (tritonPresentFlushAndGate). */
-    BOOL                            presentSyncDisabled;
     /* Reusable auto-reset events for the GPU-done waits, guarded by
      * presentLock.  Each concurrent present waiter takes its own event: a
      * shared auto-reset event releases only one waiter per signal, so one
@@ -152,7 +147,7 @@ typedef struct TRITON_DEVICE {
  * completion, short enough not to add a second visible stall. */
 #define TRITON_PRESENT_DEADLINE_MS    1000
 /* Bounded run-ahead for presents which are queued behind their frame
- * (tritonPresentFlushAndGate): present N sleeps until frame N-depth is
+ * (tritonPresentSync): present N sleeps until frame N-depth is
  * complete on the GPU.  Nothing else paces such an app (sync-interval-0
  * presents are taken in any number, and the render stream travels the
  * shared-memory ring, invisible to dxgkrnl/DXGI accounting); unpaced it runs

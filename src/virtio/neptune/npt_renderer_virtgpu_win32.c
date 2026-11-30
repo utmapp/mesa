@@ -74,7 +74,7 @@ struct npt_virtgpu {
    /* Commands which are answered at once; its context is also the one the
     * escapes name. */
    struct npt_vgw32_queue sync;
-   /* submit_fence_sync: fences the host holds until the GPU is done. */
+   /* submit_gate: commands the host holds until the GPU is done. */
    struct npt_vgw32_queue frame;
 };
 
@@ -310,30 +310,6 @@ npt_vgw32_submit_cmd_sync(struct npt_renderer *r, const void *data,
    return true;
 }
 
-/* The fence is the frame queue's progress fence and its value the id of an
- * empty submission on ring_idx, which the host answers when the GPU is done
- * with what the ring was armed for. */
-static bool
-npt_vgw32_submit_fence_sync(struct npt_renderer *r, uint32_t ring_idx,
-                            uint32_t *out_sync, uint64_t *out_value)
-{
-   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
-
-   uint64_t id = 0;
-   NTSTATUS status = npt_vgw32_queue_submit(gpu, &gpu->frame,
-                                            (uint8_t)ring_idx, NULL, 0, NULL,
-                                            0, &id);
-   if (!NT_SUCCESS(status)) {
-      npt_log("virtgpu: submit_fence_sync (ring %u) failed 0x%lx", ring_idx,
-              status);
-      npt_vgw32_check_lost(gpu, status);
-      return false;
-   }
-   *out_sync = gpu->frame.q.hw.progress_fence.handle;
-   *out_value = id;
-   return true;
-}
-
 static bool
 npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
                       const void *cmd, size_t size,
@@ -355,17 +331,6 @@ npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
    *out_sync = gpu->frame.q.hw.progress_fence.handle;
    *out_value = id;
    return true;
-}
-
-static uint64_t
-npt_vgw32_fence_sync_completed(struct npt_renderer *r)
-{
-   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
-   /* Its mapping went with the runtime device: nothing is pending. */
-   if (npt_renderer_runtime_gone(r))
-      return UINT64_MAX;
-   /* 64 bits: an x86 process needs an atomic read. */
-   return npt_vgw32_progress(&gpu->frame);
 }
 
 static bool
@@ -517,7 +482,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
     * the frame by a submission to it and by nothing else, so a driver
     * without it would show frames the GPU has not finished.  A device of
     * our own (no runtime, no presents of the kernel's) goes on without,
-    * and has no submit_fence_sync; a D3D12 device, whose presents its own queues
+    * and has no submit_gate; a D3D12 device, whose presents its own queues
     * order, makes none. */
    if (frames) {
       status = npt_vgw32_queue_init(gpu, &gpu->frame);
@@ -537,9 +502,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    gpu->base.ops.submit_cmd = npt_vgw32_submit_cmd;
    gpu->base.ops.submit_cmd_sync = npt_vgw32_submit_cmd_sync;
    if (gpu->frame.has_queue) {
-      gpu->base.ops.submit_fence_sync = npt_vgw32_submit_fence_sync;
       gpu->base.ops.submit_gate = npt_vgw32_submit_gate;
-      gpu->base.ops.fence_sync_completed = npt_vgw32_fence_sync_completed;
       gpu->base.ops.fence_sync_wait = npt_vgw32_fence_sync_wait;
    }
 

@@ -184,17 +184,6 @@ tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
 }
 
 bool
-tritonSharedBridgeFenceSync(void *pDeviceWrapper, void *pFence,
-                            uint64_t value, uint32_t *out_sync,
-                            uint64_t *out_sync_value)
-{
-   if (!pDeviceWrapper || !pFence)
-      return false;
-   return npt_event_d3d11_fence_sync(npt_com_self_device(pDeviceWrapper),
-                                     pFence, value, out_sync, out_sync_value);
-}
-
-bool
 tritonSharedBridgeFenceSyncWait(void *pDeviceWrapper, uint64_t sync_value,
                                 uint32_t timeout_ms)
 {

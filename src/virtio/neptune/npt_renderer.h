@@ -217,33 +217,21 @@ struct npt_renderer_ops {
                                       uint32_t ring_idx,
                                       void *direct_event, bool *direct_ok);
 
-   /*
-    * Windows kernel driver: an empty fence on ring_idx as a command which
-    * the scheduler holds until the host has retired it, and behind it the
-    * signal of a monitored fence of the kernel device the renderer runs on.
-    * *out_sync reaches *out_value when the ring's fence is retired.  A wait
-    * for that value which is queued on another kernel context (a present
-    * context) orders that context behind the fence without a thread having
-    * to wait.  The commands go to a hardware queue of their own, so a fence
-    * the host holds does not hold up submit_cmd_sync.
-    */
-   bool (*submit_fence_sync)(struct npt_renderer *renderer, uint32_t ring_idx,
-                             uint32_t *out_sync, uint64_t *out_value);
-
-   /* A command to the frame queue (the hardware queue of
-    * submit_fence_sync), with a payload the host runs when the scheduler
-    * lets the command through: a gate wait, which names its own fence, so
-    * the command is answered when that fence is reached and nothing has to
-    * be paired with it.  primaries are the allocation handles of the
-    * primaries the frame ends in.  *out_sync and *out_value as
-    * submit_fence_sync. */
+   /* Windows kernel driver: a command to the frame queue -- a hardware
+    * queue of the kernel device the renderer runs on, of its own, so a
+    * command the host holds does not hold up submit_cmd_sync -- with a
+    * payload the host runs when the scheduler lets the command through: a
+    * gate wait, which names its own fence, so the command is answered when
+    * that fence is reached and nothing has to be paired with it.
+    * primaries are the allocation handles of the primaries the frame ends
+    * in.  *out_sync, the queue's progress fence, reaches *out_value when the
+    * command is answered.  A wait for that value which is queued on another
+    * kernel context (a present context) orders that context behind the
+    * frame without a thread having to wait. */
    bool (*submit_gate)(struct npt_renderer *renderer, uint32_t ring_idx,
                        const void *cmd, size_t size,
                        const uint32_t *primaries, unsigned primary_count,
                        uint32_t *out_sync, uint64_t *out_value);
-
-   /* The last value the fence of submit_fence_sync has reached. */
-   uint64_t (*fence_sync_completed)(struct npt_renderer *renderer);
 
    /* Blocks until that fence has reached value; false after timeout_ms. */
    bool (*fence_sync_wait)(struct npt_renderer *renderer, uint64_t value,
@@ -607,26 +595,6 @@ npt_renderer_submit_gate(struct npt_renderer *renderer, uint32_t ring_idx,
                                        out_value);
    }
    return false;
-}
-
-static inline bool
-npt_renderer_submit_fence_sync(struct npt_renderer *renderer,
-                               uint32_t ring_idx, uint32_t *out_sync,
-                               uint64_t *out_value)
-{
-   if (renderer->ops.submit_fence_sync) {
-      return renderer->ops.submit_fence_sync(renderer, ring_idx, out_sync,
-                                             out_value);
-   }
-   return false;
-}
-
-static inline uint64_t
-npt_renderer_fence_sync_completed(struct npt_renderer *renderer)
-{
-   if (renderer->ops.fence_sync_completed)
-      return renderer->ops.fence_sync_completed(renderer);
-   return UINT64_MAX;
 }
 
 static inline bool

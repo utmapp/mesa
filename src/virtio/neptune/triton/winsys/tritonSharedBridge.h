@@ -45,15 +45,9 @@ struct triton_adapter_probe {
 
 void tritonSharedBridgeAdapterProbe(struct triton_adapter_probe *out);
 
-/* GPU completion of `value` on pFence (an ID3D11Fence of pDeviceWrapper's
- * device) as a value of a kernel monitored fence of the same kernel device:
- * npt_event_d3d11_fence_sync. */
-bool tritonSharedBridgeFenceSync(void *pDeviceWrapper, void *pFence,
-                                 uint64_t value, uint32_t *out_sync,
-                                 uint64_t *out_sync_value);
-
-/* Blocks until the kernel fence of tritonSharedBridgeFenceSync has reached
- * sync_value; false after timeout_ms. */
+/* Blocks until the progress fence of the transport's frame queue (the
+ * values npt_d3d11_fence_gate hands out) has reached sync_value; false
+ * after timeout_ms. */
 bool tritonSharedBridgeFenceSyncWait(void *pDeviceWrapper,
                                      uint64_t sync_value,
                                      uint32_t timeout_ms);
