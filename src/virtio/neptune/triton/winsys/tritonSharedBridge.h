@@ -60,9 +60,10 @@ struct triton_shared_texture_desc {
 bool tritonSharedBridgeExportBlob(void *pResourceWrapper,
                                   struct triton_shared_texture_desc *desc);
 
-/* Consumer: import the texture backed by \p res_id on the device
- * behind \p pDeviceWrapper (an ID3D11Device* Neptune COM wrapper),
- * rebuilding it from \p desc, and return its ID3D11Texture2D* COM
+/* Consumer: open the texture backed by the VM-global resource \p res_id
+ * on the device behind \p pDeviceWrapper (an ID3D11Device* Neptune COM
+ * wrapper), by a command to the host which names the resource and
+ * rebuilds the texture from \p desc; returns its ID3D11Texture2D* COM
  * wrapper (NULL on failure). */
 void *tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
                                 const struct triton_shared_texture_desc *desc);

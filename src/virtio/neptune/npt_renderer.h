@@ -139,20 +139,6 @@ struct npt_renderer_ops {
    int (*create_host_blob)(struct npt_renderer *renderer,
                            uint64_t blob_id, uint64_t size);
 
-   /* Attach an existing VM-global virtio resource (a shared texture's
-    * blob, created by another process/device) to THIS TRANSPORT
-    * CONTEXT, so the host worker receives the resource's dmabuf via
-    * the proxy's attach-forwarding before a SHARED_OPEN_RES names it.
-    * Venus analog: dma-buf import (PRIME fd -> bo -> ATTACH).
-    * Implemented as a VIOGPU_RESOURCE_TYPE_IMPORT allocation on the
-    * transport device; out_alloc/out_res_kmt are opaque WDDM handles
-    * for release_import_res at teardown.  DDI/Win32 only. */
-   bool (*import_res)(struct npt_renderer *renderer, uint32_t res_id,
-                      uint64_t size,
-                      uint32_t *out_alloc, uint32_t *out_res_kmt);
-   void (*release_import_res)(struct npt_renderer *renderer,
-                              uint32_t alloc, uint32_t res_kmt);
-
    /* One WSI instance per swapchain: init returns *out_wsi, which the
     * other wsi_* ops take, until wsi_destroy.
     * Implementation takes ownership (dups) the FDs.
@@ -483,24 +469,6 @@ npt_renderer_create_host_blob(struct npt_renderer *renderer,
    return -1;
 }
 
-static inline bool
-npt_renderer_import_res(struct npt_renderer *renderer, uint32_t res_id,
-                        uint64_t size,
-                        uint32_t *out_alloc, uint32_t *out_res_kmt)
-{
-   if (renderer && renderer->ops.import_res)
-      return renderer->ops.import_res(renderer, res_id, size,
-                                      out_alloc, out_res_kmt);
-   return false;
-}
-
-static inline void
-npt_renderer_release_import_res(struct npt_renderer *renderer,
-                                uint32_t alloc, uint32_t res_kmt)
-{
-   if (renderer && renderer->ops.release_import_res)
-      renderer->ops.release_import_res(renderer, alloc, res_kmt);
-}
 
 static inline bool
 npt_renderer_wsi_init(struct npt_renderer *renderer,

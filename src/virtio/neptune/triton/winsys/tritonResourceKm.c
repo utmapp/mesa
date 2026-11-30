@@ -341,11 +341,13 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
  * VIOGPU_CREATE_ALLOCATION_EXCHANGE it passed to pfnAllocateCb),
  * round-tripped by the runtime, plus the KM allocation handle.  The
  * virtio res_id bound to the exporter's dmabuf, which the KMD wrote into
- * that private data, is attached to this process's transport context and
- * imported on this device -- the imported texture aliases the
- * exporter's memory.  PFND3D10DDI_OPENRESOURCE is VOID, so failure MUST
- * be signalled via pfnSetErrorCb or the runtime leaves a NULL resource
- * that later no-ops. */
+ * that private data, is opened on this device by a command to the host
+ * which names it (tritonSharedBridgeOpenRes) -- the texture it makes
+ * aliases the exporter's memory.  The kernel driver attached the resource
+ * to this device's virtio context when the runtime opened the allocation;
+ * the driver attaches nothing itself.  PFND3D10DDI_OPENRESOURCE is VOID,
+ * so failure MUST be signalled via pfnSetErrorCb or the runtime leaves a
+ * NULL resource that later no-ops. */
 void APIENTRY
 tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pArgs,
                    D3D10DDI_HRESOURCE hResource, D3D10DDI_HRTRESOURCE hRTResource)
