@@ -197,9 +197,10 @@ tritonOmBindTargets(D3D10DDI_HDEVICE hDevice,
 
     /* The DDI always binds everything ("the Direct3D DDI always binds
      * everything", SetRenderTargets(D3D11)), so NumUAVs == 0 means no OM
-     * UAVs.  Say so explicitly: whether a plain OMSetRenderTargets clears
-     * previously bound UAVs differs between host backends.  UAVRangeStart
-     * and UAVRangeSize are change hints only. */
+     * UAVs, and the call which says that in the API is the one which names
+     * the unordered access views, with none: this is the translation of
+     * the DDI call, on every host.  UAVRangeStart and UAVRangeSize are
+     * change hints only. */
     (void)UAVRangeStart; (void)UAVRangeSize;
     if (NumUAVs == 0)
         UAVStartSlot = NumRTVs;
@@ -220,6 +221,21 @@ tritonOmBindTargets(D3D10DDI_HDEVICE hDevice,
     for (UINT i = 0; i < NumRTVs && !*pHasTargets; ++i)
         *pHasTargets = aRTV[i] != NULL;
     return TRUE;
+}
+
+void APIENTRY
+tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
+                       const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+                       UINT NumRTVs, UINT ClearSlots,
+                       D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+                       const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
+                       const UINT *pUAVInitialCounts, UINT UAVStartSlot,
+                       UINT NumUAVs, UINT UAVRangeStart, UINT UAVRangeSize)
+{
+    BOOL hasTargets;
+    (void)tritonOmBindTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV, phUAVs,
+                              pUAVInitialCounts, UAVStartSlot, NumUAVs,
+                              UAVRangeStart, UAVRangeSize, &hasTargets);
 }
 
 /* ---------- ShaderResourceView ---------- */

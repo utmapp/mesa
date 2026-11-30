@@ -11,9 +11,11 @@
 #include "triton_log.h"
 #include "tritonHostCaps.h"
 #include "tritonNeptune.h"
+#include "tritonWaConfig.h"
 
 void
-tritonGetCapsFromHost(const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE Type,
+tritonGetCapsFromHost(const struct triton_wa_config *cfg, BOOL tirCoverage,
+                      const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE Type,
                       void *pData, UINT DataSize)
 {
     const struct { D3D10_2DDICAPS_TYPE Type; void *pData; UINT DataSize; } args =
@@ -75,7 +77,7 @@ tritonGetCapsFromHost(const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE T
          * are validated. */
         D3D11_1DDI_ARCHITECTURE_INFO_DATA *pCaps =
             (D3D11_1DDI_ARCHITECTURE_INFO_DATA *)pArgs->pData;
-        const BOOL hostTbdr = (triton_npt_capset_flags() & TRITON_HOSTCAP_TBDR) ||
+        const BOOL hostTbdr = (cfg->capset & TRITON_HOSTCAP_TBDR) ||
                               (HC11(ARCH) && hc->arch.TileBasedDeferredRenderer);
         TRITON_CAP_TODO("d3d11", "ARCHITECTURE_INFO.TileBasedDeferredRenderer",
                         pCaps->TileBasedDeferredRenderer, TRUE, hostTbdr, FALSE,
@@ -109,12 +111,10 @@ tritonGetCapsFromHost(const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE T
         UINT top = 0;
         /* 11.1 requires target-independent rasterization.  The host either
          * does it (the capset's D3D11_TIR) or asks for the coverage patch
-         * which stands in for it (a workaround flag); a host which says
-         * neither gets 11.0. */
+         * which stands in for it (tirCoverage, the caller's reading of the
+         * workaround flag); a host which says neither gets 11.0. */
         const BOOL tir =
-            (triton_npt_capset_flags() & TRITON_HOSTCAP_D3D11_TIR) ||
-            (triton_npt_workaround_flags() &
-             TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR);
+            (cfg->capset & TRITON_HOSTCAP_D3D11_TIR) || tirCoverage;
         if (hc->probed && hostFL > (UINT)D3D_FEATURE_LEVEL_11_0 && !tir)
             TRITON_CAP_FIXED("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel",
                              top, TRUE, hostFL, (UINT)D3D_FEATURE_LEVEL_11_0,

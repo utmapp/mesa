@@ -20,9 +20,12 @@ extern "C" {
  * shader, and its vertex shader as the host needs it for the layout.  Each
  * hands back what the pipeline's description then points into, for the
  * caller to free once the pipeline is created. */
-HRESULT triton12_pso_stream_output(const TRITON12_SHADER *gs,
-                                      D3D12_STREAM_OUTPUT_DESC *pOut, void **ppFree);
-void *triton12_wa_pso_vertex_shader(const TRITON12_SHADER *vs,
+HRESULT triton12_pso_stream_output(const struct triton_wa_config *cfg,
+                                   const TRITON12_SHADER *gs,
+                                   const TRITON12_SHADER *src,
+                                   D3D12_STREAM_OUTPUT_DESC *pOut, void **ppFree);
+void *triton12_wa_pso_vertex_shader(const struct triton_wa_config *cfg,
+                                    const TRITON12_SHADER *vs,
                                     const TRITON12_ELAYOUT *el,
                                     D3D12_SHADER_BYTECODE *pVS);
 

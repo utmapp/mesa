@@ -13,7 +13,8 @@
 #include "tritonNeptune.h"
 
 HRESULT
-triton12GetCapsFromHost(const struct triton_host_caps12 *hc, UINT32 hostCaps,
+triton12GetCapsFromHost(const struct triton_wa_config *cfg,
+                        const struct triton_host_caps12 *hc,
                         const D3D12DDIARG_GETCAPS *pArgs)
 {
     /* Pipeline level: FL 12_1.  D3D12 is offered only to a host whose
@@ -104,7 +105,7 @@ triton12GetCapsFromHost(const struct triton_host_caps12 *hc, UINT32 hostCaps,
          * D3D11 UMD's ARCHITECTURE_INFO. */
         D3D12DDI_ARCHITECTURE_INFO_DATA *pCaps =
             (D3D12DDI_ARCHITECTURE_INFO_DATA *)pArgs->pData;
-        const BOOL hostTbdr = (hostCaps & TRITON_HOSTCAP_TBDR) ||
+        const BOOL hostTbdr = (cfg->capset & TRITON_HOSTCAP_TBDR) ||
                               (HC12(ARCH1) && hc->arch1.TileBasedRenderer);
         TRITON_CAP_TODO("d3d12", "ARCHITECTURE_INFO.TileBasedDeferredRenderer",
                         pCaps->TileBasedDeferredRenderer, TRUE, hostTbdr, FALSE,

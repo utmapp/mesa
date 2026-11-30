@@ -34,7 +34,6 @@ extern "C" {
 #include "tritonDxil.h"
 #include "tritonDxbc.h"
 #include "tritonNeptune.h"
-extern "C" uint32_t triton_npt_workaround_flags(void) { return 0; }
 }
 
 static int g_checks, g_fails;

@@ -17,6 +17,7 @@
 
 #include "tritonDxbc.h"
 #include "tritonDxil.h"
+#include "tritonWaConfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -66,6 +67,8 @@ typedef struct TRITON12_DEVICE_CORE {
      * which a new list is given one of (the adapter's, filled in
      * pfnFillDDITable). */
     const D3D12DDI_HRTTABLE     *phRTTableCmdList;
+    /* What the host asks for, as the device found it when it was created. */
+    struct triton_wa_config      Wa;
     /* The host maps a texture's memory in rows and takes that layout
      * (the adapter's probe, read when the device is created). */
     BOOL                         CpuVisibleTextures;
@@ -380,13 +383,15 @@ void t12ResourceLayout(TRITON12_DEVICE_CORE *p, TRITON12_RESOURCE_CORE *r,
                        const D3D12_HEAP_PROPERTIES *pProps,
                        D3D12_RESOURCE_DESC *pDesc);
 void t12ResourceDesc(const D3D12DDIARG_CREATERESOURCE_0003 *pR, D3D12_RESOURCE_DESC *pDesc);
-VOID t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs, D3D12DDI_HSHADER hShader, const char *tag, int tessellation);
+VOID t12CreateShaderCommon(const struct triton_wa_config *cfg,
+                           const D3D12DDIARG_CREATE_SHADER_0010 *pArgs, D3D12DDI_HSHADER hShader, const char *tag, int tessellation);
 #endif /* TRITON12_H */
 
 /* A capability of the adapter which is the host's to answer
- * (tritonCaps12.c); hostCaps is the capset's TRITON_HOSTCAP_* word. */
+ * (tritonCaps12.c), of the host `cfg` describes. */
 struct triton_host_caps12;
-HRESULT triton12GetCapsFromHost(const struct triton_host_caps12 *hc, UINT32 hostCaps,
+HRESULT triton12GetCapsFromHost(const struct triton_wa_config *cfg,
+                                const struct triton_host_caps12 *hc,
                                 const D3D12DDIARG_GETCAPS *pArgs);
 
 /* The host objects of a root signature and of a pipeline state

@@ -375,14 +375,13 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     }
 
     /* What the host asks the driver to do for its backend, latched for the
-     * device.  The coverage patch for target-independent rasterization
-     * lives behind three entry points of its own, which a device whose
-     * host does not ask for it never has: every WDDM 2 table begins as the
-     * 2.0 one. */
-    p->wa.waTirCoverage = (triton_npt_workaround_flags() &
-                        TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR) != 0;
-    if (p->wa.waTirCoverage)
-        tritonWaTirInstall(pArgs->pWDDM2_0DeviceFuncs);
+     * device.  A workaround of the binds lives behind entry points of its
+     * own, which a device whose host does not ask for it never has: every
+     * WDDM 2 table begins as the 2.0 one. */
+    triton_wa_init(&p->wa.cfg, triton_npt_workaround_flags(), triton_npt_capset_flags());
+    p->wa.waTirCoverage =
+        triton_wa_enabled(&p->wa.cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS);
+    triton_wa_patch_device_funcs(&p->wa.cfg, pArgs->pWDDM2_0DeviceFuncs);
     TR_LOG("CreateDevice: got Neptune device, requested level 0x%x, host level 0x%x",
            (unsigned)requested, (unsigned)hostLevel);
 
@@ -592,7 +591,14 @@ static HRESULT APIENTRY tritonGetCaps(D3D10DDI_HADAPTER hAdapter,
         break;
     }
     default:
-        tritonGetCapsFromHost(hc, pArgs->Type, pArgs->pData, pArgs->DataSize);
+        {
+            /* No device yet: the host as the adapter finds it. */
+            struct triton_wa_config cfg;
+            triton_wa_init(&cfg, triton_npt_workaround_flags(), triton_npt_capset_flags());
+            tritonGetCapsFromHost(&cfg,
+                                  triton_wa_enabled(&cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS),
+                                  hc, pArgs->Type, pArgs->pData, pArgs->DataSize);
+        }
         break;
     }
     return S_OK;

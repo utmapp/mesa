@@ -28,6 +28,7 @@ triton_workaround_src = files(
   'workaround/tritonShader.c',
   'workaround/tritonDxbc.cpp',
   'workaround/tritonDxil.c',
+  'workaround/tritonWaRegistry.c',
 )
 
 triton_winsys_src = files(
@@ -136,7 +137,7 @@ libtriton_winsys = static_library(
 if with_tests
   # The shader code by itself: the tests link the workaround library and
   # nothing else of the driver, and say what the host asks to be worked
-  # around themselves (triton_npt_workaround_flags).
+  # around themselves (struct triton_wa_config).
   #
   # d3dcompiler_47.dll, loaded at run time, is the reference: its
   # containers check the digest, and its signature parts, fed back with its

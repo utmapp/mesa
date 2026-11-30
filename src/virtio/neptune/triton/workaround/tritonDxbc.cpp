@@ -467,7 +467,11 @@ UINT collectSigEntries(const void *pDdi, UINT cDdi, UINT stride,
         }
     }
 
-    /* Synthesise entries for declared elements the DDI set lacks.  Match
+    /* Synthesise entries for declared elements the DDI set lacks: the DDI
+     * hands the signatures apart from the shader and not always whole,
+     * and the API takes one container, whose signatures have to name
+     * what the shader declares.  This is translation, on every host, and
+     * has no entry in the workaround registry.  Match
      * on component overlap, not just register: packed elements share a
      * register (dcl o2.xyz + dcl o2.w are two elements), and an existing
      * entry for one must not suppress synthesis of the other. */
@@ -683,7 +687,8 @@ UINT assignSemantics(SigEntry *a, UINT n, SigClass cls, dxbc::ShaderType stage,
     return n;
 }
 
-dxbc::Signature makeSignature(util::FourCC tag, SigClass cls,
+dxbc::Signature makeSignature(const struct triton_wa_config *cfg,
+                              util::FourCC tag, SigClass cls,
                               dxbc::ShaderType stage,
                               const SigEntry *pEntries, UINT cEntries)
 {
@@ -709,7 +714,7 @@ dxbc::Signature makeSignature(util::FourCC tag, SigClass cls,
          * bound. */
         if (stage == dxbc::ShaderType::eVertex && cls == SigClass::eInput
             && s.dxSysValue == SV::eNone && m && (m & (m - 1)) == 0
-            && (triton_npt_workaround_flags() & TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK))
+            && triton_wa_enabled(cfg, TRITON_WA_ID_WIDEN_SCALAR_VS_INPUT_MASK))
             m = ((m << 1) - 1u) | 0x3u;
         UINT used;
         if (cls == SigClass::eInput) {
@@ -935,7 +940,8 @@ size_t containerSize(const void *pDxbc, SIZE_T cbDxbc)
 
 /* ---------- tritonBuildDxbc ---------- */
 
-void *tritonBuildDxbc(const UINT *pTokens, SIZE_T cbTokens,
+void *tritonBuildDxbc(const struct triton_wa_config *cfg,
+                      const UINT *pTokens, SIZE_T cbTokens,
                       const void *pInEntries,    UINT cInSigs,
                       const void *pOutEntries,   UINT cOutSigs,
                       const void *pPatchEntries, UINT cPatchSigs,
@@ -982,7 +988,7 @@ void *tritonBuildDxbc(const UINT *pTokens, SIZE_T cbTokens,
          * changes the host asks for. */
         const bool linearize =
             stage == dxbc::ShaderType::ePixel &&
-            (triton_npt_workaround_flags() & TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT);
+            triton_wa_enabled(cfg, TRITON_WA_ID_LINEARIZE_NOPERSPECTIVE_PS_INPUT);
         UINT cLinearized = 0;
 
         CodeEditor code(pTokens, cbTokens);
@@ -1052,12 +1058,12 @@ void *tritonBuildDxbc(const UINT *pTokens, SIZE_T cbTokens,
             minPrec = sc->patch[i].minPrec != 0;
 
         const dxbc::Signature sigIn = makeSignature(
-            minPrec ? kIsg1 : kIsgn, SigClass::eInput, stage, sc->in, cIn);
+            cfg, minPrec ? kIsg1 : kIsgn, SigClass::eInput, stage, sc->in, cIn);
         const dxbc::Signature sigOut = makeSignature(
-            minPrec ? kOsg1 : (geometry && verMajor >= 5) ? kOsg5 : kOsgn,
+            cfg, minPrec ? kOsg1 : (geometry && verMajor >= 5) ? kOsg5 : kOsgn,
             SigClass::eOutput, stage, sc->out, cOut);
         const dxbc::Signature sigPatch = makeSignature(
-            minPrec ? kPsg1 : kPcsg, SigClass::ePatch, stage, sc->patch, cPatch);
+            cfg, minPrec ? kPsg1 : kPcsg, SigClass::ePatch, stage, sc->patch, cPatch);
 
         dxbc::RawChunk codeChunk;
         codeChunk.tag = (verMajor >= 5) ? kShex : kShdr;
@@ -1088,12 +1094,15 @@ void *tritonBuildDxbc(const UINT *pTokens, SIZE_T cbTokens,
  *
  * Builds a minimal DXBC container carrying ONLY an ISGN chunk that describes
  * exactly the supplied (name, semanticIndex, register) entries.  Used by
- * tritonResolveInputLayout: D3D11 CreateInputLayout validates the element
- * descs against an input signature, and dxvk rejects any signature input not
- * covered by an element -- so the signature handed to it must mirror the
- * layout's elements, not the (often larger) bound VS signature.  Every entry
- * is declared as a 4-component float32 with Used == Mask, which is all dxvk's
- * input-layout validator inspects. */
+ * tritonResolveInputLayout: a DDI input layout is elements by register,
+ * made without a shader, while D3D11 CreateInputLayout takes an input
+ * signature and validates the elements against it.  The signature of a
+ * layout is the one of its elements, not the (often larger) one of the
+ * VS bound when it is resolved.  This is translation, on every host: it
+ * has no entry in the workaround registry, and sits here beside the
+ * container builder it uses.  Every entry is declared as a
+ * 4-component float32 with Used == Mask, which is what a layout's
+ * validation reads. */
 void *tritonBuildInputSigDxbc(const char *const *pNames,
                               const UINT *pSemanticIndices,
                               const UINT *pRegisters,

@@ -39,31 +39,31 @@ VOID APIENTRY
 t12CreatePixelShader(D3D12DDI_HDEVICE hDevice,
                      const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                      D3D12DDI_HSHADER hShader)
-{ (void)hDevice; t12CreateShaderCommon(pArgs, hShader, "ps", 0); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "ps", 0); }
 
 VOID APIENTRY
 t12CreateGeometryShader(D3D12DDI_HDEVICE hDevice,
                         const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                         D3D12DDI_HSHADER hShader)
-{ (void)hDevice; t12CreateShaderCommon(pArgs, hShader, "gs", 0); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "gs", 0); }
 
 VOID APIENTRY
 t12CreateComputeShader(D3D12DDI_HDEVICE hDevice,
                        const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                        D3D12DDI_HSHADER hShader)
-{ (void)hDevice; t12CreateShaderCommon(pArgs, hShader, "cs", 0); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "cs", 0); }
 
 VOID APIENTRY
 t12CreateHullShader(D3D12DDI_HDEVICE hDevice,
                     const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                     D3D12DDI_HSHADER hShader)
-{ (void)hDevice; t12CreateShaderCommon(pArgs, hShader, "hs", 1); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "hs", 1); }
 
 VOID APIENTRY
 t12CreateDomainShader(D3D12DDI_HDEVICE hDevice,
                       const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                       D3D12DDI_HSHADER hShader)
-{ (void)hDevice; t12CreateShaderCommon(pArgs, hShader, "ds", 1); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "ds", 1); }
 
 
 /* ---------- fixed-function state objects (desc stores) ---------- */
@@ -549,17 +549,23 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         return hr;
     }
 
-    /* Stream output, declared with the geometry shader, and the vertex
+    /* Stream output, declared with the geometry shader and named from the
+     * outputs of the last stage before the rasterizer, and the vertex
      * shader as the host needs it for this layout: tritonShader12.c. */
+    const TRITON12_SHADER *soGs =
+        (const TRITON12_SHADER *)pArgs->hGeometryShader.pDrvPrivate;
+    const TRITON12_SHADER *soSrc = soGs && soGs->pDxbc ? soGs
+        : pArgs->hDomainShader.pDrvPrivate
+        ? (const TRITON12_SHADER *)pArgs->hDomainShader.pDrvPrivate
+        : (const TRITON12_SHADER *)pArgs->hVertexShader.pDrvPrivate;
     void *pSoFree = NULL;
-    hr = triton12_pso_stream_output(
-        (const TRITON12_SHADER *)pArgs->hGeometryShader.pDrvPrivate,
-        &gd.StreamOutput, &pSoFree);
+    hr = triton12_pso_stream_output(&p->Wa, soGs, soSrc, &gd.StreamOutput,
+                                    &pSoFree);
     if (FAILED(hr)) {
         if (vsSigs) HeapFree(GetProcessHeap(), 0, vsSigs);
         return hr;
     }
-    void *pReconVs = triton12_wa_pso_vertex_shader(vsForIsgn, el, &gd.VS);
+    void *pReconVs = triton12_wa_pso_vertex_shader(&p->Wa, vsForIsgn, el, &gd.VS);
 
     if (depthBounds) {
         hr = t12CreateStreamPipelineState(p, &gd, NULL, NULL, TRUE, pso);
@@ -611,8 +617,8 @@ t12CreateMeshShader(D3D12DDI_HDEVICE hDevice,
                     const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                     D3D12DDI_HSHADER hShader)
 {
-    (void)hDevice;
-    t12CreateShaderCommon((const D3D12DDIARG_CREATE_SHADER_0010 *)pArgs,
+    t12CreateShaderCommon(&triton12Core(hDevice)->Wa,
+                          (const D3D12DDIARG_CREATE_SHADER_0010 *)pArgs,
                           hShader, "ms", 0);
 }
 
@@ -621,8 +627,8 @@ t12CreateAmplificationShader(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                              D3D12DDI_HSHADER hShader)
 {
-    (void)hDevice;
-    t12CreateShaderCommon((const D3D12DDIARG_CREATE_SHADER_0010 *)pArgs,
+    t12CreateShaderCommon(&triton12Core(hDevice)->Wa,
+                          (const D3D12DDIARG_CREATE_SHADER_0010 *)pArgs,
                           hShader, "as", 0);
 }
 
@@ -638,7 +644,7 @@ t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
                         UINT NumEntries, const UINT *pStrides, UINT NumStrides,
                         UINT RasterizedStream, D3D12DDI_HSHADER hShader)
 {
-    t12CreateShaderCommon(pShader, hShader, "gs+so", 0);
+    t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pShader, hShader, "gs+so", 0);
     PTRITON12_SHADER s = (PTRITON12_SHADER)hShader.pDrvPrivate;
     if (!s)
         return;

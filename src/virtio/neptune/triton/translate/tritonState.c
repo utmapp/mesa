@@ -23,6 +23,23 @@
 
 /* ---------- Blend ---------- */
 
+void APIENTRY
+tritonSetBlendState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HBLENDSTATE hState,
+                    const FLOAT BlendFactor[4], UINT SampleMask)
+{
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
+    PTRITON_BLENDSTATE s = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
+    ID3D11DeviceContext4_OMSetBlendState(
+        pD->pCtx, s ? (ID3D11BlendState *)s->pState : NULL, BlendFactor, SampleMask);
+}
+
+void APIENTRY
+tritonDestroyBlendState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HBLENDSTATE hState)
+{
+    (void)hDevice;
+    PTRITON_BLENDSTATE s = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
+    if (s && s->pState) { ID3D11BlendState1_Release(s->pState); s->pState = NULL; }
+}
 
 /* ---------- Rasterizer ---------- */
 

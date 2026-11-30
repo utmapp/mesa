@@ -151,7 +151,7 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
     }
 
     SIZE_T cbDxbc = 0;
-    void *pDxbc = tritonBuildDxbc(pShaderCode, cbTokens,
+    void *pDxbc = tritonBuildDxbc(&pD->pWa->cfg, pShaderCode, cbTokens,
                                    sigs.pIn,    sigs.cIn,
                                    sigs.pOut,   sigs.cOut,
                                    sigs.pPatch, sigs.cPatch,
@@ -464,7 +464,8 @@ TR_SET_SHADER_WITH_IFACES(Cs)
  * (NULL name), which the host's stream-out cannot express: D3DMetal
  * dereferences the NULL name and the render-server worker dies, taking every
  * object of the process with it. The caller must not create from it. */
-static BOOL tritonFillSoDecl(const void *pBytecode, SIZE_T cbBytecode,
+static BOOL tritonFillSoDecl(const struct triton_wa_config *cfg,
+                             const void *pBytecode, SIZE_T cbBytecode,
                              const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pDdi,
                              UINT NumEntries,
                              D3D11_SO_DECLARATION_ENTRY *dstEntries,
@@ -489,7 +490,9 @@ static BOOL tritonFillSoDecl(const void *pBytecode, SIZE_T cbBytecode,
             TR_LOG("CreateGSWithSO: SO entry %u (stream %u reg %u mask 0x%x) has "
                    "no output-signature match",
                    i, src->Stream, src->RegisterIndex, src->RegisterMask);
-            complete = FALSE;
+            /* It can only travel as a gap, which a host may not take. */
+            if (triton_wa_enabled(cfg, TRITON_WA_ID_STREAM_OUTPUT_GAPS))
+                complete = FALSE;
         }
 
         D3D11_SO_DECLARATION_ENTRY *dst = &dstEntries[i];
@@ -570,7 +573,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
     }
 
     SIZE_T cbDxbc = 0;
-    void *pDxbc = tritonBuildDxbc(pArgs->pShaderCode, cbTokens,
+    void *pDxbc = tritonBuildDxbc(&pD->pWa->cfg, pArgs->pShaderCode, cbTokens,
                                    sigs.pIn,  sigs.cIn,
                                    sigs.pOut, sigs.cOut,
                                    NULL, 0,
@@ -588,7 +591,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
                                          D3D11_SO_OUTPUT_COMPONENT_COUNT];
     TritonDxbcSig *dxsigs = tritonSigScratch(pD);
     if (!dxsigs ||
-        !tritonFillSoDecl(s->pBytecode, s->cbBytecode, pArgs->pOutputStreamDecl,
+        !tritonFillSoDecl(&pD->pWa->cfg, s->pBytecode, s->cbBytecode, pArgs->pOutputStreamDecl,
                           pArgs->NumEntries, soEntries, dxsigs)) {
         /* No pfnDestroyShader after a create error - free the container. */
         HeapFree(GetProcessHeap(), 0, s->pBytecode);
@@ -643,7 +646,7 @@ void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD)
         TritonDxbcSig *dxsigs = tritonSigScratch(pD);
         HRESULT hr = E_INVALIDARG;
         if (dxsigs &&
-            tritonFillSoDecl(src->pBytecode, src->cbBytecode, gs->pSoDecl,
+            tritonFillSoDecl(&pD->pWa->cfg, src->pBytecode, src->cbBytecode, gs->pSoDecl,
                              gs->cSoDecl, soEntries, dxsigs))
             hr = ID3D11Device5_CreateGeometryShaderWithStreamOutput(
                 pD->pDev, src->pBytecode, src->cbBytecode,
@@ -815,7 +818,7 @@ BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD)
     }
     SIZE_T cbRecon = 0;
     void *pRecon = NULL;
-    if (triton_npt_workaround_flags() & TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT)
+    if (triton_wa_enabled(&pD->pWa->cfg, TRITON_WA_ID_TYPE_VS_INPUT_FROM_VERTEX_FORMAT))
         pRecon = tritonReconcileVsInputSig(vs->pBytecode, vs->cbBytecode,
                                            compReg, &cbRecon);
     if (pRecon) {
@@ -828,12 +831,14 @@ BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD)
         HeapFree(GetProcessHeap(), 0, pRecon);
     }
 
-    /* CreateInputLayout validates the element descs against an input
-     * signature, and the bound VS frequently declares more inputs than this
-     * layout binds, which dxvk rejects (see tritonBuildInputSigDxbc).  Pass a
-     * synthesised signature mirroring exactly the matched elements; the layout
-     * is still re-validated against the real VS at draw-time pipeline
-     * creation. */
+    /* The DDI's layout is elements by input register, made without a
+     * shader; the API's is made against an input signature.  The signature
+     * of a layout is therefore the one of its own elements, named from the
+     * shader it is resolved with (tritonBuildInputSigDxbc): translation of
+     * the DDI object, on every host, and not a workaround (it lives here for
+     * the DXBC builder it calls).  The layout is
+     * still validated against the real VS when the host builds the
+     * pipeline at a draw. */
     const void *pSigBc  = vs->pBytecode;
     SIZE_T      cbSigBc  = vs->cbBytecode;
     void       *pSynthBc = NULL;

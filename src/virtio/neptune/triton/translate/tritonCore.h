@@ -265,9 +265,14 @@ void tritonResourceCoreInitOpened(TRITON_RESOURCE_CORE *r,
 BOOL tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format);
 
 /* A capability of the adapter which is the host's to answer
- * (tritonCaps.c); pData is zeroed, DataSize bytes of it. */
+ * (tritonCaps.c), of the host `cfg` describes; tirCoverage says that the
+ * host asks for the coverage patch for target-independent rasterization
+ * (the workaround code's triton_wa_enabled, which the translation does not
+ * call).  pData is zeroed, DataSize bytes of it. */
+struct triton_wa_config;
 struct triton_host_caps11;
-void tritonGetCapsFromHost(const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE Type,
+void tritonGetCapsFromHost(const struct triton_wa_config *cfg, BOOL tirCoverage,
+                           const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE Type,
                            void *pData, UINT DataSize);
 #ifdef __cplusplus
 } /* extern "C" */
@@ -275,8 +280,9 @@ void tritonGetCapsFromHost(const struct triton_host_caps11 *hc, D3D10_2DDICAPS_T
 
 BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD);
 void tritonUnbindReconVs(TRITON_DEVICE_CORE *pD);
-/* The output merger's targets (tritonView.c), bound for the entry point
- * which then follows the binding (tritonWaOm.c). */
+/* The output merger's targets (tritonView.c): bound for the entry point,
+ * and for the one a workaround puts in its place to follow the binding
+ * (tritonWaOm.c). */
 BOOL tritonOmBindTargets(D3D10DDI_HDEVICE hDevice,
                          const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
                          UINT NumRTVs, UINT ClearSlots,

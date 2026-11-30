@@ -19,7 +19,8 @@
 #include "tritonNeptune.h"
 
 VOID
-t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
+t12CreateShaderCommon(const struct triton_wa_config *cfg,
+                      const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                       D3D12DDI_HSHADER hShader, const char *tag,
                       int tessellation)
 {
@@ -116,7 +117,7 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
         nPatch = pArgs->IOSignatures.Tessellation->NumPatchConstantSignatureEntries;
     }
 
-    s->pDxbc = tritonBuildDxbc(tok, cbTok, pIn, nIn, pOut, nOut,
+    s->pDxbc = tritonBuildDxbc(cfg, tok, cbTok, pIn, nIn, pOut, nOut,
                                pPatch, nPatch,
                                sizeof(D3D12DDIARG_SIGNATURE_ENTRY_0012),
                                &s->cbDxbc);
@@ -192,8 +193,7 @@ t12CreateVertexShader(D3D12DDI_HDEVICE hDevice,
                       const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                       D3D12DDI_HSHADER hShader)
 {
-    (void)hDevice;
-    t12CreateShaderCommon(pArgs, hShader, "vs", 0);
+    t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "vs", 0);
     PTRITON12_SHADER s = (PTRITON12_SHADER)hShader.pDrvPrivate;
     if (!s || !s->IsDxil)
         return;
@@ -266,7 +266,8 @@ t12OutputSig(const TRITON12_SHADER *s, TritonDxbcSig *out, UINT max)
  * stream output cannot take an entry without a name (D3DMetal dereferences
  * it, see tritonFillSoDecl), so no pipeline state is made from it. */
 static BOOL
-t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
+t12StreamOutputDesc(const struct triton_wa_config *cfg,
+                    const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
                     D3D12_SO_DECLARATION_ENTRY *entries, TritonDxbcSig *sigs,
                     UINT maxSigs, D3D12_STREAM_OUTPUT_DESC *out)
 {
@@ -281,11 +282,12 @@ t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
             TR_LOG("12.CreatePipelineState: stream-output entry %u (stream %u "
                    "reg %u mask 0x%x) has no output-signature element (%u parsed)",
                    i, d->Stream, d->RegisterIndex, d->RegisterMask, cSigs);
-            return FALSE;
+            if (triton_wa_enabled(cfg, TRITON_WA_ID_STREAM_OUTPUT_GAPS))
+                return FALSE;
         }
         entries[i].Stream         = d->Stream;
-        entries[i].SemanticName   = sig->Name;
-        entries[i].SemanticIndex  = sig->SemanticIndex;
+        entries[i].SemanticName   = sig ? sig->Name : NULL;   /* a gap */
+        entries[i].SemanticIndex  = sig ? sig->SemanticIndex : 0;
         entries[i].StartComponent = start;
         entries[i].ComponentCount = count;
         entries[i].OutputSlot     = (BYTE)d->OutputSlot;
@@ -299,22 +301,27 @@ t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
 }
 
 /* The stream output description of a pipeline whose geometry shader was
- * made with one.  *ppFree is what the description points into, the
- * caller's to free once the pipeline is created; S_OK with nothing set
- * when the pipeline has no stream output.
+ * made with one, its entries named from the output signature of `src`:
+ * the geometry shader itself, or for one without bytecode (stream output
+ * of the vertex or domain shader) the stage before it.  *ppFree is what
+ * the description points into, the caller's to free once the pipeline is
+ * created; S_OK with nothing set when the pipeline has no stream output.
  *
- * Only for a geometry shader with bytecode.  One without (stream output
- * of the vertex or domain shader) would make a pipeline state with stream
- * output and no geometry shader, and on D3DMetal those draw wrong, with
+ * A host which refuses stream-output gaps (STREAM_OUTPUT_GAPS) gets no
+ * stream output from a geometry shader without bytecode: a pipeline state
+ * with stream output and no geometry shader draws wrong on D3DMetal, with
  * a declaration that resolves correctly (one entry, the shader's output
  * register 0, 16-byte stride, stream 0 rasterized). */
 HRESULT
-triton12_pso_stream_output(const TRITON12_SHADER *gs,
-                              D3D12_STREAM_OUTPUT_DESC *pOut, void **ppFree)
+triton12_pso_stream_output(const struct triton_wa_config *cfg,
+                           const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
+                           D3D12_STREAM_OUTPUT_DESC *pOut, void **ppFree)
 {
     enum { SO_SIGS_MAX = 128 };
     *ppFree = NULL;
-    if (!gs || !gs->HasSo || !gs->cSoDecl || !gs->pDxbc)
+    if (!gs || !gs->HasSo || !gs->cSoDecl)
+        return S_OK;
+    if (!gs->pDxbc && triton_wa_enabled(cfg, TRITON_WA_ID_STREAM_OUTPUT_GAPS))
         return S_OK;
     /* The entries, which the description keeps a pointer to, and after
      * them the signature entries they are named from. */
@@ -325,7 +332,7 @@ triton12_pso_stream_output(const TRITON12_SHADER *gs,
         return E_OUTOFMEMORY;
     D3D12_SO_DECLARATION_ENTRY *entries = (D3D12_SO_DECLARATION_ENTRY *)mem;
     TritonDxbcSig *sigs = (TritonDxbcSig *)((BYTE *)mem + cbEntries);
-    if (!t12StreamOutputDesc(gs, gs, entries, sigs, SO_SIGS_MAX, pOut)) {
+    if (!t12StreamOutputDesc(cfg, gs, src, entries, sigs, SO_SIGS_MAX, pOut)) {
         HeapFree(GetProcessHeap(), 0, mem);
         return E_INVALIDARG;
     }
@@ -339,11 +346,12 @@ triton12_pso_stream_output(const TRITON12_SHADER *gs,
  * caller's to free once the pipeline is created, or NULL when the shader
  * is used as it is. */
 void *
-triton12_wa_pso_vertex_shader(const TRITON12_SHADER *vs, const TRITON12_ELAYOUT *el,
+triton12_wa_pso_vertex_shader(const struct triton_wa_config *cfg,
+                              const TRITON12_SHADER *vs, const TRITON12_ELAYOUT *el,
                               D3D12_SHADER_BYTECODE *pVS)
 {
     if (!el || !vs || !vs->pDxbc || vs->IsDxil ||
-        !(triton_npt_workaround_flags() & TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT))
+        !triton_wa_enabled(cfg, TRITON_WA_ID_TYPE_VS_INPUT_FROM_VERTEX_FORMAT))
         return NULL;
     unsigned char compReg[32] = { 0 };
     for (UINT i = 0; i < el->NumElements; i++)

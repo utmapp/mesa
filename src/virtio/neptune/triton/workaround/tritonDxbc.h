@@ -13,13 +13,17 @@
 
 #include <windows.h>
 
+#include "tritonWaConfig.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* Wrap a DDI token stream plus its DDI signature arrays in a DXBC
- * container.  entryStride is the DDI signature-entry size. */
-void *tritonBuildDxbc(const UINT *pTokens, SIZE_T cbTokens,
+ * container, with the changes the host of `cfg` asks for.  entryStride is
+ * the DDI signature-entry size. */
+void *tritonBuildDxbc(const struct triton_wa_config *cfg,
+                      const UINT *pTokens, SIZE_T cbTokens,
                       const void *pInEntries,    UINT cInSigs,
                       const void *pOutEntries,   UINT cOutSigs,
                       const void *pPatchEntries, UINT cPatchSigs,

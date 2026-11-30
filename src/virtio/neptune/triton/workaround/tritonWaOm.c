@@ -12,8 +12,16 @@
 #include "tritonConvert.h"
 #include "triton_log.h"
 
-void APIENTRY
-tritonDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
+/* ---------- The sample mask without targets ----------
+ *
+ * A host which ignores the output merger's sample mask while no target is
+ * bound is sent a full one for as long as that lasts, and the app's when
+ * a target comes.  The blend state is tracked for that: these entry
+ * points take the place of the plain ones (tritonState.c, tritonView.c)
+ * in the table of a device whose host asks for it. */
+
+static void APIENTRY
+tritonWaOmDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)(hDev.pDrvPrivate);
     PTRITON_BLENDSTATE s = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
@@ -21,11 +29,11 @@ tritonDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
     if (s && s->pState) { ID3D11BlendState1_Release(s->pState); s->pState = NULL; }
 }
 
-void APIENTRY
-tritonSetBlendState(D3D10DDI_HDEVICE hDevice,
-                    D3D10DDI_HBLENDSTATE hState,
-                    const FLOAT BlendFactor[4],
-                    UINT SampleMask)
+static void APIENTRY
+tritonWaOmSetBlendState(D3D10DDI_HDEVICE hDevice,
+                        D3D10DDI_HBLENDSTATE hState,
+                        const FLOAT BlendFactor[4],
+                        UINT SampleMask)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_BLENDSTATE s = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
@@ -44,7 +52,9 @@ tritonApplyBlendState(TRITON_DEVICE_CORE *pD)
         pD->pWa->omHasTargets ? pD->pWa->omSampleMask : 0xFFFFFFFFu);
 }
 
-/* The targets, bound, and then the sample mask for whether there is one. */
+/* The targets, bound, and whether there is one remembered: for the sample
+ * mask (omBlendSet is set by the tracking above alone) and for the
+ * coverage patch. */
 void APIENTRY
 tritonWaOmSetRenderTargets(D3D10DDI_HDEVICE hDevice,
                            const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
@@ -66,4 +76,25 @@ tritonWaOmSetRenderTargets(D3D10DDI_HDEVICE hDevice,
         if (pD->pWa->omBlendSet && pD->pWa->omSampleMask != 0xFFFFFFFFu)
             tritonApplyBlendState(pD);
     }
+}
+
+/* Put the entry points of the workarounds the host asks for into a
+ * device's table, in place of the plain ones it was filled with.  A device
+ * whose host asks for none keeps the plain ones and runs none of this. */
+void
+triton_wa_patch_device_funcs(const struct triton_wa_config *cfg,
+                             D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs)
+{
+    const bool mask =
+        triton_wa_enabled(cfg, TRITON_WA_ID_OM_SAMPLE_MASK_WITHOUT_TARGETS);
+    const bool tir = triton_wa_enabled(cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS);
+    if (mask) {
+        pFuncs->pfnSetBlendState     = tritonWaOmSetBlendState;
+        pFuncs->pfnDestroyBlendState = tritonWaOmDestroyBlendState;
+    }
+    if (mask || tir)
+        pFuncs->pfnSetRenderTargets  = tritonWaOmSetRenderTargets;
+    /* Last: its own entry point for the targets calls the one above. */
+    if (tir)
+        tritonWaTirInstall(pFuncs);
 }

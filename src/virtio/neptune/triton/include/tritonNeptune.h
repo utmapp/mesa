@@ -41,6 +41,8 @@ uint32_t triton_npt_capset_flags(void);
 #define TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT  (1u << 1)
 #define TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT  (1u << 2)
 #define TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR  (1u << 3)
+#define TRITON_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS    (1u << 4)
+#define TRITON_WA_STREAM_OUTPUT_GAPS                (1u << 5)
 
 /* The bits the host reported for the device's back end; 0 before a device
  * has brought a ring up. */

@@ -256,6 +256,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     p->km.GateRings = npt_d3d12_reserve_gate_rings(dev);
 
     p->core.CpuVisibleTextures = triton12CpuVisibleTextures(pAdapter);
+    triton_wa_init(&p->core.Wa, triton_npt_workaround_flags(), triton_npt_capset_flags());
     p->core.phRTTableCmdList = pAdapter->hRTTableCmdList;
 
     /* Host tiled-resource support, which picks the reserved-resource
@@ -538,7 +539,12 @@ triton12GetCaps(D3D12DDI_HADAPTER hAdapter, const D3D12DDIARG_GETCAPS *pArgs)
         break;
     }
     default:
-        return triton12GetCapsFromHost(hc, hostCaps, pArgs);
+    {
+        /* No device yet: the host as the adapter found it. */
+        struct triton_wa_config cfg;
+        triton_wa_init(&cfg, triton_npt_workaround_flags(), hostCaps);
+        return triton12GetCapsFromHost(&cfg, hc, pArgs);
+    }
     }
     return S_OK;
 }

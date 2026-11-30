@@ -19,10 +19,15 @@
 
 #include "tritonDxbc.h"
 #include "tritonNeptune.h"
+/* The DDI headers define their constants as variables in C, and the
+ * workaround library already holds a definition of each. */
+#define _D3D10_CONSTANTS
+#define _D3D10_1_CONSTANTS
+#define _D3D12DDI_CONSTANTS
+#include "tritonWa12.h"
 
-/* The host's workaround flags, which the test sets. */
-static uint32_t g_waFlags;
-uint32_t triton_npt_workaround_flags(void) { return g_waFlags; }
+/* What the host asks for, which the test sets: by default nothing. */
+static struct triton_wa_config g_wa = { 0, 0 };
 
 /* The container format, as much of it as the test reads by itself. */
 #define FOURCC(a, b, c, d) \
@@ -289,7 +294,7 @@ static void *rebuild(const Blob *fxc, SIZE_T *pcb,
         pi = di12; po = dout12; pp = dp12;
     }
 
-    void *built = tritonBuildDxbc(tokens, cbCode,
+    void *built = tritonBuildDxbc(&g_wa, tokens, cbCode,
                                   ni ? pi : NULL, ni,
                                   no ? po : NULL, no,
                                   np ? pp : NULL, np,
@@ -603,7 +608,7 @@ static void testMinPrecAndReconcile(void)
                     di[i].minPrec = 1;  /* FLOAT_16 */
 
         SIZE_T cb = 0;
-        void *built = tritonBuildDxbc(tokens, cbCode, di, ni, dout, no,
+        void *built = tritonBuildDxbc(&g_wa, tokens, cbCode, di, ni, dout, no,
                                       NULL, 0, 20, &cb);
         CHECK(built != NULL, "build (prec=%d)", fPrec);
         if (!built) continue;
@@ -671,9 +676,9 @@ static void testWidenFlag(void)
     sigToDdi(so, no, dout);
 
     for (int fWiden = 0; fWiden <= 1; ++fWiden) {
-        g_waFlags = fWiden ? TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK : 0;
+        g_wa.flags = fWiden ? TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK : 0;
         SIZE_T cb = 0;
-        void *built = tritonBuildDxbc(tokens, cbCode, di, ni, dout, no,
+        void *built = tritonBuildDxbc(&g_wa, tokens, cbCode, di, ni, dout, no,
                                       NULL, 0, 20, &cb);
         CHECK(built != NULL, "build widen=%d", fWiden);
         if (!built) continue;
@@ -697,7 +702,85 @@ static void testWidenFlag(void)
               "widen shader shape (%u scalar, %u vid)", nScalar, nVid);
         HeapFree(GetProcessHeap(), 0, built);
     }
-    g_waFlags = 0;
+    g_wa.flags = 0;
+    free(b.p);
+}
+
+/* The signatures completed from the declarations, whatever the host asks
+ * for: the DDI hands the output signature of this shader with none of its
+ * entries, as the runtime does for a stream-output geometry shader. */
+static void testSignatureCompleteness(void)
+{
+    static const char *src =
+        "struct O { float4 p : SV_Position; float2 t : TEXCOORD0; };"
+        "O main(float4 p : POSITION) { O o; o.p = p; o.t = p.xy; return o; }";
+    Blob b;
+    if (!compileHlsl(src, "main", "vs_5_0", &b)) {
+        CHECK(0, "compile completeness vs");
+        return;
+    }
+    UINT cbCode = 0;
+    const UINT *tokens =
+        (const UINT *)findChunk(b.p, DXBC_BLOB_TYPE_SHEX, &cbCode);
+    static const UINT inTags[]  = { DXBC_BLOB_TYPE_ISGN };
+    static const UINT outTags[] = { DXBC_BLOB_TYPE_OSGN };
+    SigElem si[16];
+    UINT ni;
+    parseSig(b.p, inTags, 1, si, &ni, 16);
+    DdiEntry di[16];
+    sigToDdi(si, ni, di);
+
+    SIZE_T cb = 0;
+    void *built = tritonBuildDxbc(&g_wa, tokens, cbCode, di, ni, NULL, 0,
+                                  NULL, 0, 20, &cb);
+    CHECK(built != NULL, "build with no output entries");
+    if (built) {
+        validateContainer(built, cb);
+        SigElem to[16];
+        UINT nto = 0;
+        parseSig(built, outTags, 1, to, &nto, 16);
+        CHECK(nto == 2u, "output elements %u", nto);
+        HeapFree(GetProcessHeap(), 0, built);
+    }
+    free(b.p);
+}
+
+/* An application's container which comes without a digest is given one,
+ * whatever the host's workaround flags and capset say: D3D12 is offered
+ * only to a host which takes DXIL, in a signed container. */
+static void testContainerDigest(void)
+{
+    Blob b;
+    if (!compileHlsl(HLSL_PS_BASIC, "main", "ps_5_0", &b)) {
+        CHECK(0, "compile digest ps");
+        return;
+    }
+    BYTE digest[16];
+    memcpy(digest, (const BYTE *)b.p + 4, sizeof(digest));
+    memset((BYTE *)b.p + 4, 0, sizeof(digest));
+
+    static const struct { uint32_t flags, capset; } cases[] = {
+        { 0,           TRITON_HOSTCAP_DXIL },
+        { 0,           0                   },
+        { 0xffffffffu, 0                   },
+    };
+    for (UINT i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct triton_wa_config cfg;
+        triton_wa_init(&cfg, cases[i].flags, cases[i].capset);
+        D3D12DDIARG_CREATE_SHADER_0010 args;
+        memset(&args, 0, sizeof(args));
+        args.pShaderCode = (const UINT *)b.p;
+        TRITON12_SHADER s;
+        D3D12DDI_HSHADER h;
+        h.pDrvPrivate = &s;
+        t12CreateShaderCommon(&cfg, &args, h, "test", 0);
+        CHECK(s.pDxbc != NULL && s.cbDxbc == b.cb, "container %u kept", i);
+        if (!s.pDxbc)
+            continue;
+        CHECK(!memcmp((const BYTE *)s.pDxbc + 4, digest, sizeof(digest)),
+              "container %u: digest given", i);
+        HeapFree(GetProcessHeap(), 0, s.pDxbc);
+    }
     free(b.p);
 }
 
@@ -808,6 +891,41 @@ static int disasmCount(const void *dxbc, SIZE_T cb, const char *needle)
 }
 
 /* The vCoverage substitution for target-independent rasterization. */
+/* The registry: a workaround follows its key and nothing else. */
+static void testRegistry(void)
+{
+    static const struct { enum triton_wa_id id; uint32_t flag; } byFlag[] = {
+        { TRITON_WA_ID_WIDEN_SCALAR_VS_INPUT_MASK, TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK },
+        { TRITON_WA_ID_TYPE_VS_INPUT_FROM_VERTEX_FORMAT, TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT },
+        { TRITON_WA_ID_LINEARIZE_NOPERSPECTIVE_PS_INPUT, TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT },
+        { TRITON_WA_ID_TIR_FIXED_COVERAGE_PS, TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR },
+        { TRITON_WA_ID_OM_SAMPLE_MASK_WITHOUT_TARGETS, TRITON_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS },
+        { TRITON_WA_ID_STREAM_OUTPUT_GAPS, TRITON_WA_STREAM_OUTPUT_GAPS },
+    };
+    /* Every workaround is keyed on a flag of its own, and the flags have
+     * no gap: host and guest change together, so none is kept free. */
+    uint32_t all = 0;
+    for (UINT i = 0; i < sizeof(byFlag) / sizeof(byFlag[0]); i++)
+        all |= byFlag[i].flag;
+    CHECK(sizeof(byFlag) / sizeof(byFlag[0]) == TRITON_WA_ID_COUNT,
+          "%u workarounds, %u keyed here",
+          (unsigned)TRITON_WA_ID_COUNT, (unsigned)(sizeof(byFlag) / sizeof(byFlag[0])));
+    CHECK(all == (1u << TRITON_WA_ID_COUNT) - 1u, "workaround flags 0x%x", all);
+    struct triton_wa_config cfg;
+    for (UINT i = 0; i < sizeof(byFlag) / sizeof(byFlag[0]); i++) {
+        triton_wa_init(&cfg, byFlag[i].flag, 0);
+        for (UINT j = 0; j < sizeof(byFlag) / sizeof(byFlag[0]); j++)
+            CHECK(triton_wa_enabled(&cfg, byFlag[j].id) == (i == j),
+                  "%s with the flag of %s", triton_wa_name(byFlag[j].id),
+                  triton_wa_name(byFlag[i].id));
+    }
+    /* No capability of the host turns one on. */
+    triton_wa_init(&cfg, 0, 0xffffffffu);
+    for (UINT id = 0; id < TRITON_WA_ID_COUNT; id++)
+        CHECK(!triton_wa_enabled(&cfg, (enum triton_wa_id)id),
+              "%s with the capset alone", triton_wa_name((enum triton_wa_id)id));
+}
+
 static void testInputCoverage(void)
 {
     Blob in, out;
@@ -897,6 +1015,9 @@ int main(void)
     testMinPrecAndReconcile();
     testWidenFlag();
     testInputCoverage();
+    testRegistry();
+    testSignatureCompleteness();
+    testContainerDigest();
 
     printf("%d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

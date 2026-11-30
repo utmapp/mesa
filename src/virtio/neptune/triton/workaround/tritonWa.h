@@ -10,6 +10,7 @@
 #define TRITON_WA_H
 
 #include "tritonCore.h"
+#include "tritonWaConfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +18,9 @@ extern "C" {
 
 /* What working around the host's back end keeps. */
 typedef struct TRITON_WA_DEVICE {
+    /* What the host asks for, as the device found it when it was created. */
+    struct triton_wa_config         cfg;
+
     /* Signature entries for input-layout resolution and stream-output
      * declarations (TRITON_SIG_SCRATCH of them, tritonSigScratch): too big
      * for the stack of an application thread, and the device is not
@@ -97,9 +101,24 @@ typedef struct TRITON_SHADER {
 /* Send the tracked blend state to the host (tritonState.c). */
 void tritonApplyBlendState(TRITON_DEVICE_CORE *pD);
 
-/* The coverage patch for target-independent rasterization, for a device
- * whose host asks for it: puts the entry points which keep the patched
- * pixel shader bound into the device's table (tritonShader.c). */
+/* The entry points of the workarounds the host of `cfg` asks for, put
+ * into a device's table in place of the plain ones (tritonWaOm.c). */
+void triton_wa_patch_device_funcs(const struct triton_wa_config *cfg,
+                                  D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs);
+
+/* The targets bound and whether there is one remembered (tritonWaOm.c). */
+void APIENTRY tritonWaOmSetRenderTargets(D3D10DDI_HDEVICE hDevice,
+                                         const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+                                         UINT NumRTVs, UINT ClearSlots,
+                                         D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+                                         const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
+                                         const UINT *pUAVInitialCounts,
+                                         UINT UAVStartSlot, UINT NumUAVs,
+                                         UINT UAVRangeStart, UINT UAVRangeSize);
+
+/* The part of that for the coverage patch for target-independent
+ * rasterization: the entry points which keep the patched pixel shader
+ * bound (tritonShader.c). */
 void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs);
 
 #ifdef __cplusplus
