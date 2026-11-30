@@ -191,6 +191,9 @@ struct npt_capset {
 /* The host's gate wait takes an ID3D11Fence as well as an ID3D12Fence; a
  * host without the bit goes fatal on one. */
 #define NPT_CAPSET_CAP_GATE_D3D11                (1u << 9)
+/* The host takes a ring submission (NPT_TRANSPORT_RING_SUBMIT) and retires
+ * the fences of the timelines below the event rings in order. */
+#define NPT_CAPSET_CAP_RING_SUBMIT               (1u << 10)
 
 #ifdef __WINE__
 void npt_log_impl(const char *fmt, ...);
