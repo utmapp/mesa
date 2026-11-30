@@ -487,14 +487,20 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
       goto fail;
    }
 
-   /* Without it there is no submit_fence_sync, and its users wait for the
-    * host themselves.  Only a D3D11 device's frames take it
-    * (npt_event_d3d11_fence_sync): a D3D12 device makes none. */
+   /* The queue a D3D11 frame's completion is submitted to.  A D3D11
+    * device of the runtime has to have it: its presents are ordered behind
+    * the frame by a submission to it and by nothing else, so a driver
+    * without it would show frames the GPU has not finished.  A device of
+    * our own (no runtime, no presents of the kernel's) goes on without,
+    * and has no submit_fence_sync; a D3D12 device, whose presents its own queues
+    * order, makes none. */
    if (frames) {
       status = npt_vgw32_queue_init(gpu, &gpu->frame);
       if (!NT_SUCCESS(status)) {
          npt_log("virtgpu: no frame queue (0x%lx)", status);
          npt_vgw32_queue_fini(gpu, &gpu->frame);
+         if (rt)
+            goto fail;
       }
    }
 
