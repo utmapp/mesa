@@ -262,23 +262,13 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     TR_LOG("CreateDevice: Interface=0x%08x Version=0x%08x Flags=0x%08x",
            pArgs->Interface, pArgs->Version, pArgs->Flags);
 
-    /* Fill the device-funcs table of the requested interface, one of the
-     * WDDM 2 versions tritonSelectVersions offers.  The fills are
-     * generated (gen/triton_ddi_gen.py): each puts every slot of its table
-     * in by name. */
+    /* One of the WDDM 2 versions tritonSelectVersions offers; its table is
+     * filled below, once there is a host device to fill it for. */
     switch (pArgs->Interface) {
     case D3DWDDM2_0_DDI_INTERFACE_VERSION:
-        tritonFillWDDM2_0DeviceFuncs(pArgs->pWDDM2_0DeviceFuncs);
-        break;
     case D3DWDDM2_1_DDI_INTERFACE_VERSION:
-        tritonFillWDDM2_1DeviceFuncs(pArgs->pWDDM2_1DeviceFuncs);
-        break;
     case D3DWDDM2_2_DDI_INTERFACE_VERSION:
     case D3DWDDM2_3_DDI_INTERFACE_VERSION:
-        /* 2.3 has no device-funcs struct of its own -- the
-         * D3D10DDIARG_CREATEDEVICE union goes straight from
-         * pWDDM2_2DeviceFuncs to pWDDM2_6DeviceFuncs. */
-        tritonFillWDDM2_2DeviceFuncs(pArgs->pWDDM2_2DeviceFuncs);
         break;
     default:
         TR_LOG("CreateDevice: unsupported interface 0x%08x", pArgs->Interface);
@@ -363,6 +353,26 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
     p->km.pNptDevice = npt_device_ref_of_wrapper(p->core.pDev);
+
+    /* The device-funcs table of the requested interface.  The fills are
+     * generated (gen/triton_ddi_gen.py): each puts every slot of its table
+     * in by name.  Filled here, after the host device was made: which entry
+     * points a device gets depends on what its host asks for, and that is
+     * known only now. */
+    switch (pArgs->Interface) {
+    case D3DWDDM2_0_DDI_INTERFACE_VERSION:
+        tritonFillWDDM2_0DeviceFuncs(pArgs->pWDDM2_0DeviceFuncs);
+        break;
+    case D3DWDDM2_1_DDI_INTERFACE_VERSION:
+        tritonFillWDDM2_1DeviceFuncs(pArgs->pWDDM2_1DeviceFuncs);
+        break;
+    default:
+        /* 2.3 has no device-funcs struct of its own -- the
+         * D3D10DDIARG_CREATEDEVICE union goes straight from
+         * pWDDM2_2DeviceFuncs to pWDDM2_6DeviceFuncs. */
+        tritonFillWDDM2_2DeviceFuncs(pArgs->pWDDM2_2DeviceFuncs);
+        break;
+    }
 
     /* What the host asks the driver to do for its backend, latched for the
      * device.  The coverage patch for target-independent rasterization
