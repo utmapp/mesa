@@ -133,6 +133,44 @@ libtriton_winsys = static_library(
   c_args : npt_c_args + ['/guard:cf'],
 )
 
+if with_tests
+  # The shader code by itself: the tests link the workaround library and
+  # nothing else of the driver, and say what the host asks to be worked
+  # around themselves (triton_npt_workaround_flags).
+  #
+  # d3dcompiler_47.dll, loaded at run time, is the reference: its
+  # containers check the digest, and its signature parts, fed back with its
+  # own token stream, check the containers built here part for part.
+  test(
+    'triton-dxbc',
+    executable(
+      'triton_dxbc_test',
+      files('workaround/tests/tritonDxbcTest.c'),
+      include_directories : triton_layer_incs,
+      c_args : triton_layer_args,
+      link_with : libtriton_workaround,
+      dependencies : dep_dxbc_spv_bytecode,
+    ),
+    suite : ['neptune'],
+  )
+  # The DXIL input signature reader against DXC's reflection and the
+  # containers' ISG1 parts; loads dxcompiler.dll (beside the test or on
+  # PATH), dxilconv.dll and d3dcompiler_47.dll at run time.
+  test(
+    'triton-dxil',
+    executable(
+      'triton_dxil_test',
+      files('workaround/tests/tritonDxilTest.cpp'),
+      include_directories : triton_layer_incs,
+      cpp_args : triton_layer_args,
+      link_with : libtriton_workaround,
+      dependencies : dep_dxbc_spv_bytecode,
+      link_args : ['ole32.lib'],
+    ),
+    suite : ['neptune'],
+  )
+endif
+
 # What the two upper layers include, followed from their sources: fails on a
 # header of the kernel side or of the Neptune client.
 test(
