@@ -22,7 +22,7 @@
 /* D3D12DDI_DESCRIPTOR_HEAP_TYPE and D3D12_DESCRIPTOR_HEAP_TYPE agree
  * (CBV_SRV_UAV=0, SAMPLER=1, RTV=2, DSV=3). */
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateDescriptorHeapSize(D3D12DDI_HDEVICE hDevice,
                                  const D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 *pArgs)
 {
@@ -30,7 +30,7 @@ t12CalcPrivateDescriptorHeapSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_DESCRIPTOR_HEAP);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateDescriptorHeap(D3D12DDI_HDEVICE hDevice,
                         const D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 *pArgs,
                         D3D12DDI_HDESCRIPTORHEAP hDescriptorHeap)
@@ -56,7 +56,7 @@ t12CreateDescriptorHeap(D3D12DDI_HDEVICE hDevice,
     return hr;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyDescriptorHeap(D3D12DDI_HDEVICE hDevice,
                          D3D12DDI_HDESCRIPTORHEAP hDescriptorHeap)
 {
@@ -69,17 +69,7 @@ t12DestroyDescriptorHeap(D3D12DDI_HDEVICE hDevice,
     }
 }
 
-static UINT APIENTRY
-t12GetDescriptorSizeInBytes(D3D12DDI_HDEVICE hDevice,
-                            D3D12DDI_DESCRIPTOR_HEAP_TYPE Type)
-{
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    /* Answered from the guest-side increment cache after first fetch. */
-    return ID3D12Device14_GetDescriptorHandleIncrementSize(
-        p->pDev, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
-}
-
-static D3D12DDI_CPU_DESCRIPTOR_HANDLE APIENTRY
+D3D12DDI_CPU_DESCRIPTOR_HANDLE APIENTRY
 t12GetCPUDescriptorHandleForHeapStart(D3D12DDI_HDEVICE hDevice,
                                       D3D12DDI_HDESCRIPTORHEAP hDescriptorHeap)
 {
@@ -96,7 +86,7 @@ t12GetCPUDescriptorHandleForHeapStart(D3D12DDI_HDEVICE hDevice,
     return out;
 }
 
-static D3D12DDI_GPU_DESCRIPTOR_HANDLE APIENTRY
+D3D12DDI_GPU_DESCRIPTOR_HANDLE APIENTRY
 t12GetGPUDescriptorHandleForHeapStart(D3D12DDI_HDEVICE hDevice,
                                       D3D12DDI_HDESCRIPTORHEAP hDescriptorHeap)
 {
@@ -137,7 +127,7 @@ t12CubeArrayView(PTRITON12_RESOURCE r, UINT numCubes, UINT firstFace)
 
 /* ---------- view creates (RTV first; the rest as probes demand) ---------- */
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
                           const D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002 *pArgs,
                           D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
@@ -218,7 +208,7 @@ t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
 
 /* ---------- remaining view creates (P6) ---------- */
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CreateShaderResourceView(D3D12DDI_HDEVICE hDevice,
                             const D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002 *pArgs,
                             D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
@@ -309,7 +299,7 @@ t12CreateShaderResourceView(D3D12DDI_HDEVICE hDevice,
         p->pDev, r ? r->pResource : NULL, &vd, dst);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
                             const D3D12DDI_CONSTANT_BUFFER_VIEW_DESC *pDesc,
                             D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
@@ -325,7 +315,7 @@ t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
     ID3D12Device14_CreateConstantBufferView(p->pDev, &vd, dst);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CreateSampler(D3D12DDI_HDEVICE hDevice,
                  const D3D12DDIARG_CREATE_SAMPLER *pArgs,
                  D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
@@ -351,7 +341,7 @@ t12CreateSampler(D3D12DDI_HDEVICE hDevice,
     ID3D12Device14_CreateSampler(p->pDev, &vd, dst);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002 *pArgs,
                              D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
@@ -415,7 +405,7 @@ t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
         p->pDev, r ? r->pResource : NULL, counter, &vd, dst);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CreateDepthStencilView(D3D12DDI_HDEVICE hDevice,
                           const D3D12DDIARG_CREATE_DEPTH_STENCIL_VIEW *pArgs,
                           D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
@@ -476,7 +466,7 @@ t12CreateDepthStencilView(D3D12DDI_HDEVICE hDevice,
                                         &vd, dst);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CopyDescriptors(D3D12DDI_HDEVICE hDevice, UINT NumDest,
                    const D3D12DDI_CPU_DESCRIPTOR_HANDLE *pDestStarts,
                    const UINT *pDestSizes, UINT NumSrc,
@@ -493,7 +483,7 @@ t12CopyDescriptors(D3D12DDI_HDEVICE hDevice, UINT NumDest,
         pSrcSizes, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CopyDescriptorsSimple(D3D12DDI_HDEVICE hDevice, UINT Num,
                          D3D12DDI_CPU_DESCRIPTOR_HANDLE Dest,
                          D3D12DDI_CPU_DESCRIPTOR_HANDLE Src,
@@ -507,7 +497,7 @@ t12CopyDescriptorsSimple(D3D12DDI_HDEVICE hDevice, UINT Num,
         p->pDev, Num, d, sh, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
 }
 
-static D3D12DDI_GPU_VIRTUAL_ADDRESS APIENTRY
+D3D12DDI_GPU_VIRTUAL_ADDRESS APIENTRY
 t12CheckResourceVirtualAddress(D3D12DDI_HDEVICE hDevice,
                                D3D12DDI_HRESOURCE hResource)
 {
@@ -522,22 +512,3 @@ t12CheckResourceVirtualAddress(D3D12DDI_HDEVICE hDevice,
     return r->GpuVa;
 }
 
-void
-triton12InstallDescriptorFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
-{
-    t->pfnCreateRenderTargetView               = t12CreateRenderTargetView;
-    t->pfnCreateShaderResourceView             = t12CreateShaderResourceView;
-    t->pfnCreateConstantBufferView             = t12CreateConstantBufferView;
-    t->pfnCreateSampler                        = t12CreateSampler;
-    t->pfnCreateUnorderedAccessView            = t12CreateUnorderedAccessView;
-    t->pfnCreateDepthStencilView               = t12CreateDepthStencilView;
-    t->pfnCopyDescriptors                      = t12CopyDescriptors;
-    t->pfnCopyDescriptorsSimple                = t12CopyDescriptorsSimple;
-    t->pfnCheckResourceVirtualAddress          = t12CheckResourceVirtualAddress;
-    t->pfnCalcPrivateDescriptorHeapSize        = t12CalcPrivateDescriptorHeapSize;
-    t->pfnCreateDescriptorHeap                 = t12CreateDescriptorHeap;
-    t->pfnDestroyDescriptorHeap                = t12DestroyDescriptorHeap;
-    t->pfnGetDescriptorSizeInBytes             = t12GetDescriptorSizeInBytes;
-    t->pfnGetCPUDescriptorHandleForHeapStart   = t12GetCPUDescriptorHandleForHeapStart;
-    t->pfnGetGPUDescriptorHandleForHeapStart   = t12GetGPUDescriptorHandleForHeapStart;
-}

@@ -77,35 +77,6 @@ tritonDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
  * entries minus LogicOp/LogicOpEnable). Upgrade to the 11.1 form and
  * delegate. */
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateBlendStateSize_10, TRITON_BLENDSTATE,
-                     const D3D10_1_DDI_BLEND_DESC *pArgs)
-
-void APIENTRY
-tritonCreateBlendState_10(D3D10DDI_HDEVICE hDevice,
-                          const D3D10_1_DDI_BLEND_DESC *pArgs,
-                          D3D10DDI_HBLENDSTATE hState,
-                          D3D10DDI_HRTBLENDSTATE hRTState)
-{
-    D3D11_1_DDI_BLEND_DESC up = {};
-    up.AlphaToCoverageEnable  = pArgs->AlphaToCoverageEnable;
-    up.IndependentBlendEnable = pArgs->IndependentBlendEnable;
-    for (UINT i = 0; i < D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
-        const D3D10_DDI_RENDER_TARGET_BLEND_DESC1 *src = &pArgs->RenderTarget[i];
-        D3D11_1_DDI_RENDER_TARGET_BLEND_DESC      *dst = &up.RenderTarget[i];
-        dst->BlendEnable           = src->BlendEnable;
-        dst->LogicOpEnable         = FALSE;
-        dst->SrcBlend              = src->SrcBlend;
-        dst->DestBlend             = src->DestBlend;
-        dst->BlendOp               = src->BlendOp;
-        dst->SrcBlendAlpha         = src->SrcBlendAlpha;
-        dst->DestBlendAlpha        = src->DestBlendAlpha;
-        dst->BlendOpAlpha          = src->BlendOpAlpha;
-        dst->LogicOp               = D3D11_1_DDI_LOGIC_OP_CLEAR;
-        dst->RenderTargetWriteMask = src->RenderTargetWriteMask;
-    }
-    tritonCreateBlendState(hDevice, &up, hState, hRTState);
-}
-
 void APIENTRY
 tritonSetBlendState(D3D10DDI_HDEVICE hDevice,
                     D3D10DDI_HBLENDSTATE hState,
@@ -221,57 +192,6 @@ tritonCreateRasterizerCommon(PTRITON_DEVICE pD, PTRITON_RASTERIZERSTATE s,
         s->pState = NULL;
         tritonSetCreateError(pD, hr);
     }
-}
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateRasterizerStateSize, TRITON_RASTERIZERSTATE,
-                     const D3D11_1_DDI_RASTERIZER_DESC *pArgs)
-
-void APIENTRY
-tritonCreateRasterizerState(D3D10DDI_HDEVICE hDevice,
-                            const D3D11_1_DDI_RASTERIZER_DESC *pArgs,
-                            D3D10DDI_HRASTERIZERSTATE hState,
-                            D3D10DDI_HRTRASTERIZERSTATE hRTState)
-{
-    D3DWDDM2_0DDI_RASTERIZER_DESC up = {};
-    up.FillMode              = pArgs->FillMode;
-    up.CullMode              = pArgs->CullMode;
-    up.FrontCounterClockwise = pArgs->FrontCounterClockwise;
-    up.DepthBias             = pArgs->DepthBias;
-    up.DepthBiasClamp        = pArgs->DepthBiasClamp;
-    up.SlopeScaledDepthBias  = pArgs->SlopeScaledDepthBias;
-    up.DepthClipEnable       = pArgs->DepthClipEnable;
-    up.ScissorEnable         = pArgs->ScissorEnable;
-    up.MultisampleEnable     = pArgs->MultisampleEnable;
-    up.AntialiasedLineEnable = pArgs->AntialiasedLineEnable;
-    up.ForcedSampleCount     = pArgs->ForcedSampleCount;
-    up.ConservativeRasterizationMode = D3DWDDM2_0DDI_CONSERVATIVE_RASTERIZATION_OFF;
-    tritonCreateRasterizerCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
-                                 (PTRITON_RASTERIZERSTATE)hState.pDrvPrivate, &up);
-}
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateRasterizerStateSize_10, TRITON_RASTERIZERSTATE,
-                     const D3D10_DDI_RASTERIZER_DESC *pArgs)
-
-void APIENTRY
-tritonCreateRasterizerState_10(D3D10DDI_HDEVICE hDevice,
-                               const D3D10_DDI_RASTERIZER_DESC *pArgs,
-                               D3D10DDI_HRASTERIZERSTATE hState,
-                               D3D10DDI_HRTRASTERIZERSTATE hRTState)
-{
-    D3DWDDM2_0DDI_RASTERIZER_DESC up = {};
-    up.FillMode              = pArgs->FillMode;
-    up.CullMode              = pArgs->CullMode;
-    up.FrontCounterClockwise = pArgs->FrontCounterClockwise;
-    up.DepthBias             = pArgs->DepthBias;
-    up.DepthBiasClamp        = pArgs->DepthBiasClamp;
-    up.SlopeScaledDepthBias  = pArgs->SlopeScaledDepthBias;
-    up.DepthClipEnable       = pArgs->DepthClipEnable;
-    up.ScissorEnable         = pArgs->ScissorEnable;
-    up.MultisampleEnable     = pArgs->MultisampleEnable;
-    up.AntialiasedLineEnable = pArgs->AntialiasedLineEnable;
-    up.ConservativeRasterizationMode = D3DWDDM2_0DDI_CONSERVATIVE_RASTERIZATION_OFF;
-    tritonCreateRasterizerCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
-                                 (PTRITON_RASTERIZERSTATE)hState.pDrvPrivate, &up);
 }
 
 TR_CALC_PRIVATE_SIZE(tritonCalcPrivateRasterizerStateSize_WDDM2_0, TRITON_RASTERIZERSTATE,

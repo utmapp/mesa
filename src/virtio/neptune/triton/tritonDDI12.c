@@ -16,8 +16,6 @@
 #include "tritonCallbacks.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
-#include "triton12_tables.h"
-#include "triton12_stubs.h"
 #include "npt_env.h"
 
 BOOL
@@ -1223,7 +1221,7 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
 VOID APIENTRY triton12GetMipPacking(D3D12DDI_HDEVICE, D3D12DDI_HRESOURCE,
                                     UINT *, UINT *); /* tritonResource12.c */
 
-static VOID APIENTRY
+VOID APIENTRY
 triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
                            UINT *pOut)
 {
@@ -1316,7 +1314,7 @@ triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
                               T12_QCACHE_VALID | (LONG64)caps);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 triton12CheckMultisampleQualityLevels(D3D12DDI_HDEVICE hDevice,
                                       DXGI_FORMAT Format,
                                       UINT SampleCount,
@@ -1332,7 +1330,7 @@ triton12CheckMultisampleQualityLevels(D3D12DDI_HDEVICE hDevice,
     *pNumQualityLevels = t12MsaaQuality(p, Format, SampleCount);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 triton12QueryNodeMap(D3D12DDI_HDEVICE hDevice, UINT NumPhysicalAdapters,
                      UINT *pMap)
 {
@@ -1347,7 +1345,7 @@ triton12QueryNodeMap(D3D12DDI_HDEVICE hDevice, UINT NumPhysicalAdapters,
 
 /* ---------- extended features (table type 8): none supported ---------- */
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 triton12GetSupportedExtendedFeatures(D3D12DDI_HDEVICE hDevice,
                                      UINT32 *puFeatures,
                                      D3D12DDI_FEATURE_0020 *pFeatures)
@@ -1361,7 +1359,7 @@ triton12GetSupportedExtendedFeatures(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 triton12GetSupportedExtendedFeatureVersions(D3D12DDI_HDEVICE hDevice,
                                             D3D12DDI_FEATURE_0020 Feature,
                                             UINT32 *puFeatureVersions,
@@ -1376,7 +1374,7 @@ triton12GetSupportedExtendedFeatureVersions(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 triton12EnableExtendedFeature(D3D12DDI_HDEVICE hDevice,
                               D3D12DDI_FEATURE_0020 Feature,
                               UINT32 FeatureVersion)
@@ -1387,7 +1385,7 @@ triton12EnableExtendedFeature(D3D12DDI_HDEVICE hDevice,
     return E_NOTIMPL; /* nothing to enable */
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 triton12SetExtendedFeatureCallbacks(D3D12DDI_HDEVICE hDevice,
                                     D3D12DDI_TABLE_TYPE Table,
                                     const void *pTable,
@@ -1427,141 +1425,55 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
            (int)tableType, tableSize, tableNum, pTable);
     if (!pTable || !tableSize)
         return S_OK;
-    /* Installers fill what is implemented; every slot still NULL after
-     * them gets its typed stub (triton12_stubs.h), so an unimplemented
-     * entry the runtime reaches is a named log line instead of a jump
-     * through garbage. */
+    /* The fills are generated (gen/triton_ddi_gen.py): each puts every
+     * slot of its table in by name, an entry point or, for what is not
+     * implemented, a stub with the slot's prototype, so that an entry the
+     * runtime reaches is a named log line and not a jump through garbage.
+     *
+     * Two interface versions are offered (triton12GetSupportedVersions),
+     * and with them two revisions of the device and the command list
+     * tables: 0022 to a host without DXIL, the newest otherwise.  The size
+     * the runtime gives says which; a table too small for either is left
+     * zeroed. */
     memset(pTable, 0, tableSize);
 
     switch ((int)tableType) {
-    case D3D12DDI_TABLE_TYPE_DEVICE_CORE: {
-        if (tableSize < sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0022))
-            break;
-        /* The _0080 table is assembled by name through the revision
-         * chain: _0022 image (the shared prefix every implementation
-         * reads) -> _0033 overrides for the slots whose parameter lists
-         * changed -> _0043 image (the pool/recorder slots interleave
-         * where the allocator ones were, so a byte copy would misalign;
-         * see triton12_tables.h) -> _0062 image -> _0080 table. */
-        D3D12DDI_DEVICE_FUNCS_CORE_0022 image;
-        memset(&image, 0, sizeof(image));
-        D3D12DDI_DEVICE_FUNCS_CORE_0022 *t = &image;
-        t->pfnCheckFormatSupport             = triton12CheckFormatSupport;
-        t->pfnCheckMultisampleQualityLevels  = triton12CheckMultisampleQualityLevels;
-        t->pfnGetMipPacking                  = triton12GetMipPacking;
-        t->pfnQueryNodeMap                   = triton12QueryNodeMap;
-        triton12InstallDescriptorFuncs(t);
-        triton12InstallResourceFuncs(t);
-        triton12InstallQueueDeviceFuncs(t);
-        triton12InstallListDeviceFuncs(t);
-        triton12InstallPipelineFuncs(t);
-        triton12InstallPresentDeviceFuncs(t);
-        triton12InstallQueryDeviceFuncs(t);
-        if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0080)) {
-            D3D12DDI_DEVICE_FUNCS_CORE_0033 *t33 =
-                (D3D12DDI_DEVICE_FUNCS_CORE_0033 *)&image;
-            triton12InstallQueueDeviceFuncs0033(t33);
-            triton12InstallResourceFuncs0033(t33);
-            D3D12DDI_DEVICE_FUNCS_CORE_0043 image43;
-            memset(&image43, 0, sizeof(image43));
-            T12_COPY_DEVICE_FUNCS_0033_TO_0043(&image43, t33);
-            triton12InstallListDeviceFuncs0043(&image43);
-            triton12InstallResourceFuncs0043(&image43);
-            D3D12DDI_DEVICE_FUNCS_CORE_0062 image62;
-            memset(&image62, 0, sizeof(image62));
-            T12_COPY_DEVICE_FUNCS_0043_TO_0062(&image62, &image43);
-            triton12InstallQueueDeviceFuncs0062(&image62);
-            triton12InstallListDeviceFuncs0062(&image62);
-            D3D12DDI_DEVICE_FUNCS_CORE_0080 *t80 =
-                (D3D12DDI_DEVICE_FUNCS_CORE_0080 *)pTable;
-            T12_COPY_DEVICE_FUNCS_0062_TO_0080(t80, &image62);
-            triton12InstallPipelineFuncs0080(t80);
-            triton12InstallResourceFuncs0080(t80);
-            triton12InstallListDeviceFuncs0080(t80);
-            t12StubFill_D3D12DDI_DEVICE_FUNCS_CORE_0080(t80, tableSize);
-        } else {
-            /* R3 (_0022) negotiation on a no-DXIL host: the runtime's
-             * table is the _0022 image itself. */
-            memcpy(pTable, &image, sizeof(image));
-            t12StubFill_D3D12DDI_DEVICE_FUNCS_CORE_0022(
-                (D3D12DDI_DEVICE_FUNCS_CORE_0022 *)pTable, tableSize);
-        }
+    case D3D12DDI_TABLE_TYPE_DEVICE_CORE:
+        if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0080))
+            triton12FillDeviceFuncs0080((D3D12DDI_DEVICE_FUNCS_CORE_0080 *)pTable);
+        else if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0022))
+            triton12FillDeviceFuncs0022((D3D12DDI_DEVICE_FUNCS_CORE_0022 *)pTable);
         break;
-    }
     case D3D12DDI_TABLE_TYPE_COMMAND_LIST_3D: {
+        PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
         if (tableSize < sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022))
             break;
-        PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
         if (pAdapter && tableNum < 2)
             pAdapter->hRTTableCmdList[tableNum] = hRTTable;
-        /* _0033 appends six slots after the _0022 prefix; _0040 keeps
-         * the 58-slot layout, only ResetCommandList's argument (recorder
-         * instead of allocator) changes. */
-        triton12InstallListFuncs((D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *)pTable);
-        triton12InstallPresentFuncs(
-            (D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *)pTable);
-        if (tableSize < sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0033)) {
-            t12StubFill_D3D12DDI_COMMAND_LIST_FUNCS_3D_0022(
-                (D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *)pTable, tableSize);
-            break;
-        }
-        D3D12DDI_COMMAND_LIST_FUNCS_3D_0033 *t33 =
-            (D3D12DDI_COMMAND_LIST_FUNCS_3D_0033 *)pTable;
-        triton12InstallListFuncs0033(t33);
-        triton12InstallPresentFuncs0033(t33);
-        triton12InstallListFuncs0040(
-            (D3D12DDI_COMMAND_LIST_FUNCS_3D_0040 *)pTable);
-        /* _0062 appends nine slots and retypes pfnPresent; the table was
-         * filled in place as _0040 above, so reassemble it by name from
-         * that image. */
-        if (tableSize >= sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0062)) {
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0040 image40;
-            memcpy(&image40, pTable, sizeof(image40));
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0062 *t62 =
-                (D3D12DDI_COMMAND_LIST_FUNCS_3D_0062 *)pTable;
-            memset(t62, 0, sizeof(*t62));
-            T12_COPY_LIST_FUNCS_0040_TO_0062(t62, &image40);
-            triton12InstallListFuncs0062(t62);
-            triton12InstallPresentFuncs0062(t62);
-            /* _0074 appends DispatchMesh. */
-            if (tableSize >= sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074))
-                triton12InstallListFuncs0074(
-                    (D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
-        }
-        /* Only _0022 and _0074 are negotiated (GetSupportedVersions);
-         * any other size keeps just the implemented slots. */
         if (tableSize >= sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074))
-            t12StubFill_D3D12DDI_COMMAND_LIST_FUNCS_3D_0074(
-                (D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable, tableSize);
+            triton12FillListFuncs0074((D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
+        else
+            triton12FillListFuncs0022((D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *)pTable);
         break;
     }
     case D3D12DDI_TABLE_TYPE_COMMAND_QUEUE_3D:
-        if (tableSize < sizeof(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001))
-            break;
-        triton12InstallQueueFuncs((D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *)pTable);
-        t12StubFill_D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001(
-            (D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *)pTable, tableSize);
+        if (tableSize >= sizeof(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001))
+            triton12FillQueueFuncs((D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *)pTable);
         break;
     case D3D12DDI_TABLE_TYPE_DXGI:
         /* Every DXGI DDI revision is a prefix-compatible array of
-         * HRESULT (*)(arg *) entries, so the newest layout stubs any. */
-        t12StubFill_DXGI1_6_1_DDI_BASE_FUNCTIONS(
-            (DXGI1_6_1_DDI_BASE_FUNCTIONS *)pTable, tableSize);
+         * HRESULT (*)(arg *) entries, so the newest layout stubs any: the
+         * fill touches the slots which fit the size. */
+        triton12FillDxgiFuncs((DXGI1_6_1_DDI_BASE_FUNCTIONS *)pTable, tableSize);
         break;
-    case D3D12DDI_TABLE_TYPE_0020_EXTENDED_FEATURES: {
-        if (tableSize < sizeof(D3D12DDI_EXTENDED_FEATURES_FUNCS_0021))
-            break;
-        /* The runtime calls slot 0 immediately after the fill and
-         * throws on a garbage out-count, so these need real bodies
-         * even though no extended feature is supported. */
-        D3D12DDI_EXTENDED_FEATURES_FUNCS_0021 *t =
-            (D3D12DDI_EXTENDED_FEATURES_FUNCS_0021 *)pTable;
-        t->pfnGetSupportedExtendedFeatures = triton12GetSupportedExtendedFeatures;
-        t->pfnGetSupportedExtendedFeatureVersions = triton12GetSupportedExtendedFeatureVersions;
-        t->pfnEnableExtendedFeature = triton12EnableExtendedFeature;
-        t->pfnSetExtendedFeatureCallbacks = triton12SetExtendedFeatureCallbacks;
+    case D3D12DDI_TABLE_TYPE_0020_EXTENDED_FEATURES:
+        /* The runtime calls slot 0 immediately after the fill and throws
+         * on a garbage out-count, so these have real bodies even though
+         * no extended feature is supported. */
+        if (tableSize >= sizeof(D3D12DDI_EXTENDED_FEATURES_FUNCS_0021))
+            triton12FillExtendedFeaturesFuncs(
+                (D3D12DDI_EXTENDED_FEATURES_FUNCS_0021 *)pTable);
         break;
-    }
     default:
         TR_LOG("12.FillDDITable: no slots for table type %d (size %zu)",
                (int)tableType, tableSize);

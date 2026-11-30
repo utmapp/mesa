@@ -51,7 +51,8 @@ triton_ddi_gen = custom_target(
   'triton_ddi_gen',
   input : ['gen/triton_ddi_gen.py', 'gen/ddi.json'],
   output : ['tritonUnwrap.h', 'tritonConvert.h', 'tritonDdiGen.h', 'tritonDdiGen.c',
-            'tritonUnwrap12.h', 'tritonConvert12.h', 'tritonDdiGen12.h', 'tritonDdiGen12.c'],
+            'tritonUnwrap12.h', 'tritonConvert12.h', 'tritonDdiGen12.h', 'tritonDdiGen12.c',
+            'triton_ddi_coverage.txt'],
   command : [prog_python, '@INPUT0@', '--ddi', '@INPUT1@', '--outdir', '@OUTDIR@'],
 )
 

@@ -449,10 +449,6 @@ typedef struct TRITON12_LIST
 
 /* Each object family installs its own slots into the tables the runtime
  * hands to pfnFillDDITable. */
-void triton12InstallDescriptorFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
-void triton12InstallResourceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
-void triton12InstallQueueDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
-void triton12InstallQueueFuncs(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *t);
 /* Park the queue's kernel context behind the GPU completion of everything
  * submitted to its host queue so far (see tritonQueue12.c).  FALSE when no
  * gate was submitted, so nothing holds the context back. */
@@ -471,42 +467,21 @@ triton12ReportLost(PTRITON12_DEVICE p)
 void triton12SerialBatchesOn(PTRITON12_DEVICE p);
 UINT64 triton12HwQueueBatchBegin(PTRITON12_QUEUE q);
 UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start);
-void triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
-void triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
 /* Host objects of handles, for the generated list entry points. */
 ID3D12RootSignature *triton12RootSig(D3D12DDI_HROOTSIGNATURE h);
 ID3D12PipelineState *triton12Pso(D3D12DDI_HPIPELINESTATE h);
 void t12ListStampTid(PTRITON12_LIST l);
-void triton12InstallPipelineFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
-void triton12InstallPresentFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
-void triton12InstallPresentDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
-void triton12InstallQueryDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
 /* _0033 overrides: only the slots whose DDI signature changed past _0022
  * (the tables share member order, so the _0022 image is copied first). */
-void triton12InstallQueueDeviceFuncs0033(D3D12DDI_DEVICE_FUNCS_CORE_0033 *t);
-void triton12InstallResourceFuncs0033(D3D12DDI_DEVICE_FUNCS_CORE_0033 *t);
-void triton12InstallListFuncs0033(D3D12DDI_COMMAND_LIST_FUNCS_3D_0033 *t);
-void triton12InstallPresentFuncs0033(D3D12DDI_COMMAND_LIST_FUNCS_3D_0033 *t);
 /* _0043: pools/recorders replace allocators; lists create without one. */
-void triton12InstallListDeviceFuncs0043(D3D12DDI_DEVICE_FUNCS_CORE_0043 *t);
-void triton12InstallListFuncs0040(D3D12DDI_COMMAND_LIST_FUNCS_3D_0040 *t);
-void triton12InstallResourceFuncs0043(D3D12DDI_DEVICE_FUNCS_CORE_0043 *t);
 /* _0062: queue create takes a scheduling group (never created), present
  * moves its handles into broadcast arrays / an optional contexts struct,
  * and the meta-command / state-object / raytracing / VRS slots get
  * bodies that report "none" rather than the generic stub. */
-void triton12InstallQueueDeviceFuncs0062(D3D12DDI_DEVICE_FUNCS_CORE_0062 *t);
-void triton12InstallPresentFuncs0062(D3D12DDI_COMMAND_LIST_FUNCS_3D_0062 *t);
-void triton12InstallListDeviceFuncs0062(D3D12DDI_DEVICE_FUNCS_CORE_0062 *t);
-void triton12InstallListFuncs0062(D3D12DDI_COMMAND_LIST_FUNCS_3D_0062 *t);
 /* _0080/_0074: the PSO args gain the mesh/amplification shader handles
  * (read by the _0075 PSO create), the resource desc a sampler-feedback mip
  * region the handlers never read; DispatchMesh and the mesh shader creates
  * are forwarded and the remaining new slots report "none". */
-void triton12InstallPipelineFuncs0080(D3D12DDI_DEVICE_FUNCS_CORE_0080 *t);
-void triton12InstallResourceFuncs0080(D3D12DDI_DEVICE_FUNCS_CORE_0080 *t);
-void triton12InstallListDeviceFuncs0080(D3D12DDI_DEVICE_FUNCS_CORE_0080 *t);
-void triton12InstallListFuncs0074(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *t);
 
 /* Give a presentable committed resource its shared-blob KM allocation,
  * which the runtime's kernel present needs to flip it.  pSurf is the host
@@ -655,5 +630,9 @@ t12TileShape(DXGI_FORMAT fmt, TRITON12_TILE_SHAPE *out)
     out->TexelH = out->ElemH * blockEdge;
     out->RowBytes = out->ElemW * elemBytes;
 }
+
+/* The entry points' prototypes, each from the type of its DDI table slot,
+ * and the table fills (generated, gen/triton_ddi_gen.py). */
+#include "tritonDdiGen12.h"
 
 #endif /* TRITON12_H */

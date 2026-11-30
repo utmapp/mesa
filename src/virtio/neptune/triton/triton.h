@@ -521,6 +521,10 @@ void APIENTRY tritonSetRenderTargets(D3D10DDI_HDEVICE,
 /* Fill r's present companion, if any (tritonResource.c). */
 void tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r);
 
+/* The entry points' prototypes, each from the type of its DDI table slot,
+ * and the table fills (generated, gen/triton_ddi_gen.py). */
+#include "tritonDdiGen.h"
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

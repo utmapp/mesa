@@ -53,7 +53,7 @@ extern void npt_ring_order_after_ring(struct npt_ring *ring,
                                       const struct npt_ring *target,
                                       UINT32 seqno);
 
-static VOID APIENTRY t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice,
+VOID APIENTRY t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice,
                                             D3D12DDI_HCOMMANDQUEUE hQueue);
 /* Defined with the tile-mapping entry points at the end of this file. */
 static void t12TileMapOrder(PTRITON12_QUEUE q);
@@ -75,7 +75,7 @@ t12QueueFlagsToApiType(D3D12DDI_COMMAND_QUEUE_FLAGS Flags)
     return D3D12_COMMAND_LIST_TYPE_DIRECT;
 }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateCommandQueueSize(D3D12DDI_HDEVICE hDevice,
                                const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs)
 {
@@ -83,7 +83,7 @@ t12CalcPrivateCommandQueueSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_QUEUE);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandQueue(D3D12DDI_HDEVICE hDevice,
                       const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs);
 
@@ -328,7 +328,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
@@ -724,7 +724,7 @@ t12OrderAgainstSiblings(PTRITON12_QUEUE q)
     }
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
                        const D3D12DDI_HCOMMANDLIST *pCommandLists)
 {
@@ -768,7 +768,7 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
     }
 }
 
-static void APIENTRY
+void APIENTRY
 t12SignalFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
 {
     /* Out: the adapters to broadcast the operation to, one node here. */
@@ -796,7 +796,7 @@ t12SignalFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
     (void)hr;
 }
 
-static void APIENTRY
+void APIENTRY
 t12WaitForFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
 {
     if (pOp)
@@ -811,7 +811,7 @@ t12WaitForFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
     (void)hr; /* only consumed by TR_LOG_HOT, which compiles out by default */
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandQueue(D3D12DDI_HDEVICE hDevice,
                       const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs)
 {
@@ -861,28 +861,6 @@ t12CreateCommandQueue##ver(D3D12DDI_HDEVICE hDevice,                           \
 
 T12_QUEUE_CREATE_VARIANT(0023)
 T12_QUEUE_CREATE_VARIANT(0050)
-
-void
-triton12InstallQueueDeviceFuncs0062(D3D12DDI_DEVICE_FUNCS_CORE_0062 *t)
-{
-    t->pfnCalcPrivateCommandQueueSize = t12CalcPrivateCommandQueueSize0050;
-    t->pfnCreateCommandQueue          = t12CreateCommandQueue0050;
-}
-
-void
-triton12InstallQueueDeviceFuncs0033(D3D12DDI_DEVICE_FUNCS_CORE_0033 *t)
-{
-    t->pfnCalcPrivateCommandQueueSize = t12CalcPrivateCommandQueueSize0023;
-    t->pfnCreateCommandQueue          = t12CreateCommandQueue0023;
-}
-
-void
-triton12InstallQueueDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
-{
-    t->pfnCalcPrivateCommandQueueSize = t12CalcPrivateCommandQueueSize;
-    t->pfnCreateCommandQueue          = t12CreateCommandQueue;
-    t->pfnDestroyCommandQueue         = t12DestroyCommandQueue;
-}
 
 /* Tile mappings.  A reserved resource the host backs sparsely
  * (r->TiledHost, see tritonResource12.c) gets UpdateTileMappings and
@@ -950,7 +928,7 @@ t12TileMapOrder(PTRITON12_QUEUE q)
     LeaveCriticalSection(&p->QueueLock);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
                       UINT NumRegions,
                       const D3D12DDI_TILED_RESOURCE_COORDINATE *pCoords,
@@ -1001,7 +979,7 @@ t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
                "regions=%u ranges=%u)", NumRegions, NumRanges);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CopyTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hDst,
                     const D3D12DDI_TILED_RESOURCE_COORDINATE *pDstCoord,
                     D3D12DDI_HRESOURCE hSrc,
@@ -1034,12 +1012,3 @@ t12CopyTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hDst,
         TR_LOG("12.CopyTileMappings: no-op (committed-backing shim)");
 }
 
-void
-triton12InstallQueueFuncs(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *t)
-{
-    t->pfnExecuteCommandLists = t12ExecuteCommandLists;
-    t->pfnSignalFence         = t12SignalFence;
-    t->pfnWaitForFence        = t12WaitForFence;
-    t->pfnUpdateTileMappings  = t12UpdateTileMappings;
-    t->pfnCopyTileMappings    = t12CopyTileMappings;
-}

@@ -65,14 +65,16 @@ static HRESULT tritonShaderCreateNative(PTRITON_DEVICE pD, TRITON_SHADER_KIND k,
 }
 
 TR_CALC_PRIVATE_SIZE(tritonCalcPrivateShaderSize, TRITON_SHADER,
-                     const UINT *pTokens, const VOID *pArgs)
+                     const UINT *pTokens,
+                     const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pArgs)
 
 /* Tessellation shader size — same as regular shader size. The DDI hands
  * tessellation IO signatures separately but we forward DXBC unchanged.
  * Must return non-zero: a 0-sized allocation would cause the create
  * handler to write into a 0-byte buffer. */
 TR_CALC_PRIVATE_SIZE(tritonCalcPrivateTessellationShaderSize, TRITON_SHADER,
-                     const UINT *pTokens, const VOID *pArgs)
+                     const UINT *pTokens,
+                     const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *pArgs)
 
 /* Unpack a stage-IO or tessellation-IO signatures struct from a raw
  * void*. D3D10DDIARG_STAGE_IO_SIGNATURES and
@@ -195,34 +197,39 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
 
 void APIENTRY
 tritonCreateVertexShader(D3D10DDI_HDEVICE hDevice, const UINT *pCode,
-                         D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, const VOID *pSigs)
+                         D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, 
+    const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSigs)
 {
     tritonCreateShaderCommon(hDevice, TRITON_SHADER_VS, pCode, h, hRT, pSigs);
 }
 void APIENTRY
 tritonCreatePixelShader(D3D10DDI_HDEVICE hDevice, const UINT *pCode,
-                        D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, const VOID *pSigs)
+                        D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, 
+    const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSigs)
 {
     tritonCreateShaderCommon(hDevice, TRITON_SHADER_PS, pCode, h, hRT, pSigs);
 }
 
 void APIENTRY
 tritonCreateGeometryShader(D3D10DDI_HDEVICE hDevice, const UINT *pCode,
-                           D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, const VOID *pSigs)
+                           D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, 
+    const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSigs)
 {
     tritonCreateShaderCommon(hDevice, TRITON_SHADER_GS, pCode, h, hRT, pSigs);
 }
 
 void APIENTRY
 tritonCreateHullShader(D3D10DDI_HDEVICE hDevice, const UINT *pCode,
-                      D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, const VOID *pSigs)
+                      D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, 
+    const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *pSigs)
 {
     tritonCreateShaderCommon(hDevice, TRITON_SHADER_HS, pCode, h, hRT, pSigs);
 }
 
 void APIENTRY
 tritonCreateDomainShader(D3D10DDI_HDEVICE hDevice, const UINT *pCode,
-                         D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, const VOID *pSigs)
+                         D3D10DDI_HSHADER h, D3D10DDI_HRTSHADER hRT, 
+    const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *pSigs)
 {
     tritonCreateShaderCommon(hDevice, TRITON_SHADER_DS, pCode, h, hRT, pSigs);
 }
@@ -496,7 +503,8 @@ TR_SET_SHADER_WITH_IFACES(Cs)
  *     Stream, BufferStridesInBytes[NumStrides], RasterizedStream. */
 
 TR_CALC_PRIVATE_SIZE(tritonCalcPrivateGSWithSOSize, TRITON_SHADER,
-                     const VOID *pArgs)
+                     const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pArgs,
+                     const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSigs)
 
 /* Fills the API SO declaration for a DDI one against the output signature
  * of the bytecode that will feed it. The DDI gives Stream + RegisterIndex +
@@ -553,7 +561,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
                         const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pArgs,
                         D3D10DDI_HSHADER hShader,
                         D3D10DDI_HRTSHADER hRTShader,
-                        const VOID *pSigsRaw)
+                        const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSigsRaw)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
@@ -914,18 +922,4 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
         ent->pReconVS ? ent->pReconVS : vs->u.pVS, NULL, 0);
     pD->pBoundReconVS = ent->pReconVS;
     return TRUE;
-}
-
-/* WDDM 2.0: RetrieveShaderComment. Triton's shader path is pure DXBC
- * passthrough; there is no driver-side commentary to surface. Return an
- * empty string with count=1 (just the NUL). */
-HRESULT APIENTRY
-tritonRetrieveShaderComment(D3D10DDI_HDEVICE hDev, D3D10DDI_HSHADER hShader,
-                            WCHAR *pBuffer, SIZE_T *pCharacterCount)
-{
-    TR_STUB("RetrieveShaderComment (DXBC passthrough; no driver commentary)");
-    if (pCharacterCount && *pCharacterCount > 0 && pBuffer)
-        pBuffer[0] = L'\0';
-    if (pCharacterCount) *pCharacterCount = 1;
-    return S_OK;
 }

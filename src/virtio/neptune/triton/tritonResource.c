@@ -779,20 +779,6 @@ tritonResourceUnmap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource, UINT
     ID3D11DeviceContext4_Unmap(pD->pCtx, r->pResource, Subresource);
 }
 
-/* No side-effect-free busy query reaches the host: probing with a Map/Unmap
- * of a subresource would share the sync map region with the app's own
- * mappings (the DDI allows this call while other subresources are mapped)
- * and replace its map record, and costs a full readback.  "Not busy" is
- * always safe -- the Map that follows still honours DONOTWAIT and reports
- * WASSTILLDRAWING from the host. */
-BOOL APIENTRY
-tritonResourceIsStagingBusy(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
-{
-    (void)hDevice;
-    (void)hResource;
-    return FALSE;
-}
-
 /* D3D11 tracks hazards on the immediate context; nothing to do here. */
 
 void APIENTRY

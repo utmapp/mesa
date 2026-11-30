@@ -74,23 +74,8 @@ static void tritonQueryCreateFailed(PTRITON_DEVICE pD, D3D11_QUERY q,
     tritonSetCreateError(pD, hr);
 }
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateQuerySize, TRITON_QUERY,
-                     const D3D10DDIARG_CREATEQUERY *pArgs)
-
 static void tritonCreateQueryCommon(PTRITON_DEVICE pD, PTRITON_QUERY q,
                                     const D3DWDDM2_0DDIARG_CREATEQUERY *a);
-
-void APIENTRY
-tritonCreateQuery(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_CREATEQUERY *pArgs,
-                  D3D10DDI_HQUERY hQuery, D3D10DDI_HRTQUERY hRTQuery)
-{
-    D3DWDDM2_0DDIARG_CREATEQUERY a;
-    a.Query       = pArgs->Query;
-    a.MiscFlags   = pArgs->MiscFlags;
-    a.ContextType = 0;
-    tritonCreateQueryCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
-                            (PTRITON_QUERY)hQuery.pDrvPrivate, &a);
-}
 
 void APIENTRY
 tritonDestroyQuery(D3D10DDI_HDEVICE hDev, D3D10DDI_HQUERY hQuery)

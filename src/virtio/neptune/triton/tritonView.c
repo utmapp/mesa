@@ -104,9 +104,6 @@ tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
     return worst;
 }
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateRenderTargetViewSize, TRITON_RTVIEW,
-                     const D3D10DDIARG_CREATERENDERTARGETVIEW *pArgs)
-
 /* The 11.x create args are a prefix of the WDDM 2.0 ones: the Tex2D member
  * only gains a trailing PlaneSlice, and no other member reaches past it, so
  * the bytes before PlaneSlice carry every 11.x field. */
@@ -217,18 +214,6 @@ tritonCreateRtvCommon(PTRITON_DEVICE pD, TRITON_RTVIEW *v, const D3DWDDM2_0DDIAR
 }
 
 void APIENTRY
-tritonCreateRenderTargetView(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_CREATERENDERTARGETVIEW *pArgs,
-                             D3D10DDI_HRENDERTARGETVIEW hView, D3D10DDI_HRTRENDERTARGETVIEW hRTView)
-{
-    (void)hRTView;
-    D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW a;
-    memset(&a, 0, sizeof(a));
-    memcpy(&a, pArgs, TRITON_RTV_ARGS11_BYTES);
-    tritonCreateRtvCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
-                          (TRITON_RTVIEW *)hView.pDrvPrivate, &a);
-}
-
-void APIENTRY
 tritonCreateRenderTargetView_WDDM2_0(D3D10DDI_HDEVICE hDevice, const D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW *pArgs,
                                      D3D10DDI_HRENDERTARGETVIEW hView, D3D10DDI_HRTRENDERTARGETVIEW hRTView)
 {
@@ -246,24 +231,6 @@ tritonDestroyRenderTargetView(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRENDERTARGETVI
     tritonViewUnlink(&v->link);
     if (v->pRTV) { ID3D11RenderTargetView_Release(v->pRTV); v->pRTV = NULL; }
     v->pResource = NULL;
-}
-
-void APIENTRY
-tritonFlush(D3D10DDI_HDEVICE hDevice)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (tritonReportLost(pD)) return;
-    ID3D11DeviceContext4_Flush(pD->pCtx);
-}
-
-BOOL APIENTRY
-tritonFlush11_1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
-{
-    (void)FlushFlags;
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    if (tritonReportLost(pD)) return FALSE;
-    ID3D11DeviceContext4_Flush(pD->pCtx);
-    return TRUE;
 }
 
 void APIENTRY
@@ -336,9 +303,6 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
 }
 
 /* ---------- ShaderResourceView ---------- */
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateSRVSize, TRITON_SRVIEW,
-                     const D3D11DDIARG_CREATESHADERRESOURCEVIEW *pArgs)
 
 /* The 11.x create args are a prefix of the WDDM 2.0 ones: the Tex2D member
  * only gains a trailing PlaneSlice, and no other member reaches past it, so
@@ -469,18 +433,6 @@ tritonCreateSrvCommon(PTRITON_DEVICE pD, TRITON_SRVIEW *v, const D3DWDDM2_0DDIAR
 }
 
 void APIENTRY
-tritonCreateSRV(D3D10DDI_HDEVICE hDevice, const D3D11DDIARG_CREATESHADERRESOURCEVIEW *pArgs,
-                D3D10DDI_HSHADERRESOURCEVIEW hView, D3D10DDI_HRTSHADERRESOURCEVIEW hRTView)
-{
-    (void)hRTView;
-    D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW a;
-    memset(&a, 0, sizeof(a));
-    memcpy(&a, pArgs, TRITON_SRV_ARGS11_BYTES);
-    tritonCreateSrvCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
-                          (TRITON_SRVIEW *)hView.pDrvPrivate, &a);
-}
-
-void APIENTRY
 tritonCreateSRV_WDDM2_0(D3D10DDI_HDEVICE hDevice, const D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW *pArgs,
                         D3D10DDI_HSHADERRESOURCEVIEW hView, D3D10DDI_HRTSHADERRESOURCEVIEW hRTView)
 {
@@ -580,9 +532,6 @@ tritonDestroyDSV(D3D10DDI_HDEVICE hDev, D3D10DDI_HDEPTHSTENCILVIEW hDSV)
 
 /* ---------- UnorderedAccessView ---------- */
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateUAVSize, TRITON_UAVIEW,
-                     const D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *pArgs)
-
 /* The 11.x create args are a prefix of the WDDM 2.0 ones: the Tex2D member
  * only gains a trailing PlaneSlice, and no other member reaches past it, so
  * the bytes before PlaneSlice carry every 11.x field. */
@@ -676,18 +625,6 @@ tritonCreateUavCommon(PTRITON_DEVICE pD, TRITON_UAVIEW *v, const D3DWDDM2_0DDIAR
         return;
     }
     tritonResourceLinkView(r, &v->link, TRITON_VIEW_UAV);
-}
-
-void APIENTRY
-tritonCreateUAV(D3D10DDI_HDEVICE hDevice, const D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *pArgs,
-                D3D11DDI_HUNORDEREDACCESSVIEW hView, D3D11DDI_HRTUNORDEREDACCESSVIEW hRTView)
-{
-    (void)hRTView;
-    D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW a;
-    memset(&a, 0, sizeof(a));
-    memcpy(&a, pArgs, TRITON_UAV_ARGS11_BYTES);
-    tritonCreateUavCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
-                          (TRITON_UAVIEW *)hView.pDrvPrivate, &a);
 }
 
 void APIENTRY

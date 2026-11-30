@@ -65,7 +65,7 @@ t12ListError(PTRITON12_LIST l, const char *what, HRESULT hr)
 
 /* ---------- command allocator ---------- */
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateCommandAllocatorSize(D3D12DDI_HDEVICE hDevice,
                                    const D3D12DDIARG_CREATECOMMANDALLOCATOR *pArgs)
 {
@@ -73,7 +73,7 @@ t12CalcPrivateCommandAllocatorSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_ALLOCATOR);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandAllocator(D3D12DDI_HDEVICE hDevice,
                           const D3D12DDIARG_CREATECOMMANDALLOCATOR *pArgs)
 {
@@ -89,7 +89,7 @@ t12CreateCommandAllocator(D3D12DDI_HDEVICE hDevice,
     return hr;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyCommandAllocator(D3D12DDI_HDEVICE hDevice,
                            D3D12DDI_HCOMMANDALLOCATOR hAllocator)
 {
@@ -102,7 +102,7 @@ t12DestroyCommandAllocator(D3D12DDI_HDEVICE hDevice,
 }
 
 /* Unlike its Destroy sibling this slot takes no device handle. */
-static VOID APIENTRY
+VOID APIENTRY
 t12ResetCommandAllocator(D3D12DDI_HCOMMANDALLOCATOR hAllocator)
 {
     PTRITON12_ALLOCATOR a = (PTRITON12_ALLOCATOR)hAllocator.pDrvPrivate;
@@ -118,7 +118,7 @@ t12PoolIndex(D3D12_COMMAND_LIST_TYPE t)
     return ((UINT)t < TRITON12_POOL_TYPES) ? (UINT)t : 0u;
 }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateCommandPoolSize(D3D12DDI_HDEVICE hDevice,
                               const D3D12DDIARG_CREATE_COMMAND_POOL_0040 *pArgs)
 {
@@ -126,7 +126,7 @@ t12CalcPrivateCommandPoolSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_POOL);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandPool(D3D12DDI_HDEVICE hDevice,
                      const D3D12DDIARG_CREATE_COMMAND_POOL_0040 *pArgs,
                      D3D12DDI_HCOMMANDPOOL_0040 hPool)
@@ -139,7 +139,7 @@ t12CreateCommandPool(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyCommandPool(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDPOOL_0040 hPool)
 {
     PTRITON12_POOL pool = (PTRITON12_POOL)hPool.pDrvPrivate;
@@ -154,7 +154,7 @@ t12DestroyCommandPool(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDPOOL_0040 hPool
     }
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ResetCommandPool(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDPOOL_0040 hPool)
 {
     PTRITON12_POOL pool = (PTRITON12_POOL)hPool.pDrvPrivate;
@@ -183,7 +183,7 @@ t12PoolAllocator(PTRITON12_DEVICE p, PTRITON12_POOL pool,
     return pool->pAlloc[i];
 }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateCommandRecorderSize(D3D12DDI_HDEVICE hDevice,
                                   const D3D12DDIARG_CREATE_COMMAND_RECORDER_0040 *pArgs)
 {
@@ -191,7 +191,7 @@ t12CalcPrivateCommandRecorderSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_RECORDER);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandRecorder(D3D12DDI_HDEVICE hDevice,
                          const D3D12DDIARG_CREATE_COMMAND_RECORDER_0040 *pArgs,
                          D3D12DDI_HCOMMANDRECORDER_0040 hRecorder)
@@ -205,14 +205,14 @@ t12CreateCommandRecorder(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyCommandRecorder(D3D12DDI_HDEVICE hDevice,
                           D3D12DDI_HCOMMANDRECORDER_0040 hRecorder)
 {
     (void)hDevice; (void)hRecorder;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CommandRecorderSetCommandPoolAsTarget(D3D12DDI_HDEVICE hDevice,
                                          D3D12DDI_HCOMMANDRECORDER_0040 hRecorder,
                                          D3D12DDI_HCOMMANDPOOL_0040 hPool)
@@ -225,7 +225,7 @@ t12CommandRecorderSetCommandPoolAsTarget(D3D12DDI_HDEVICE hDevice,
 
 /* ---------- command list ---------- */
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateCommandListSize(D3D12DDI_HDEVICE hDevice,
                               const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *pArgs)
 {
@@ -233,7 +233,7 @@ t12CalcPrivateCommandListSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_LIST);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandList(D3D12DDI_HDEVICE hDevice,
                      const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *pArgs)
 {
@@ -258,7 +258,7 @@ t12CreateCommandList(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateCommandListSize0040(D3D12DDI_HDEVICE hDevice,
                                   const D3D12DDIARG_CREATE_COMMAND_LIST_0040 *pArgs)
 {
@@ -296,7 +296,7 @@ t12ScratchRelease(PTRITON12_DEVICE p, PTRITON12_LIST l)
     LeaveCriticalSection(&p->ScratchLock);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandList0040(D3D12DDI_HDEVICE hDevice,
                          const D3D12DDIARG_CREATE_COMMAND_LIST_0040 *pArgs,
                          D3D12DDI_HCOMMANDLIST hList,
@@ -355,7 +355,7 @@ t12CreateCommandList0040(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ResetCommandList0040(D3D12DDI_HCOMMANDLIST hList,
                         const D3D12DDIARG_RESETCOMMANDLIST_0040 *pArgs)
 {
@@ -383,7 +383,7 @@ t12ResetCommandList0040(D3D12DDI_HCOMMANDLIST hList,
         t12ScratchRelease(l->pDev, l);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyCommandList(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDLIST hList)
 {
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
@@ -399,7 +399,7 @@ t12DestroyCommandList(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDLIST hList)
 
 /* ---------- list table (D3D12DDI_COMMAND_LIST_FUNCS_3D_0022) ---------- */
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CloseCommandList(D3D12DDI_HCOMMANDLIST hList)
 {
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
@@ -420,7 +420,7 @@ t12CloseCommandList(D3D12DDI_HCOMMANDLIST hList)
         t12ListError(l, "CloseCommandList", hr);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
                     const D3D12DDIARG_RESETCOMMANDLIST *pArgs)
 {
@@ -434,7 +434,7 @@ t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
         t12ListError(l, "ResetCommandList", hr);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
                     D3D12DDIARG_BUFFER_PLACEMENT Dst,
                     D3D12DDIARG_BUFFER_PLACEMENT Src, UINT64 SrcBytes)
@@ -453,7 +453,7 @@ t12CopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
  * their dependent resources lowered to ATOMIC_COPY ranged barriers ahead
  * of the call.  The host list records those in order with this copy, so
  * the copy is forwarded without a dependency list. */
-static VOID APIENTRY
+VOID APIENTRY
 t12AtomicCopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
                           D3D12DDIARG_BUFFER_PLACEMENT Dst,
                           D3D12DDIARG_BUFFER_PLACEMENT Src, UINT64 SrcBytes)
@@ -479,7 +479,7 @@ t12AtomicCopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
             src->pResource, Src.BaseAddress.UMD.Offset, 0, NULL, NULL);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ResourceBarrier(D3D12DDI_HCOMMANDLIST hList, UINT Count,
                    const D3D12DDIARG_RESOURCE_BARRIER_0022 *pBarriers)
 {
@@ -577,7 +577,7 @@ typedef struct TRITON12_CMDSIG
 /* Defined later in this file / in tritonPipeline12.c. */
 static PTRITON12_LIST t12List(D3D12DDI_HCOMMANDLIST h);
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateCommandSignatureSize(
     D3D12DDI_HDEVICE hDevice,
     const D3D12DDIARG_CREATE_COMMAND_SIGNATURE_0001 *pArgs)
@@ -586,7 +586,7 @@ t12CalcPrivateCommandSignatureSize(
     return sizeof(TRITON12_CMDSIG);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateCommandSignature(D3D12DDI_HDEVICE hDevice,
                           const D3D12DDIARG_CREATE_COMMAND_SIGNATURE_0001 *pArgs,
                           D3D12DDI_HCOMMANDSIGNATURE hSig)
@@ -612,7 +612,7 @@ t12CreateCommandSignature(D3D12DDI_HDEVICE hDevice,
     return hr;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyCommandSignature(D3D12DDI_HDEVICE hDevice,
                            D3D12DDI_HCOMMANDSIGNATURE hSig)
 {
@@ -624,7 +624,7 @@ t12DestroyCommandSignature(D3D12DDI_HDEVICE hDevice,
     }
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ClearRootArguments(D3D12DDI_HCOMMANDLIST hList)
 {
     /* Runtime housekeeping notification on list reset; the host list is
@@ -632,7 +632,7 @@ t12ClearRootArguments(D3D12DDI_HCOMMANDLIST hList)
     (void)hList;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ExecuteIndirect(D3D12DDI_HCOMMANDLIST hList,
                    D3D12DDI_HCOMMANDSIGNATURE hSig, UINT MaxCommandCount,
                    D3D12DDIARG_BUFFER_PLACEMENT ArgumentBuffer,
@@ -651,21 +651,6 @@ t12ExecuteIndirect(D3D12DDI_HCOMMANDLIST hList,
         ArgumentBuffer.BaseAddress.UMD.Offset,
         (cnt && cnt->pResource) ? cnt->pResource : NULL,
         CountBuffer.BaseAddress.UMD.Offset);
-}
-
-void
-triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
-{
-    t->pfnCalcPrivateCommandAllocatorSize = t12CalcPrivateCommandAllocatorSize;
-    t->pfnCreateCommandAllocator          = t12CreateCommandAllocator;
-    t->pfnDestroyCommandAllocator         = t12DestroyCommandAllocator;
-    t->pfnResetCommandAllocator           = t12ResetCommandAllocator;
-    t->pfnCalcPrivateCommandListSize      = t12CalcPrivateCommandListSize;
-    t->pfnCreateCommandList               = t12CreateCommandList;
-    t->pfnDestroyCommandList              = t12DestroyCommandList;
-    t->pfnCalcPrivateCommandSignatureSize = t12CalcPrivateCommandSignatureSize;
-    t->pfnCreateCommandSignature          = t12CreateCommandSignature;
-    t->pfnDestroyCommandSignature         = t12DestroyCommandSignature;
 }
 
 /* ---------- draw path ---------- */
@@ -701,7 +686,7 @@ t12List(D3D12DDI_HCOMMANDLIST h)
     return (PTRITON12_LIST)h.pDrvPrivate;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12SetDescriptorHeaps(D3D12DDI_HCOMMANDLIST hList, UINT Num,
                       D3D12DDI_HDESCRIPTORHEAP *pHeaps)
 {
@@ -720,7 +705,7 @@ t12SetDescriptorHeaps(D3D12DDI_HCOMMANDLIST hList, UINT Num,
         ID3D12GraphicsCommandList10_SetDescriptorHeaps(l->pList, n, heaps);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12OMSetRenderTargets(D3D12DDI_HCOMMANDLIST hList, UINT Num,
                       const D3D12DDI_CPU_DESCRIPTOR_HANDLE *pRTs,
                       BOOL SingleHandle,
@@ -785,7 +770,7 @@ t12CopyLocation(const D3D12DDIARG_BUFFER_PLACEMENT *pBP,
     }
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CopyTextureRegion(D3D12DDI_HCOMMANDLIST hList,
                      const D3D12DDIARG_BUFFER_PLACEMENT *pDst,
                      D3D12DDIARG_PLACED_RESOURCE DstPlaced,
@@ -822,7 +807,7 @@ C_ASSERT((UINT)D3D12DDI_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE 
  * per-tile layout is linear within the tile, which matches a footprint
  * of exactly one tile). */
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
              const D3D12DDI_TILED_RESOURCE_COORDINATE *pStart,
              const D3D12DDI_TILE_REGION_SIZE *pSize,
@@ -947,7 +932,7 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
 
 
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DiscardResource(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hResource,
                    const D3D12DDIARG_DISCARD_RESOURCE_0003 *pArgs)
 {
@@ -964,7 +949,7 @@ t12DiscardResource(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hResource,
                                               pArgs ? &region : NULL);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12SetMarker(D3D12DDI_HCOMMANDLIST hList, UINT64 Marker)
 {
     (void)hList; (void)Marker; /* profiling markers: no-op */
@@ -972,7 +957,7 @@ t12SetMarker(D3D12DDI_HCOMMANDLIST hList, UINT64 Marker)
 
 /* ---------- query heaps (device core) ---------- */
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateQueryHeapSize(D3D12DDI_HDEVICE hDevice,
                             const D3D12DDIARG_CREATE_QUERY_HEAP_0001 *pArgs)
 {
@@ -980,7 +965,7 @@ t12CalcPrivateQueryHeapSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_QUERYHEAP);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateQueryHeap(D3D12DDI_HDEVICE hDevice,
                    const D3D12DDIARG_CREATE_QUERY_HEAP_0001 *pArgs,
                    D3D12DDI_HQUERYHEAP hQueryHeap)
@@ -999,7 +984,7 @@ t12CreateQueryHeap(D3D12DDI_HDEVICE hDevice,
     return hr;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyQueryHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HQUERYHEAP hQueryHeap)
 {
     PTRITON12_QUERYHEAP q = (PTRITON12_QUERYHEAP)hQueryHeap.pDrvPrivate;
@@ -1008,14 +993,6 @@ t12DestroyQueryHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HQUERYHEAP hQueryHeap)
         ID3D12QueryHeap_Release(q->pHeap);
         q->pHeap = NULL;
     }
-}
-
-void
-triton12InstallQueryDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
-{
-    t->pfnCalcPrivateQueryHeapSize = t12CalcPrivateQueryHeapSize;
-    t->pfnCreateQueryHeap          = t12CreateQueryHeap;
-    t->pfnDestroyQueryHeap         = t12DestroyQueryHeap;
 }
 
 /* ---------- _0025 .. _0033 list entries ----------
@@ -1030,13 +1007,13 @@ triton12InstallQueryDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
  * (WriteBufferImmediate) a zero report latches E_INVALIDARG on the
  * recording list instead of dropping the call. */
 
-static VOID APIENTRY
+VOID APIENTRY
 t12OMSetDepthBounds(D3D12DDI_HCOMMANDLIST hList, FLOAT Min, FLOAT Max)
 {
     ID3D12GraphicsCommandList10_OMSetDepthBounds(t12List(hList)->pList, Min, Max);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12SetSamplePositions(D3D12DDI_HCOMMANDLIST hList, UINT NumSamplesPerPixel,
                       UINT NumPixels, D3D12DDI_SAMPLE_POSITION *pPositions)
 {
@@ -1051,7 +1028,7 @@ t12SetSamplePositions(D3D12DDI_HCOMMANDLIST hList, UINT NumSamplesPerPixel,
         (D3D12_SAMPLE_POSITION *)pPositions);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ResourceResolveSubresourceRegion(D3D12DDI_HCOMMANDLIST hList,
                                     D3D12DDI_HRESOURCE hDst, UINT DstSub,
                                     UINT DstX, UINT DstY,
@@ -1076,7 +1053,7 @@ t12ResourceResolveSubresourceRegion(D3D12DDI_HCOMMANDLIST hList,
         SrcSub, pSrcRect ? &rc : NULL, Format, (D3D12_RESOLVE_MODE)Mode);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12SetProtectedResourceSession(D3D12DDI_HCOMMANDLIST hList,
                                D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession)
 {
@@ -1092,7 +1069,7 @@ C_ASSERT(sizeof(D3D12DDI_WRITEBUFFERIMMEDIATE_PARAMETER_0032) ==
 C_ASSERT(sizeof(D3D12DDI_WRITEBUFFERIMMEDIATE_MODE_0032) ==
          sizeof(D3D12_WRITEBUFFERIMMEDIATE_MODE));
 
-static VOID APIENTRY
+VOID APIENTRY
 t12WriteBufferImmediate(D3D12DDI_HCOMMANDLIST hList, UINT Count,
                         const D3D12DDI_WRITEBUFFERIMMEDIATE_PARAMETER_0032 *pParams,
                         const D3D12DDI_WRITEBUFFERIMMEDIATE_MODE_0032 *pModes)
@@ -1106,7 +1083,7 @@ t12WriteBufferImmediate(D3D12DDI_HCOMMANDLIST hList, UINT Count,
         (const D3D12_WRITEBUFFERIMMEDIATE_MODE *)pModes);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12SetViewInstanceMask(D3D12DDI_HCOMMANDLIST hList, UINT Mask)
 {
     (void)hList; (void)Mask;
@@ -1117,7 +1094,7 @@ t12SetViewInstanceMask(D3D12DDI_HCOMMANDLIST hList, UINT Mask)
  * VariableShadingRateTier 0, BackgroundProcessing off), so they answer
  * "none" where the runtime reads a count and are otherwise unreachable. */
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12EnumerateMetaCommands(D3D12DDI_HDEVICE hDevice, UINT *pNum,
                          D3D12DDIARG_META_COMMAND_DESC *pDescs)
 {
@@ -1127,7 +1104,7 @@ t12EnumerateMetaCommands(D3D12DDI_HDEVICE hDevice, UINT *pNum,
     return S_OK;
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12EnumerateMetaCommandParameters(D3D12DDI_HDEVICE hDevice, GUID CommandId,
                                   D3D12DDI_META_COMMAND_PARAMETER_STAGE Stage,
                                   UINT *pCount,
@@ -1139,7 +1116,7 @@ t12EnumerateMetaCommandParameters(D3D12DDI_HDEVICE hDevice, GUID CommandId,
     return S_OK;
 }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateMetaCommandSize(D3D12DDI_HDEVICE hDevice, GUID CommandId,
                               UINT NodeMask, const void *pParams, SIZE_T cb)
 {
@@ -1147,7 +1124,7 @@ t12CalcPrivateMetaCommandSize(D3D12DDI_HDEVICE hDevice, GUID CommandId,
     return 0;
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateMetaCommand(D3D12DDI_HDEVICE hDevice, GUID CommandId, UINT NodeMask,
                      const void *pParams, SIZE_T cb,
                      D3D12DDI_HMETACOMMAND_0052 hMeta,
@@ -1158,11 +1135,11 @@ t12CreateMetaCommand(D3D12DDI_HDEVICE hDevice, GUID CommandId, UINT NodeMask,
     return E_NOTIMPL;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyMetaCommand(D3D12DDI_HDEVICE hDevice, D3D12DDI_HMETACOMMAND_0052 h)
 { (void)hDevice; (void)h; }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12GetMetaCommandRequiredParameterInfo(D3D12DDI_HMETACOMMAND_0052 h,
                                        D3D12DDI_META_COMMAND_PARAMETER_STAGE Stage,
                                        UINT Index,
@@ -1173,38 +1150,38 @@ t12GetMetaCommandRequiredParameterInfo(D3D12DDI_HMETACOMMAND_0052 h,
         memset(pInfo, 0, sizeof(*pInfo));
 }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateSchedulingGroupSize(D3D12DDI_HDEVICE hDevice,
                                   const D3D12DDIARG_CREATESCHEDULINGGROUP_0050 *pArgs)
 { (void)hDevice; (void)pArgs; return sizeof(void *); }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateSchedulingGroup(D3D12DDI_HDEVICE hDevice,
                          const D3D12DDIARG_CREATESCHEDULINGGROUP_0050 *pArgs,
                          D3D12DDI_HSCHEDULINGGROUP_0050 h,
                          D3D12DDI_HRTSCHEDULINGGROUP_0050 hRT)
 { (void)hDevice; (void)pArgs; (void)h; (void)hRT; return E_NOTIMPL; }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroySchedulingGroup(D3D12DDI_HDEVICE hDevice, D3D12DDI_HSCHEDULINGGROUP_0050 h)
 { (void)hDevice; (void)h; }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateStateObjectSize(D3D12DDI_HDEVICE hDevice,
                               const D3D12DDIARG_CREATE_STATE_OBJECT_0054 *pArgs)
 { (void)hDevice; (void)pArgs; return 0; }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateStateObject(D3D12DDI_HDEVICE hDevice,
                      const D3D12DDIARG_CREATE_STATE_OBJECT_0054 *pArgs,
                      D3D12DDI_HSTATEOBJECT_0054 h, D3D12DDI_HRTSTATEOBJECT_0054 hRT)
 { (void)hDevice; (void)pArgs; (void)h; (void)hRT; return E_NOTIMPL; }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyStateObject(D3D12DDI_HDEVICE hDevice, D3D12DDI_HSTATEOBJECT_0054 h)
 { (void)hDevice; (void)h; }
 
-static void APIENTRY
+void APIENTRY
 t12GetRaytracingAccelerationStructurePrebuildInfo(
     D3D12DDI_HDEVICE hDevice,
     const D3D12DDI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0054 *pInputs,
@@ -1215,7 +1192,7 @@ t12GetRaytracingAccelerationStructurePrebuildInfo(
         memset(pInfo, 0, sizeof(*pInfo));
 }
 
-static D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS APIENTRY
+D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS APIENTRY
 t12CheckDriverMatchingIdentifier(D3D12DDI_HDEVICE hDevice,
                                  D3D12DDI_SERIALIZED_DATA_TYPE Type,
                                  const D3D12DDI_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER_0054 *pId)
@@ -1228,78 +1205,72 @@ static void *APIENTRY
 t12GetShaderIdentifier(D3D12DDI_HSTATEOBJECT_0054 h, LPCWSTR pName)
 { (void)h; (void)pName; return NULL; }
 
-static UINT APIENTRY
+UINT APIENTRY
 t12GetShaderStackSize(D3D12DDI_HSTATEOBJECT_0054 h, LPCWSTR pName)
 { (void)h; (void)pName; return 0; }
 
-static UINT APIENTRY
+UINT APIENTRY
 t12GetPipelineStackSize(D3D12DDI_HSTATEOBJECT_0054 h)
 { (void)h; return 0; }
 
-static void APIENTRY
+void APIENTRY
 t12SetPipelineStackSize(D3D12DDI_HSTATEOBJECT_0054 h, UINT size)
 { (void)h; (void)size; }
 
-static void APIENTRY
-t12SetBackgroundProcessingMode(D3D12DDI_HDEVICE hDevice,
-                               D3D12DDI_BACKGROUND_PROCESSING_MODE_0062 Mode,
-                               D3D12DDI_MEASUREMENTS_ACTION_0062 Action)
-{ (void)hDevice; (void)Mode; (void)Action; }
-
-static VOID APIENTRY
+VOID APIENTRY
 t12InitializeMetaCommand(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HMETACOMMAND_0052 h,
                          const void *p, SIZE_T cb)
 { (void)hList; (void)h; (void)p; (void)cb; }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12ExecuteMetaCommand(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HMETACOMMAND_0052 h,
                       const void *p, SIZE_T cb)
 { (void)hList; (void)h; (void)p; (void)cb; }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12BuildRaytracingAccelerationStructure(D3D12DDI_HCOMMANDLIST hList,
     const D3D12DDIARG_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_0054 *pArgs)
 { (void)hList; (void)pArgs; TR_STUB("12.BuildRaytracingAccelerationStructure"); }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12EmitRaytracingAccelerationStructurePostbuildInfo(D3D12DDI_HCOMMANDLIST hList,
     const D3D12DDIARG_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_0054 *pArgs)
 { (void)hList; (void)pArgs; TR_STUB("12.EmitRaytracingAccelerationStructurePostbuildInfo"); }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CopyRaytracingAccelerationStructure(D3D12DDI_HCOMMANDLIST hList,
     const D3D12DDIARG_COPY_RAYTRACING_ACCELERATION_STRUCTURE_0054 *pArgs)
 { (void)hList; (void)pArgs; TR_STUB("12.CopyRaytracingAccelerationStructure"); }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12SetPipelineState1(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HSTATEOBJECT_0054 h)
 { (void)hList; (void)h; TR_STUB("12.SetPipelineState1"); }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DispatchRays(D3D12DDI_HCOMMANDLIST hList, const D3D12DDIARG_DISPATCH_RAYS_0054 *pArgs)
 { (void)hList; (void)pArgs; TR_STUB("12.DispatchRays"); }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12RSSetShadingRate(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_SHADING_RATE_0062 Rate,
                     const D3D12DDI_SHADING_RATE_COMBINER_0062 *pCombiners)
 { (void)hList; (void)Rate; (void)pCombiners; }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12RSSetShadingRateImage(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE h)
 { (void)hList; (void)h; }
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateAddToStateObjectSize(D3D12DDI_HDEVICE hDevice,
                                    const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 *pArgs)
 { (void)hDevice; (void)pArgs; return 0; }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12AddToStateObject(D3D12DDI_HDEVICE hDevice,
                     const D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 *pArgs,
                     D3D12DDI_HSTATEOBJECT_0054 h, D3D12DDI_HRTSTATEOBJECT_0054 hRT)
 { (void)hDevice; (void)pArgs; (void)h; (void)hRT; return E_NOTIMPL; }
 
-static void APIENTRY
+void APIENTRY
 t12SetBackgroundProcessingMode0063(D3D12DDI_HDEVICE hDevice,
                                    D3D12DDI_BACKGROUND_PROCESSING_MODE_0062 Mode,
                                    D3D12DDI_MEASUREMENTS_ACTION_0062 Action,
@@ -1310,156 +1281,14 @@ t12SetBackgroundProcessingMode0063(D3D12DDI_HDEVICE hDevice,
         *pbFurtherMeasurementsDesired = FALSE;
 }
 
-static void APIENTRY
+void APIENTRY
 t12ImplicitShaderCacheControl(D3D12DDI_HDEVICE hDevice,
                               D3D12DDI_IMPLICIT_SHADER_CACHE_CONTROL_FLAGS_0080 Flags)
 { (void)hDevice; (void)Flags; }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DispatchMesh(D3D12DDI_HCOMMANDLIST hList, UINT x, UINT y, UINT z)
 {
     ID3D12GraphicsCommandList10_DispatchMesh(t12List(hList)->pList, x, y, z);
 }
 
-void
-triton12InstallListDeviceFuncs0080(D3D12DDI_DEVICE_FUNCS_CORE_0080 *t)
-{
-    t->pfnCalcPrivateAddToStateObjectSize = t12CalcPrivateAddToStateObjectSize;
-    t->pfnAddToStateObject                = t12AddToStateObject;
-    t->pfnSetBackgroundProcessingMode     = t12SetBackgroundProcessingMode0063;
-    t->pfnImplicitShaderCacheControl      = t12ImplicitShaderCacheControl;
-}
-
-void
-triton12InstallListFuncs0074(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *t)
-{
-    t->pfnDispatchMesh = t12DispatchMesh;
-}
-
-void
-triton12InstallListDeviceFuncs0062(D3D12DDI_DEVICE_FUNCS_CORE_0062 *t)
-{
-    t->pfnCalcPrivateSchedulingGroupSize = t12CalcPrivateSchedulingGroupSize;
-    t->pfnCreateSchedulingGroup          = t12CreateSchedulingGroup;
-    t->pfnDestroySchedulingGroup         = t12DestroySchedulingGroup;
-    t->pfnEnumerateMetaCommands          = t12EnumerateMetaCommands;
-    t->pfnEnumerateMetaCommandParameters = t12EnumerateMetaCommandParameters;
-    t->pfnCalcPrivateMetaCommandSize     = t12CalcPrivateMetaCommandSize;
-    t->pfnCreateMetaCommand              = t12CreateMetaCommand;
-    t->pfnDestroyMetaCommand             = t12DestroyMetaCommand;
-    t->pfnGetMetaCommandRequiredParameterInfo = t12GetMetaCommandRequiredParameterInfo;
-    t->pfnCalcPrivateStateObjectSize     = t12CalcPrivateStateObjectSize;
-    t->pfnCreateStateObject              = t12CreateStateObject;
-    t->pfnDestroyStateObject             = t12DestroyStateObject;
-    t->pfnGetRaytracingAccelerationStructurePrebuildInfo =
-        t12GetRaytracingAccelerationStructurePrebuildInfo;
-    t->pfnCheckDriverMatchingIdentifier  = t12CheckDriverMatchingIdentifier;
-    t->pfnGetShaderIdentifier            = t12GetShaderIdentifier;
-    t->pfnGetShaderStackSize             = t12GetShaderStackSize;
-    t->pfnGetPipelineStackSize           = t12GetPipelineStackSize;
-    t->pfnSetPipelineStackSize           = t12SetPipelineStackSize;
-    t->pfnSetBackgroundProcessingMode    = t12SetBackgroundProcessingMode;
-}
-
-void
-triton12InstallListFuncs0062(D3D12DDI_COMMAND_LIST_FUNCS_3D_0062 *t)
-{
-    t->pfnInitializeMetaCommand = t12InitializeMetaCommand;
-    t->pfnExecuteMetaCommand    = t12ExecuteMetaCommand;
-    t->pfnBuildRaytracingAccelerationStructure = t12BuildRaytracingAccelerationStructure;
-    t->pfnEmitRaytracingAccelerationStructurePostbuildInfo =
-        t12EmitRaytracingAccelerationStructurePostbuildInfo;
-    t->pfnCopyRaytracingAccelerationStructure = t12CopyRaytracingAccelerationStructure;
-    t->pfnSetPipelineState1     = t12SetPipelineState1;
-    t->pfnDispatchRays          = t12DispatchRays;
-    t->pfnRSSetShadingRate      = t12RSSetShadingRate;
-    t->pfnRSSetShadingRateImage = t12RSSetShadingRateImage;
-}
-
-void
-triton12InstallListDeviceFuncs0043(D3D12DDI_DEVICE_FUNCS_CORE_0043 *t)
-{
-    t->pfnCalcPrivateCommandPoolSize     = t12CalcPrivateCommandPoolSize;
-    t->pfnCreateCommandPool              = t12CreateCommandPool;
-    t->pfnDestroyCommandPool             = t12DestroyCommandPool;
-    t->pfnResetCommandPool               = t12ResetCommandPool;
-    t->pfnCalcPrivateCommandRecorderSize = t12CalcPrivateCommandRecorderSize;
-    t->pfnCreateCommandRecorder          = t12CreateCommandRecorder;
-    t->pfnDestroyCommandRecorder         = t12DestroyCommandRecorder;
-    t->pfnCommandRecorderSetCommandPoolAsTarget =
-        t12CommandRecorderSetCommandPoolAsTarget;
-    t->pfnCalcPrivateCommandListSize     = t12CalcPrivateCommandListSize0040;
-    t->pfnCreateCommandList              = t12CreateCommandList0040;
-}
-
-void
-triton12InstallListFuncs0040(D3D12DDI_COMMAND_LIST_FUNCS_3D_0040 *t)
-{
-    t->pfnResetCommandList = t12ResetCommandList0040;
-}
-
-void
-triton12InstallListFuncs0033(D3D12DDI_COMMAND_LIST_FUNCS_3D_0033 *t)
-{
-    t->pfnOMSetDepthBounds                 = t12OMSetDepthBounds;
-    t->pfnSetSamplePositions               = t12SetSamplePositions;
-    t->pfnResourceResolveSubresourceRegion = t12ResourceResolveSubresourceRegion;
-    t->pfnSetProtectedResourceSession      = t12SetProtectedResourceSession;
-    t->pfnWriteBufferImmediate             = t12WriteBufferImmediate;
-    t->pfnSetViewInstanceMask              = t12SetViewInstanceMask;
-}
-
-void
-triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t)
-{
-    t->pfnCloseCommandList  = t12CloseCommandList;
-    t->pfnResetCommandList  = t12ResetCommandList;
-    t->pfnCopyBufferRegion  = t12CopyBufferRegion;
-    t->pfnAtomicCopyBufferRegion = t12AtomicCopyBufferRegion;
-    t->pfnResourceBarrier   = t12ResourceBarrier;
-    t->pfnSetPipelineState  = t12SetPipelineState;
-    t->pfnSetGraphicsRootSignature = t12SetGraphicsRootSignature;
-    t->pfnSetComputeRootSignature  = t12SetComputeRootSignature;
-    t->pfnSetDescriptorHeaps = t12SetDescriptorHeaps;
-    t->pfnIaSetTopology     = t12IaSetTopology;
-    t->pfnRsSetViewports    = t12RsSetViewports;
-    t->pfnRsSetScissorRects = t12RsSetScissorRects;
-    t->pfnOMSetRenderTargets = t12OMSetRenderTargets;
-    t->pfnClearRenderTargetView = t12ClearRenderTargetView;
-    t->pfnDrawInstanced     = t12DrawInstanced;
-    t->pfnDrawIndexedInstanced = t12DrawIndexedInstanced;
-    t->pfnDispatch          = t12Dispatch;
-    t->pfnCopyTextureRegion = t12CopyTextureRegion;
-    t->pfnCopyTiles         = t12CopyTiles;
-    t->pfnResourceCopy      = t12ResourceCopy;
-    t->pfnIASetIndexBuffer  = t12IASetIndexBuffer;
-    t->pfnIASetVertexBuffers = t12IASetVertexBuffers;
-    t->pfnSOSetTargets      = t12SOSetTargets;
-    t->pfnSetComputeRootDescriptorTable  = t12SetComputeRootDescriptorTable;
-    t->pfnSetGraphicsRootDescriptorTable = t12SetGraphicsRootDescriptorTable;
-    t->pfnSetComputeRoot32BitConstant    = t12SetComputeRoot32BitConstant;
-    t->pfnSetGraphicsRoot32BitConstant   = t12SetGraphicsRoot32BitConstant;
-    t->pfnSetComputeRoot32BitConstants   = t12SetComputeRoot32BitConstants;
-    t->pfnSetGraphicsRoot32BitConstants  = t12SetGraphicsRoot32BitConstants;
-    t->pfnSetComputeRootConstantBufferView  = t12SetComputeRootConstantBufferView;
-    t->pfnSetGraphicsRootConstantBufferView = t12SetGraphicsRootConstantBufferView;
-    t->pfnSetComputeRootShaderResourceView  = t12SetComputeRootShaderResourceView;
-    t->pfnSetGraphicsRootShaderResourceView = t12SetGraphicsRootShaderResourceView;
-    t->pfnSetComputeRootUnorderedAccessView  = t12SetComputeRootUnorderedAccessView;
-    t->pfnSetGraphicsRootUnorderedAccessView = t12SetGraphicsRootUnorderedAccessView;
-    t->pfnClearDepthStencilView = t12ClearDepthStencilView;
-    t->pfnClearUnorderedAccessViewUint  = t12ClearUnorderedAccessViewUint;
-    t->pfnClearUnorderedAccessViewFloat = t12ClearUnorderedAccessViewFloat;
-    t->pfnBeginQuery      = t12BeginQuery;
-    t->pfnEndQuery        = t12EndQuery;
-    t->pfnResolveQueryData = t12ResolveQueryData;
-    t->pfnResourceResolveSubresource = t12ResourceResolveSubresource;
-    t->pfnDiscardResource = t12DiscardResource;
-    t->pfnSetPredication  = t12SetPredication;
-    t->pfnExecuteBundle   = t12ExecuteBundle;
-    t->pfnSetMarker       = t12SetMarker;
-    t->pfnExecuteIndirect = t12ExecuteIndirect;
-    t->pfnOmSetBlendFactor = t12OmSetBlendFactor;
-    t->pfnOmSetStencilRef  = t12OmSetStencilRef;
-    t->pfnClearRootArguments = t12ClearRootArguments;
-}

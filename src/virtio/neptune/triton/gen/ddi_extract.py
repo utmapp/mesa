@@ -33,7 +33,8 @@ Schema:
            or union member is [field or "", {kind, fields}, array_len]
   consts   {name: value}
 A table slot which is declared in place, as the DXGI tables' are, has its
-type under the name "<table>.<slot>".
+type under the name "<table>.<slot>"; one the DDI declares as a bare pointer
+to keep the layout (pfnUnused) has null for its type.
 """
 
 import argparse
@@ -193,27 +194,39 @@ def parse_fields(body, table, pfns):
                 table[1].append([fm.group(3), name])
             fields.append([fm.group(3), 'function *', None])
             continue
-        bits = None
-        bm = re.search(r':\s*(\d+)\s*$', decl)
-        if bm:
-            bits = int(bm.group(1))
-            decl = decl[:bm.start()].strip()
-        alen = None
-        am = re.search(r'((?:\[[^\]]*\])+)\s*$', decl)
-        if am:
-            alen = '*'.join(x.strip() for x in
-                            re.findall(r'\[([^\]]*)\]', am.group(1)))
-            decl = decl[:am.start()].strip()
-        nm = re.search(r'(\w+)$', decl)
-        if not nm:
-            continue
-        name = nm.group(1)
-        typ = norm_type(decl[:nm.start()])
-        if bits is not None:
-            typ = '%s:%d' % (typ, bits)
-        if table is not None and re.match(r'PFN\w+$', typ):
-            table[1].append([name, typ])
-        fields.append([name, typ, alen])
+        # T a, *b, c[2]; declares a field of T per declarator.
+        parts = split_top(decl, ',')
+        base = ''
+        if len(parts) > 1:
+            dm = re.match(r'(.*?)(\**\s*\w+\s*(?:\[[^\]]*\]\s*)*(?::\s*\d+\s*)?)$',
+                          parts[0].strip(), re.S)
+            base, parts[0] = dm.group(1), dm.group(2)
+        for decl in parts:
+            decl = (base + ' ' + decl.strip()).strip()
+            bits = None
+            bm = re.search(r':\s*(\d+)\s*$', decl)
+            if bm:
+                bits = int(bm.group(1))
+                decl = decl[:bm.start()].strip()
+            alen = None
+            am = re.search(r'((?:\[[^\]]*\])+)\s*$', decl)
+            if am:
+                alen = '*'.join(x.strip() for x in
+                                re.findall(r'\[([^\]]*)\]', am.group(1)))
+                decl = decl[:am.start()].strip()
+            nm = re.search(r'(\w+)$', decl)
+            if not nm:
+                continue
+            name = nm.group(1)
+            typ = norm_type(decl[:nm.start()])
+            if bits is not None:
+                typ = '%s:%d' % (typ, bits)
+            if table is not None and re.match(r'PFN\w+$', typ):
+                table[1].append([name, typ])
+            elif table is not None and name.startswith('pfn') and typ == 'void *':
+                # A slot the DDI keeps for layout and gives no type.
+                table[1].append([name, None])
+            fields.append([name, typ, alen])
     return fields
 
 
@@ -410,7 +423,7 @@ def extract(command, headers=None):
     for fields in structs.values():
         lengths(fields)
 
-    used = {p for slots in tables.values() for _, p in slots}
+    used = {p for slots in tables.values() for _, p in slots if p}
     return {
         'wdk': wdk,
         'pfn': {k: pfns[k] for k in sorted(pfns)

@@ -104,7 +104,7 @@ t12ResourceDesc(const D3D12DDIARG_CREATERESOURCE_0003 *pR,
 
 /* ---------- sizes (STRUCT RETURN -- never stub) ---------- */
 
-static D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
+D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
 t12CalcPrivateHeapAndResourceSizes(D3D12DDI_HDEVICE hDevice,
                                    const D3D12DDIARG_CREATEHEAP_0001 *pHeap,
                                    const D3D12DDIARG_CREATERESOURCE_0003 *pRes)
@@ -120,7 +120,7 @@ t12CalcPrivateHeapAndResourceSizes(D3D12DDI_HDEVICE hDevice,
     return s;
 }
 
-static D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
+D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
 t12CalcPrivateOpenedHeapAndResourceSizes(D3D12DDI_HDEVICE hDevice,
                                          const D3D12DDIARG_OPENHEAP_0003 *pOpen)
 {
@@ -626,7 +626,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
  * shared-blob export; every other heap-desc create gets the memory-less
  * placeholder.  Placed and reserved resources are left without one: they
  * own no allocation on any driver -- residency belongs to their heap. */
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
                          const D3D12DDIARG_CREATEHEAP_0001 *pHeapDesc,
                          D3D12DDI_HHEAP hHeap,
@@ -676,7 +676,7 @@ t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
     return hr;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
                           D3D12DDI_HRESOURCE hResource)
 {
@@ -781,7 +781,7 @@ triton12GetMipPacking(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hRes,
 
 /* ---------- map ---------- */
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12MapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap, VOID **ppData)
 {
     PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
@@ -798,7 +798,7 @@ t12MapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap, VOID **ppData)
     return E_NOTIMPL;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12UnmapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap)
 {
     PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
@@ -890,7 +890,7 @@ t12HostAllocInfo(PTRITON12_DEVICE p, const D3D12_RESOURCE_DESC *desc,
     }
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
                                const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
                                D3D12DDI_RESOURCE_OPTIMIZATION_FLAGS OptFlags,
@@ -967,7 +967,7 @@ t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
     }
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CheckExistingResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
                                        D3D12DDI_HRESOURCE hResource,
                                        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 *pOut)
@@ -982,7 +982,7 @@ t12CheckExistingResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
                                        0, 0, pOut);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
                         UINT Subresource, D3D12DDI_SUBRESOURCE_INFO *pOut)
 {
@@ -1058,28 +1058,28 @@ t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
  * MakeResident "Unsupported" and evicting frees nothing.  Reporting
  * synchronous success is both correct and cheaper. */
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12MakeResident(D3D12DDI_HDEVICE hDevice, D3D12DDIARG_MAKERESIDENT_0001 *pArgs)
 {
     (void)hDevice; (void)pArgs;
     return S_OK; /* synchronous success: paging fence outputs unused */
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12Evict(D3D12DDI_HDEVICE hDevice, const D3D12DDIARG_EVICT *pArgs)
 {
     (void)hDevice; (void)pArgs;
     return S_OK;
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12OfferResources(D3D12DDI_HDEVICE hDevice, const D3D12DDIARG_OFFERRESOURCES *pArgs)
 {
     (void)hDevice; (void)pArgs;
     return S_OK;
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12ReclaimResources(D3D12DDI_HDEVICE hDevice,
                     D3D12DDIARG_RECLAIMRESOURCES_0001 *pArgs)
 {
@@ -1091,7 +1091,7 @@ t12ReclaimResources(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
                        const D3D12DDIARG_OPENHEAP_0003 *pOpen,
                        D3D12DDI_HHEAP hHeap, D3D12DDI_HRTRESOURCE hRTResource,
@@ -1127,7 +1127,7 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
 
 /* ---------- fences ---------- */
 
-static SIZE_T APIENTRY
+SIZE_T APIENTRY
 t12CalcPrivateFenceSize(D3D12DDI_HDEVICE hDevice,
                         const D3D12DDIARG_CREATE_FENCE *pArgs)
 {
@@ -1135,7 +1135,7 @@ t12CalcPrivateFenceSize(D3D12DDI_HDEVICE hDevice,
     return sizeof(TRITON12_FENCE);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence,
                const D3D12DDIARG_CREATE_FENCE *pArgs)
 {
@@ -1150,7 +1150,7 @@ t12CreateFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence,
     return hr;
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12DestroyFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence)
 {
     PTRITON12_FENCE f = (PTRITON12_FENCE)hFence.pDrvPrivate;
@@ -1161,35 +1161,7 @@ t12DestroyFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence)
     }
 }
 
-/* _0030 threads a protected-resource-session handle through both calls;
- * no session is ever created (PROTECTED_RESOURCE_SESSION_SUPPORT is
- * NONE), so it is always null and ignored. */
-static D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
-t12CalcPrivateHeapAndResourceSizes0030(D3D12DDI_HDEVICE hDevice,
-                                       const D3D12DDIARG_CREATEHEAP_0001 *pHeap,
-                                       const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
-                                       D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession)
-{
-    (void)hSession;
-    return t12CalcPrivateHeapAndResourceSizes(hDevice, pHeap, pRes);
-}
-
-static HRESULT APIENTRY
-t12CreateHeapAndResource0030(D3D12DDI_HDEVICE hDevice,
-                             const D3D12DDIARG_CREATEHEAP_0001 *pHeapDesc,
-                             D3D12DDI_HHEAP hHeap,
-                             D3D12DDI_HRTRESOURCE hRTResource,
-                             const D3D12DDIARG_CREATERESOURCE_0003 *pResDesc,
-                             const D3D12DDI_CLEAR_VALUES *pClearValues,
-                             D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession,
-                             D3D12DDI_HRESOURCE hResource)
-{
-    (void)hSession;
-    return t12CreateHeapAndResource(hDevice, pHeapDesc, hHeap, hRTResource,
-                                    pResDesc, pClearValues, hResource);
-}
-
-static D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
+D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
 t12CalcPrivateOpenedHeapAndResourceSizes0043(D3D12DDI_HDEVICE hDevice,
                                              const D3D12DDIARG_OPENHEAP_0003 *pOpen,
                                              D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession)
@@ -1198,7 +1170,7 @@ t12CalcPrivateOpenedHeapAndResourceSizes0043(D3D12DDI_HDEVICE hDevice,
     return t12CalcPrivateOpenedHeapAndResourceSizes(hDevice, pOpen);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12OpenHeapAndResource0043(D3D12DDI_HDEVICE hDevice,
                            const D3D12DDIARG_OPENHEAP_0003 *pOpen,
                            D3D12DDI_HHEAP hHeap, D3D12DDI_HRTRESOURCE hRTResource,
@@ -1230,7 +1202,7 @@ T12_SAME_FIELD(Flags);
 T12_SAME_FIELD(InitialResourceState);
 T12_SAME_FIELD(pRowMajorLayout);
 #undef T12_SAME_FIELD
-static D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
+D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
 t12CalcPrivateHeapAndResourceSizes0075(D3D12DDI_HDEVICE hDevice,
                                        const D3D12DDIARG_CREATEHEAP_0001 *pHeap,
                                        const D3D12DDIARG_CREATERESOURCE_0075 *pRes,
@@ -1241,7 +1213,7 @@ t12CalcPrivateHeapAndResourceSizes0075(D3D12DDI_HDEVICE hDevice,
         hDevice, pHeap, (const D3D12DDIARG_CREATERESOURCE_0003 *)pRes);
 }
 
-static HRESULT APIENTRY
+HRESULT APIENTRY
 t12CreateHeapAndResource0075(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATEHEAP_0001 *pHeapDesc,
                              D3D12DDI_HHEAP hHeap,
@@ -1258,7 +1230,7 @@ t12CreateHeapAndResource0075(D3D12DDI_HDEVICE hDevice,
         hResource);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CheckResourceAllocationInfo0075(D3D12DDI_HDEVICE hDevice,
                                    const D3D12DDIARG_CREATERESOURCE_0075 *pRes,
                                    D3D12DDI_RESOURCE_OPTIMIZATION_FLAGS Flags,
@@ -1271,7 +1243,7 @@ t12CheckResourceAllocationInfo0075(D3D12DDI_HDEVICE hDevice,
         AlignmentRestriction, VisibleNodeMask, pInfo);
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12CreateSamplerFeedbackUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
                                             D3D12DDI_HRESOURCE hTarget,
                                             D3D12DDI_HRESOURCE hFeedback,
@@ -1280,57 +1252,11 @@ t12CreateSamplerFeedbackUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
     (void)hDevice; (void)hTarget; (void)hFeedback; (void)Dest;
 }
 
-void
-triton12InstallResourceFuncs0080(D3D12DDI_DEVICE_FUNCS_CORE_0080 *t)
-{
-    t->pfnCalcPrivateHeapAndResourceSizes = t12CalcPrivateHeapAndResourceSizes0075;
-    t->pfnCreateHeapAndResource           = t12CreateHeapAndResource0075;
-    t->pfnCheckResourceAllocationInfo     = t12CheckResourceAllocationInfo0075;
-    t->pfnCreateSamplerFeedbackUnorderedAccessView =
-        t12CreateSamplerFeedbackUnorderedAccessView;
-}
-
-void
-triton12InstallResourceFuncs0043(D3D12DDI_DEVICE_FUNCS_CORE_0043 *t)
-{
-    t->pfnCalcPrivateOpenedHeapAndResourceSizes = t12CalcPrivateOpenedHeapAndResourceSizes0043;
-    t->pfnOpenHeapAndResource                   = t12OpenHeapAndResource0043;
-}
-
-void
-triton12InstallResourceFuncs0033(D3D12DDI_DEVICE_FUNCS_CORE_0033 *t)
-{
-    t->pfnCalcPrivateHeapAndResourceSizes = t12CalcPrivateHeapAndResourceSizes0030;
-    t->pfnCreateHeapAndResource           = t12CreateHeapAndResource0030;
-}
-
 /* One physical adapter behind the device. */
-static UINT APIENTRY
+UINT APIENTRY
 t12GetImplicitPhysicalAdapterMask(D3D12DDI_HDEVICE hDevice)
 {
     (void)hDevice;
     return 1;
 }
 
-void
-triton12InstallResourceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
-{
-    t->pfnGetImplicitPhysicalAdapterMask       = t12GetImplicitPhysicalAdapterMask;
-    t->pfnMapHeap                              = t12MapHeap;
-    t->pfnUnmapHeap                            = t12UnmapHeap;
-    t->pfnCalcPrivateHeapAndResourceSizes      = t12CalcPrivateHeapAndResourceSizes;
-    t->pfnCreateHeapAndResource                = t12CreateHeapAndResource;
-    t->pfnDestroyHeapAndResource               = t12DestroyHeapAndResource;
-    t->pfnMakeResident                         = t12MakeResident;
-    t->pfnEvict                                = t12Evict;
-    t->pfnCalcPrivateOpenedHeapAndResourceSizes = t12CalcPrivateOpenedHeapAndResourceSizes;
-    t->pfnOpenHeapAndResource                  = t12OpenHeapAndResource;
-    t->pfnCheckResourceAllocationInfo          = t12CheckResourceAllocationInfo;
-    t->pfnCheckSubresourceInfo                 = t12CheckSubresourceInfo;
-    t->pfnCheckExistingResourceAllocationInfo  = t12CheckExistingResourceAllocationInfo;
-    t->pfnOfferResources                       = t12OfferResources;
-    t->pfnReclaimResources                     = t12ReclaimResources;
-    t->pfnCalcPrivateFenceSize                 = t12CalcPrivateFenceSize;
-    t->pfnCreateFence                          = t12CreateFence;
-    t->pfnDestroyFence                         = t12DestroyFence;
-}

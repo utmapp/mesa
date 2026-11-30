@@ -231,7 +231,7 @@ triton12RegisterResidencyAlloc(PTRITON12_DEVICE p, PTRITON12_RESOURCE r)
  * for the DWM bind) -- create the shared-blob allocation lazily there,
  * so ordinary resources stay host-only. */
 
-static D3DKMT_HANDLE APIENTRY
+D3DKMT_HANDLE APIENTRY
 t12CheckResourceAllocationHandle(D3D12DDI_HDEVICE hDevice,
                                  D3D10DDI_HRESOURCE hResource)
 {
@@ -257,7 +257,7 @@ t12CheckResourceAllocationHandle(D3D12DDI_HDEVICE hDevice,
     return r->hKMAllocation;
 }
 
-static UINT APIENTRY
+UINT APIENTRY
 t12GetPresentPrivateDriverDataSize(D3D12DDI_HDEVICE hDevice,
                                    const D3D12DDIARG_PRESENT_0001 *pArgs)
 {
@@ -265,13 +265,6 @@ t12GetPresentPrivateDriverDataSize(D3D12DDI_HDEVICE hDevice,
      * everything it needs from the allocation. */
     (void)hDevice; (void)pArgs;
     return 0;
-}
-
-void
-triton12InstallPresentDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t)
-{
-    t->pfnCheckResourceAllocationHandle = t12CheckResourceAllocationHandle;
-    t->pfnGetPresentPrivateDriverDataSize = t12GetPresentPrivateDriverDataSize;
 }
 
 /* ---------- list-table pfnPresent ---------- */
@@ -447,7 +440,7 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
     }
 }
 
-static VOID APIENTRY
+VOID APIENTRY
 t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
            const D3D12DDIARG_PRESENT_0001 *pArgs, D3D12DDI_PRESENT_0003 *pOut)
 {
@@ -595,23 +588,10 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
                (int)pArgs->FlipInterval);
 }
 
-/* _0028 appends SyncIntervalOverride{Valid,}: left clear, the runtime's
- * own interval stands. */
-static VOID APIENTRY
-t12Present0028(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
-               const D3D12DDIARG_PRESENT_0001 *pArgs, D3D12DDI_PRESENT_0028 *pOut)
-{
-    if (!pOut)
-        return;
-    pOut->SyncIntervalOverrideValid = FALSE;
-    pOut->SyncIntervalOverride = (DXGI_DDI_FLIP_INTERVAL_TYPE)0;
-    t12Present(hList, hQueue, pArgs, (D3D12DDI_PRESENT_0003 *)pOut);
-}
-
 /* _0051 drops hSrc/hDst/hContext from the out struct: the allocations go
  * to slot 0 of the broadcast arrays and the context to the optional
  * contexts struct, with the queue's hardware queue when it has one. */
-static VOID APIENTRY
+VOID APIENTRY
 t12Present0051(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
                const D3D12DDIARG_PRESENT_0001 *pArgs, D3D12DDI_PRESENT_0051 *pOut,
                D3D12DDI_PRESENT_CONTEXTS_0051 *pContexts,
@@ -644,20 +624,3 @@ t12Present0051(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
     }
 }
 
-void
-triton12InstallPresentFuncs0062(D3D12DDI_COMMAND_LIST_FUNCS_3D_0062 *t)
-{
-    t->pfnPresent = t12Present0051;
-}
-
-void
-triton12InstallPresentFuncs0033(D3D12DDI_COMMAND_LIST_FUNCS_3D_0033 *t)
-{
-    t->pfnPresent = t12Present0028;
-}
-
-void
-triton12InstallPresentFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t)
-{
-    t->pfnPresent = t12Present;
-}
