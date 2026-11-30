@@ -71,9 +71,20 @@ struct npt_virtgpu {
     * engine (its adapter info's engine ranges). */
    uint32_t hw_node;
 
-   /* Commands which are answered at once; its context is also the one the
-    * escapes name. */
+   /* Commands which are answered when the host has run them; its context
+    * is also the one the escapes name.  With `queued` its submissions are
+    * on a timeline of their own, which the host answers in order: a ring
+    * submission's when the ring has run its command, any other at once
+    * behind those.  One timeline for every ring of the device: a command
+    * whose ring is slow to get to it (a Map behind GPU work) holds up the
+    * answers of the other rings' synchronous commands behind it. */
    struct npt_vgw32_queue sync;
+   /* submit_ring, asynchronous: submissions the host answers when a ring
+    * has got as far as they say. */
+   struct npt_vgw32_queue async;
+   /* The host takes ring submissions and this is a device of the
+    * runtime's: synchronous commands and flushes are kernel submissions. */
+   bool queued;
    /* submit_gate: commands the host holds until the GPU is done. */
    struct npt_vgw32_queue frame;
 };
@@ -92,7 +103,9 @@ npt_vgw32_check_lost(struct npt_virtgpu *gpu, NTSTATUS status)
 }
 
 /* A queue's progress fence: 64 bits, which a 32-bit process reads with an
- * interlocked operation (the kernel maps it read-write there for that). */
+ * interlocked operation (the kernel maps it read-write there for that).  An
+ * acquire: what the host wrote before answering (a reply, the ring's head)
+ * is read after the fence says it is there. */
 static inline uint64_t
 npt_vgw32_progress(const struct npt_vgw32_queue *queue)
 {
@@ -100,7 +113,8 @@ npt_vgw32_progress(const struct npt_vgw32_queue *queue)
    return (uint64_t)InterlockedCompareExchange64(
       (volatile LONG64 *)queue->q.hw.progress_fence.value_map, 0, 0);
 #else
-   return p_atomic_read(queue->q.hw.progress_fence.value_map);
+   return (uint64_t)ReadAcquire64(
+      (const volatile LONG64 *)queue->q.hw.progress_fence.value_map);
 #endif
 }
 
@@ -156,6 +170,45 @@ npt_vgw32_queue_submit(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
                                             ring_idx, data, size, primaries,
                                             primary_count, id);
    LeaveCriticalSection(&queue->cs);
+   return status;
+}
+
+/* Wait for a queue's progress fence to reach id, which it has not yet.
+ *
+ * In slices, so that a host worker which died under the command (the
+ * watchdog marks the renderer lost) ends the wait.  The event is the
+ * thread's auto-reset one, which its other waits arm as well, and an arm
+ * fires once: a signal left on it by one of those, or by the registration
+ * of an earlier slice, wakes a slice with the fence short of id, and that
+ * registration is then spent.  So the event is drained before every
+ * registration and every slice has one of its own.  Without an event a
+ * kernel wait would end only on the fence or a removed device, so the
+ * fence is polled instead. */
+static NTSTATUS
+npt_vgw32_wait(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
+               uint64_t id)
+{
+   HANDLE ev = (HANDLE)npt_event_thread_temp_event();
+   NTSTATUS status = 0;
+   while (NT_SUCCESS(status) && npt_vgw32_progress(queue) < id) {
+      if (ev) {
+         WaitForSingleObject(ev, 0);
+         status = wddm_wait_syncs_from_cpu(gpu->wddm, 1,
+                                           &queue->q.hw.progress_fence.handle,
+                                           &id, false, (uintptr_t)ev);
+         if (NT_SUCCESS(status))
+            WaitForSingleObject(ev, 100);
+      } else {
+         npt_relax_sleep_us(1000);
+      }
+      /* Lost first: once the runtime device is gone, so is the mapping
+       * of its queue's progress fence. */
+      if (NT_SUCCESS(status) &&
+          (npt_renderer_is_lost(&gpu->base) ||
+           (npt_vgw32_progress(queue) < id && wddm_get_device_state(gpu->wddm) ==
+                                          STATUS_DEVICE_REMOVED)))
+         status = STATUS_DEVICE_REMOVED;
+   }
    return status;
 }
 
@@ -281,32 +334,92 @@ npt_vgw32_submit_cmd_sync(struct npt_renderer *r, const void *data,
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
 
    uint64_t id = 0;
+   /* On the synchronous timeline when the host answers that in order:
+    * the queue's ring submissions are there, and a queue's submissions
+    * have to be answered in the order they were made. */
    NTSTATUS status =
-      npt_vgw32_queue_submit(gpu, &gpu->sync, 0, data, size, NULL, 0, &id);
-   if (NT_SUCCESS(status) && npt_vgw32_progress(&gpu->sync) < id) {
-      /* In slices, so that a host worker which died under the command (the
-       * watchdog marks the renderer lost) ends the wait. */
-      HANDLE ev = (HANDLE)npt_event_thread_temp_event();
-      if (ev)
-         ResetEvent(ev);
-      status = wddm_wait_syncs_from_cpu(gpu->wddm, 1,
-                                        &gpu->sync.q.hw.progress_fence.handle,
-                                        &id, false, (uintptr_t)ev);
-      while (ev && NT_SUCCESS(status) && npt_vgw32_progress(&gpu->sync) < id) {
-         if (npt_renderer_is_lost(r) ||
-             wddm_get_device_state(gpu->wddm) == STATUS_DEVICE_REMOVED) {
-            status = STATUS_DEVICE_REMOVED;
-            break;
-         }
-         WaitForSingleObject(ev, 100);
-      }
-   }
+      npt_vgw32_queue_submit(gpu, &gpu->sync,
+                             gpu->queued ? NPT_RING_TIMELINE_SYNC : 0, data,
+                             size, NULL, 0, &id);
+   if (NT_SUCCESS(status) && npt_vgw32_progress(&gpu->sync) < id)
+      status = npt_vgw32_wait(gpu, &gpu->sync, id);
    if (!NT_SUCCESS(status)) {
       npt_log("virtgpu: submit_cmd_sync (%zu bytes) failed 0x%lx", size,
               status);
       npt_vgw32_check_lost(gpu, status);
       return false;
    }
+   return true;
+}
+
+static struct npt_vgw32_queue *
+npt_vgw32_ring_queue(struct npt_virtgpu *gpu, enum npt_ring_submit_kind kind)
+{
+   return kind == NPT_RING_SUBMIT_SYNC ? &gpu->sync : &gpu->async;
+}
+
+static bool
+npt_vgw32_submit_ring(struct npt_renderer *r, enum npt_ring_submit_kind kind,
+                      const void *payload, size_t size,
+                      const uint32_t *primaries, unsigned primary_count,
+                      uint64_t *out_id)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   const uint8_t ring_idx = kind == NPT_RING_SUBMIT_SYNC
+                               ? NPT_RING_TIMELINE_SYNC : NPT_RING_TIMELINE_ASYNC;
+
+   uint64_t id = 0;
+   NTSTATUS status =
+      npt_vgw32_queue_submit(gpu, npt_vgw32_ring_queue(gpu, kind), ring_idx,
+                             payload, size, (const D3DKMT_HANDLE *)primaries,
+                             primary_count, &id);
+   if (!NT_SUCCESS(status)) {
+      npt_log("virtgpu: submit_ring (%s, %zu bytes) failed 0x%lx",
+              kind == NPT_RING_SUBMIT_SYNC ? "sync" : "async", size, status);
+      npt_vgw32_check_lost(gpu, status);
+      return false;
+   }
+   *out_id = id;
+   return true;
+}
+
+static bool
+npt_vgw32_ring_wait(struct npt_renderer *r, enum npt_ring_submit_kind kind,
+                    uint64_t id)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   struct npt_vgw32_queue *queue = npt_vgw32_ring_queue(gpu, kind);
+
+   if (npt_renderer_runtime_gone(r))
+      return false;
+   /* Most answers come within the time a kernel wait takes to set up. */
+   for (unsigned spin = 0; spin < 2000; spin++) {
+      if (npt_vgw32_progress(queue) >= id)
+         return true;
+      YieldProcessor();
+   }
+
+   const NTSTATUS status = npt_vgw32_wait(gpu, queue, id);
+   if (!NT_SUCCESS(status)) {
+      npt_log("virtgpu: ring_wait (%s, id %llu) failed 0x%lx",
+              kind == NPT_RING_SUBMIT_SYNC ? "sync" : "async",
+              (unsigned long long)id, status);
+      npt_vgw32_check_lost(gpu, status);
+      return false;
+   }
+   return true;
+}
+
+static bool
+npt_vgw32_ring_progress(struct npt_renderer *r, enum npt_ring_submit_kind kind,
+                        uint32_t *out_sync, uint64_t *out_value)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   struct npt_vgw32_queue *queue = npt_vgw32_ring_queue(gpu, kind);
+   if (npt_renderer_runtime_gone(r) || !queue->has_queue)
+      return false;
+   *out_sync = queue->q.hw.progress_fence.handle;
+   *out_value = npt_vgw32_progress(queue);
    return true;
 }
 
@@ -341,6 +454,7 @@ npt_vgw32_destroy(struct npt_renderer *r)
 
    if (gpu->opened && !npt_renderer_runtime_gone(r)) {
       npt_vgw32_queue_fini(gpu, &gpu->frame);
+      npt_vgw32_queue_fini(gpu, &gpu->async);
       npt_vgw32_queue_fini(gpu, &gpu->sync);
       if (gpu->paging.handle)
          wddm_destroy_paging_queue(gpu->wddm, &gpu->paging);
@@ -349,6 +463,7 @@ npt_vgw32_destroy(struct npt_renderer *r)
     * keeps of it.  A device of our own is destroyed. */
    wddm_close_device(gpu->wddm);
    DeleteCriticalSection(&gpu->frame.cs);
+   DeleteCriticalSection(&gpu->async.cs);
    DeleteCriticalSection(&gpu->sync.cs);
    free(gpu);
 }
@@ -408,6 +523,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    if (!gpu)
       return NULL;
    InitializeCriticalSection(&gpu->sync.cs);
+   InitializeCriticalSection(&gpu->async.cs);
    InitializeCriticalSection(&gpu->frame.cs);
 
    struct npt_capset capset;
@@ -441,6 +557,27 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
       goto fail;
    }
 
+   /* A device of the runtime on a host which takes ring submissions sends
+    * its synchronous commands and its flushes as such: the kernel then
+    * knows when the host has run them.  The client's own device, which
+    * nothing in the kernel waits on, stays as it was. */
+   gpu->queued = rt && (capset.caps_flags & NPT_CAPSET_CAP_RING_SUBMIT);
+   if (rt && !gpu->queued) {
+      /* A driver's synchronous calls and flushes are ring submissions and
+       * nothing else: there is no device on a host which takes none. */
+      npt_log("virtgpu: the host takes no ring submissions (caps=0x%08x)",
+              capset.caps_flags);
+      goto fail;
+   }
+   if (gpu->queued) {
+      status = npt_vgw32_queue_init(gpu, &gpu->async);
+      if (!NT_SUCCESS(status)) {
+         npt_log("virtgpu: creating the asynchronous queue failed 0x%lx",
+                 status);
+         goto fail;
+      }
+   }
+
    /* The queue a D3D11 frame's completion is submitted to.  A D3D11
     * device of the runtime has to have it: its presents are ordered behind
     * the frame by a submission to it and by nothing else, so a driver
@@ -465,6 +602,12 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    gpu->base.ops.destroy = npt_vgw32_destroy;
    gpu->base.ops.submit_cmd = npt_vgw32_submit_cmd;
    gpu->base.ops.submit_cmd_sync = npt_vgw32_submit_cmd_sync;
+   if (gpu->queued) {
+      gpu->base.info.ring_submit_max = WDDM_VIRTGPU_MAX_COMMAND_SIZE;
+      gpu->base.ops.submit_ring = npt_vgw32_submit_ring;
+      gpu->base.ops.ring_wait = npt_vgw32_ring_wait;
+      gpu->base.ops.ring_progress = npt_vgw32_ring_progress;
+   }
    if (gpu->frame.has_queue) {
       gpu->base.ops.submit_gate = npt_vgw32_submit_gate;
    }
@@ -497,50 +640,6 @@ struct npt_renderer *
 npt_renderer_create_virtgpu_ddi(const struct npt_wddm_runtime *rt, bool frames)
 {
    return npt_vgw32_create(rt, frames);
-}
-
-static struct npt_adapter_probe g_adapter_probe;
-
-/* One-shot adapter and host capability probe, on a throwaway D3DKMT device:
- * the UMD is asked for its DDI versions and caps before the runtime has
- * created a device. */
-static void
-npt_adapter_probe_impl(void)
-{
-   struct npt_virtgpu *gpu = calloc(1, sizeof(*gpu));
-   if (!gpu)
-      return;
-   InitializeCriticalSection(&gpu->sync.cs);
-   InitializeCriticalSection(&gpu->frame.cs);
-
-   struct npt_capset capset;
-   if (npt_vgw32_open(gpu, NULL, &capset)) {
-      g_adapter_probe.viogpu = true;
-      /* The Rust kernel driver is WDDM 2 only. */
-      g_adapter_probe.wddm2 = true;
-      g_adapter_probe.host_ok = true;
-      g_adapter_probe.caps_flags = capset.caps_flags;
-      g_adapter_probe.backend_d3d11 = capset.backend_d3d11;
-      g_adapter_probe.backend_d3d12 = capset.backend_d3d12;
-   }
-
-   npt_vgw32_destroy(&gpu->base);
-}
-
-const struct npt_adapter_probe *
-npt_adapter_probe(void)
-{
-   static _Atomic int state;
-   NPT_CALL_ONCE(state, npt_adapter_probe_impl());
-   return &g_adapter_probe;
-}
-
-uint32_t
-npt_host_backend(void)
-{
-   const struct npt_adapter_probe *probe = npt_adapter_probe();
-   return (probe->backend_d3d11 & 0xffu) |
-          ((probe->backend_d3d12 & 0xffu) << 8);
 }
 
 struct npt_renderer *

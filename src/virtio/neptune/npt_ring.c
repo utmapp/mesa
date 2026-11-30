@@ -1373,7 +1373,91 @@ npt_ring_submit_command_init(struct npt_ring *ring,
    submit->seqno = 0;
    submit->prof_cmd_type = 0;
    submit->staged = false;
+   submit->queued = false;
+   submit->queued_id = 0;
+   submit->cmd_shmem = NULL;
    return &submit->enc;
+}
+
+/* submit->reply_shmem is the reply window, visible to the host.  On
+ * failure the window is given back and the submit left with no reply, as
+ * a failed submit to the ring leaves it. */
+static void
+npt_ring_submit_command_queued(struct npt_ring *ring,
+                               struct npt_ring_submit_command *submit)
+{
+   /* What travels with the submission: as much as the renderer's kernel
+    * takes in one command, less the submission's own structure, and no
+    * more than a host takes inline. */
+   uint8_t buf[sizeof(struct npt_cmd_submit_ring) + NPT_RING_SUBMIT_INLINE_MAX];
+   const size_t payload_max =
+      ring->renderer->info.ring_submit_max < sizeof(buf)
+         ? ring->renderer->info.ring_submit_max : sizeof(buf);
+   const size_t inline_max = payload_max > sizeof(struct npt_cmd_submit_ring)
+                                ? payload_max - sizeof(struct npt_cmd_submit_ring)
+                                : 0;
+   struct npt_cmd_submit_ring cmd;
+   memset(&cmd, 0, sizeof(cmd));
+   cmd.header.cmd_type = NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_RING,
+                                                NPT_TRANSPORT_RING_SUBMIT);
+   cmd.ring_id = ring->id;
+   cmd.ring_idx = NPT_RING_TIMELINE_SYNC;
+   cmd.cmd_size = (uint32_t)submit->cmd_size;
+   cmd.reply_res_id = submit->reply_shmem->res_id;
+   cmd.reply_offset = submit->reply_offset;
+   cmd.reply_size = (uint32_t)submit->reply_size;
+
+   size_t size = sizeof(cmd);
+   bool ok = true;
+   if (submit->cmd_size <= inline_max) {
+      memcpy(buf + sizeof(cmd), submit->cmd_data, submit->cmd_size);
+      size += submit->cmd_size;
+   } else {
+      /* Too large to travel with the submission: in a window of its own,
+       * which the reply pool gives as well as any.  The pool takes a new
+       * blob for a request which does not fit, so a run of large commands
+       * costs a blob each; commands that large are rare with a reply
+       * (a D3D11 create with data is recorded without one). */
+      size_t off = 0;
+      submit->cmd_shmem = npt_shmem_pool_alloc(ring->renderer, &ring->reply_pool,
+                                               submit->cmd_size, &off);
+      ok = submit->cmd_shmem != NULL;
+      if (ok) {
+         npt_ring_ensure_shmem_visible(ring, submit->cmd_shmem);
+         memcpy((uint8_t *)submit->cmd_shmem->mmap_ptr + off, submit->cmd_data,
+                submit->cmd_size);
+         cmd.res_id = submit->cmd_shmem->res_id;
+         cmd.cmd_offset = (uint32_t)off;
+      }
+   }
+   cmd.header.cmd_size = (uint32_t)size;
+
+   if (ok) {
+      /* Under the ring's lock: the position and the submission's place in
+       * the queue are taken together, so the host is handed the ring's
+       * submissions in the order of their positions. */
+      npt_ring_lock_acquire(&ring->lock);
+      cmd.seqno = ring->cur;
+      memcpy(buf, &cmd, sizeof(cmd));
+      ok = npt_renderer_submit_ring(ring->renderer, NPT_RING_SUBMIT_SYNC, buf,
+                                    size, NULL, 0, &submit->queued_id);
+      submit->seqno = ring->cur;
+      if (ok)
+         npt_profile_record_kernel_sync(&ring->profile);
+      npt_ring_lock_release(&ring->lock);
+   }
+   if (!ok) {
+      npt_log("submit_command: ring submission failed (%zu bytes)",
+              submit->cmd_size);
+      npt_renderer_shmem_unref(ring->renderer, submit->reply_shmem);
+      submit->reply_shmem = NULL;
+      if (submit->cmd_shmem) {
+         npt_renderer_shmem_unref(ring->renderer, submit->cmd_shmem);
+         submit->cmd_shmem = NULL;
+      }
+      return;
+   }
+   submit->queued = true;
 }
 
 void
@@ -1413,6 +1497,16 @@ npt_ring_submit_command(struct npt_ring *ring,
       /* The host must know the window's res_id before the ring thread
        * decodes SET_REPLY_STREAM, or the ring goes fatal. */
       npt_ring_ensure_shmem_visible(ring, submit->reply_shmem);
+   }
+
+   /* A command with a reply on a queued renderer: one submission to the
+    * kernel, which the host answers when the ring's thread has run the
+    * command behind everything recorded so far.  The kernel can then be
+    * waited in, and nothing watches the ring. */
+   if (submit->reply_size && npt_renderer_queued(ring->renderer)) {
+      npt_ring_submit_command_queued(ring, submit);
+      npt_profile_submit_finalize(&ring->profile, &prof);
+      return;
    }
 
    npt_ring_lock_acquire(&ring->lock);
@@ -1462,6 +1556,36 @@ npt_ring_get_command_reply(struct npt_ring *ring,
 
    const bool prof_enabled = npt_profile_enabled();
    const uint64_t prof_t0 = prof_enabled ? npt_profile_now_ns() : 0;
+
+   if (submit->queued) {
+      /* The kernel says when the host has run the command; nothing reads
+       * the ring's head for it. */
+      const bool answered = npt_renderer_ring_wait(
+         ring->renderer, NPT_RING_SUBMIT_SYNC, submit->queued_id);
+      if (prof_enabled) {
+         const uint64_t prof_wait_ns = npt_profile_now_ns() - prof_t0;
+         ring->profile.total_reply_ns += prof_wait_ns;
+         npt_profile_record_reply_ns(submit->prof_cmd_type, prof_wait_ns);
+         npt_profile_record_thread_reply_ns(prof_wait_ns);
+      }
+      if (npt_ring_load_status(ring) & NPT_RING_STATUS_FATAL_BIT) {
+         npt_log("ring fatal while waiting for reply");
+         npt_ring_free_command_reply(ring, submit);
+         return NULL;
+      }
+      /* A lost renderer ends the wait with no reply written: the window
+       * stays held, as below. */
+      if (!answered) {
+         npt_log("no reply: renderer lost");
+         return NULL;
+      }
+      const uint8_t *queued_base =
+         (const uint8_t *)submit->reply_shmem->mmap_ptr + submit->reply_offset;
+      submit->dec.cur = queued_base;
+      submit->dec.end = queued_base + submit->reply_size;
+      return &submit->dec;
+   }
+
    const bool prof_was_ready =
       prof_enabled && npt_ring_seqno_status(ring, submit->seqno);
    const uint32_t wait_iters = npt_ring_wait_seqno(ring, submit->seqno);
@@ -1508,6 +1632,10 @@ npt_ring_free_command_reply(struct npt_ring *ring,
    if (submit->reply_shmem) {
       npt_renderer_shmem_unref(ring->renderer, submit->reply_shmem);
       submit->reply_shmem = NULL;
+   }
+   if (submit->cmd_shmem) {
+      npt_renderer_shmem_unref(ring->renderer, submit->cmd_shmem);
+      submit->cmd_shmem = NULL;
    }
 }
 

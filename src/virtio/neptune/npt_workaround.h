@@ -40,9 +40,8 @@
 #define NPT_HOST_BACKEND_DXVK         3u
 #define NPT_HOST_BACKEND_VKD3D_PROTON 4u
 
-/* The host's back ends, D3D11's in the low byte and D3D12's in the next.
- * From the adapter's capset, so it answers before any device exists. */
-uint32_t npt_host_backend(void);
+/* A word of the host's back ends, D3D11's in the low byte and D3D12's in
+ * the next. */
 #define NPT_HOST_BACKEND_D3D11(w) ((w) & 0xffu)
 #define NPT_HOST_BACKEND_D3D12(w) (((w) >> 8) & 0xffu)
 

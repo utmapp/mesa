@@ -210,6 +210,14 @@ struct npt_ring_submit_command {
    /* Reply is ready once ring head reaches this. */
    uint32_t seqno;
 
+   /* The command went to the kernel as a ring submission (a queued
+    * renderer): the reply is ready when the submission queued_id of the
+    * synchronous queue is answered.  cmd_shmem holds a command too large
+    * to travel in the submission. */
+   bool queued;
+   uint64_t queued_id;
+   struct npt_renderer_shmem *cmd_shmem;
+
    /* Captured at submit; sync thunks free cmd_data before reply, so
     * re-reading would be UAF.  Only written when profiling is on. */
    uint32_t prof_cmd_type;

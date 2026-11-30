@@ -67,6 +67,13 @@ struct npt_renderer_shmem {
    _Atomic uint64_t visible_ring;
 };
 
+/* The two hardware queues of submit_ring, by what a submission to them
+ * waits for. */
+enum npt_ring_submit_kind {
+   NPT_RING_SUBMIT_SYNC,
+   NPT_RING_SUBMIT_ASYNC,
+};
+
 struct npt_renderer_info {
    uint32_t wire_format_version;
    /* NPT_CAPSET_CAP_* bits from the host capset (vtest: all set --
@@ -77,6 +84,9 @@ struct npt_renderer_info {
     * backend has no KMD-visible context).  Lets a WDDM device target
     * this context for cross-device submits (flip presents). */
    uint32_t virtio_ctx_id;
+   /* The most bytes a submit_ring payload may have (0 without
+    * submit_ring): what the kernel driver takes in one command. */
+   uint32_t ring_submit_max;
 };
 
 /* Timeline partition.  Every backend creates its context with
@@ -203,6 +213,15 @@ struct npt_renderer_ops {
                                       uint32_t ring_idx,
                                       void *direct_event, bool *direct_ok);
 
+   /* Windows kernel driver, on a host which takes ring submissions (the
+    * renderer is `queued`): a RING_SUBMIT command to one of two hardware
+    * queues of the kernel device the renderer runs on.  The synchronous
+    * queue's submissions are answered when the host has run the command
+    * which came with them, the asynchronous queue's when the ring has got
+    * as far as they say; each queue's are answered in the order they were
+    * made, and *out_id is the value its progress fence takes.  primaries
+    * are the allocation handles of the primaries the stream wrote, for the
+    * asynchronous queue.  Callers serialise the submissions of a ring. */
    /* Windows kernel driver: a command to the frame queue -- a hardware
     * queue of the kernel device the renderer runs on, of its own, so a
     * command the host holds does not hold up submit_cmd_sync -- with a
@@ -214,6 +233,23 @@ struct npt_renderer_ops {
     * command is answered.  A wait for that value which is queued on another
     * kernel context (a present context) orders that context behind the
     * frame without a thread having to wait. */
+   bool (*submit_ring)(struct npt_renderer *renderer,
+                       enum npt_ring_submit_kind kind, const void *payload,
+                       size_t size, const uint32_t *primaries,
+                       unsigned primary_count, uint64_t *out_id);
+
+   /* Waits for a submission of submit_ring to be answered: for a moment on
+    * the queue's progress value, which is mapped, then in the kernel.
+    * False when the renderer is lost first. */
+   bool (*ring_wait)(struct npt_renderer *renderer,
+                     enum npt_ring_submit_kind kind, uint64_t id);
+
+   /* The progress fence of a submit_ring queue and its value now: what
+    * another kernel context is made to wait on for an id. */
+   bool (*ring_progress)(struct npt_renderer *renderer,
+                         enum npt_ring_submit_kind kind, uint32_t *out_sync,
+                         uint64_t *out_value);
+
    bool (*submit_gate)(struct npt_renderer *renderer, uint32_t ring_idx,
                        const void *cmd, size_t size,
                        const uint32_t *primaries, unsigned primary_count,
@@ -327,28 +363,6 @@ npt_renderer_exe_name(char *out, size_t size)
    return true;
 }
 #endif
-
-/* Adapter-scope capability probe (win32 virtgpu only).  The D3D11 UMD's
- * GetSupportedVersions runs before any device -- and therefore before the
- * transport -- exists, so the advertised DDI versions come from a
- * standalone one-shot D3DKMT probe of the KMD mode and host capset,
- * latched process-wide. */
-struct npt_adapter_probe {
-   /* Adapter is viogpu3d with 3D + shmem + the Neptune capset. */
-   bool viogpu;
-   /* KMD runs in WDDM2 (GpuMmu) mode. */
-   bool wddm2;
-   /* Host capset fetched and wire format matches. */
-   bool host_ok;
-   /* NPT_CAPSET_CAP_* bits from the host capset. */
-   uint32_t caps_flags;
-   /* NPT_HOST_BACKEND_* from the host capset. */
-   uint32_t backend_d3d11;
-   uint32_t backend_d3d12;
-};
-
-const struct npt_adapter_probe *
-npt_adapter_probe(void);
 
 static inline void
 npt_renderer_destroy(struct npt_renderer *renderer)
@@ -546,6 +560,42 @@ npt_renderer_submit_present_fence_direct(struct npt_renderer *renderer,
                                                        direct_ok);
    }
    return npt_renderer_submit_present_fence(renderer, ring_idx);
+}
+
+/* Whether synchronous commands and flushes go to the kernel as ring
+ * submissions (submit_ring) instead of being watched for on the ring. */
+static inline bool
+npt_renderer_queued(const struct npt_renderer *renderer)
+{
+   return renderer->ops.submit_ring != NULL;
+}
+
+static inline bool
+npt_renderer_submit_ring(struct npt_renderer *renderer,
+                         enum npt_ring_submit_kind kind, const void *payload,
+                         size_t size, const uint32_t *primaries,
+                         unsigned primary_count, uint64_t *out_id)
+{
+   return renderer->ops.submit_ring &&
+          renderer->ops.submit_ring(renderer, kind, payload, size, primaries,
+                                    primary_count, out_id);
+}
+
+static inline bool
+npt_renderer_ring_wait(struct npt_renderer *renderer,
+                       enum npt_ring_submit_kind kind, uint64_t id)
+{
+   return renderer->ops.ring_wait &&
+          renderer->ops.ring_wait(renderer, kind, id);
+}
+
+static inline bool
+npt_renderer_ring_progress(struct npt_renderer *renderer,
+                           enum npt_ring_submit_kind kind, uint32_t *out_sync,
+                           uint64_t *out_value)
+{
+   return renderer->ops.ring_progress &&
+          renderer->ops.ring_progress(renderer, kind, out_sync, out_value);
 }
 
 static inline bool
