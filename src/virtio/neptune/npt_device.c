@@ -292,11 +292,25 @@ npt_device_note_workaround_flags(struct npt_device *dev)
       atomic_store_explicit(&npt_wa_cached, w, memory_order_relaxed);
 }
 
+/* The flags as the host published them with its capset, for a caller which
+ * asks before any device has a ring to read them from. */
+static atomic_uint npt_wa_published;
+
+void
+npt_host_workaround_flags_publish(uint32_t flags)
+{
+   atomic_store_explicit(&npt_wa_published, flags | NPT_WA_FLAGS_PRESENT,
+                         memory_order_relaxed);
+}
+
 uint32_t
 npt_host_workaround_flags(void)
 {
    atomic_uint *const cached = &npt_wa_cached;
    uint32_t c = atomic_load_explicit(cached, memory_order_relaxed);
+   if (c & NPT_WA_FLAGS_PRESENT)
+      return c & ~(uint32_t)NPT_WA_FLAGS_PRESENT;
+   c = atomic_load_explicit(&npt_wa_published, memory_order_relaxed);
    if (c & NPT_WA_FLAGS_PRESENT)
       return c & ~(uint32_t)NPT_WA_FLAGS_PRESENT;
 #if !defined(__WINE__)

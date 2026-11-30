@@ -32,7 +32,9 @@ typedef struct TRITON12_ADAPTER
      * pfnSetCommandListDDITableCb or the runtime dispatches through a
      * NULL table. */
     D3D12DDI_HRTTABLE       hRTTableCmdList[2];
-    /* Host capset TRITON_HOSTCAP_* bits (tritonSharedBridgeAdapterProbe),
+    /* What the host is: read when the adapter is opened. */
+    struct triton_adapter_info Info;
+    /* Host capset TRITON_HOSTCAP_* bits (Info.caps_flags),
      * latched at OpenAdapter12.  Gates every capability whose backing
      * varies by host backend (DXIL/SM6, FL 12_0). */
     UINT32                  HostCaps;
@@ -40,15 +42,12 @@ typedef struct TRITON12_ADAPTER
      * GetCaps; every host-backed cap answer translates out of it. */
     INIT_ONCE               HostCapsOnce;
     struct triton_host_caps12 *pHostCaps12;
-    /* The device the snapshot stood up.  No device adopts it, but it keeps
-     * the process's own transport up until CloseAdapter, which a later
-     * adapter's snapshot reuses: releasing it at once made each D3D12
-     * device creation ~85 ms slower (D3DMetal). */
-    ID3D12Device14           *pCapsDev;
     /* Whether a texture on a CPU-visible custom heap can be given a CPU
      * address: the host backend takes the ROW_MAJOR layout, the only one
-     * with one (npt_d3d12_host_takes_row_major_texture).  Probed with the
-     * caps snapshot, before GetCaps answers UMA: D3DMetal reports a
+     * with one.  The host asks its back end by making one and publishes
+     * the answer with its capabilities (D3D12 allows the layout only on a
+     * cross-adapter heap; D3DMetal takes it anyway, vkd3d-proton refuses),
+     * read before GetCaps answers UMA: D3DMetal reports a
      * discrete adapter but takes the layout on Apple's unified memory, and
      * the caps report UMA where either holds. */
     BOOL                    CpuVisibleTextures;

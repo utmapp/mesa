@@ -26,25 +26,6 @@ extern "C" {
 
 #define TRITON_SHARED_MAX_PLANES 4
 
-/* Adapter-scope capability probe for DDI version selection (mirror of
- * the transport's npt_adapter_probe; caps_flags carries the
- * TRITON_HOSTCAP_* bits of tritonNeptune.h).  Runs a one-shot D3DKMT probe on first call and latches the
- * result process-wide. */
-struct triton_adapter_probe {
-   bool viogpu;
-   bool wddm2;
-   bool host_ok;
-   uint32_t caps_flags;
-   /* The back ends, D3D11's in the low byte and D3D12's in the next:
-    * triton_npt_backend() reads one. */
-   uint32_t backend;
-   /* NPT_DEBUG policy bits, resolved here so the Triton TUs need not
-    * reach the npt env machinery. */
-   bool wddm2_0_only;
-};
-
-void tritonSharedBridgeAdapterProbe(struct triton_adapter_probe *out);
-
 /* Blocks until the progress fence of the transport's frame queue (the
  * values npt_d3d11_fence_gate hands out) has reached sync_value; false
  * after timeout_ms. */

@@ -152,11 +152,14 @@ struct npt_capset {
     * struct, so a clear bit always means "not supported". */
    uint32_t caps_flags;
    /* NPT_HOST_BACKEND_* (npt_workaround.h): the D3D implementation behind
-    * each API.  The words were padding, so a host predating them says 0,
-    * unknown. */
+    * each API; 0 when the host names none. */
    uint32_t backend_d3d11;
    uint32_t backend_d3d12;
-   uint32_t pad[11];
+   /* The bytes of the list of D3D capabilities which follows the structure
+    * in the capset (npt_capset_d3d_entry in the transport header); 0 from
+    * a host which publishes none. */
+   uint32_t d3d_caps_size;
+   uint32_t pad[10];
 };
 
 /* The host has a D3D12 backend; D3D12CreateDevice

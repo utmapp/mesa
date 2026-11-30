@@ -2,13 +2,14 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * Host capability snapshot for the adapter-scope GetCaps handlers.
+ * The host's published D3D capabilities, for the adapter-scope GetCaps
+ * handlers.
  *
  * The DDI caps the runtime asks for at OpenAdapter time are answered
- * from the host backend's own CheckFeatureSupport, taken once per
- * adapter on an inner Neptune device that the first CreateDevice then
- * adopts.  Every field the handlers report goes through one of three
- * policies, which is the only hand-maintained part:
+ * from the list of the back end's CheckFeatureSupport answers which the
+ * host publishes behind its capset, parsed once per adapter.  Every field
+ * the handlers report goes through one of three policies, which is the
+ * only hand-maintained part:
  *
  *   HOST   the host's answer, forwarded (the default);
  *   FIXED  Triton's own answer, final -- the host value is irrelevant
@@ -22,7 +23,7 @@
  * so `Triton: caps[` in a debug capture is the live version of the
  * two-sided caps audit, and every `[TODO` line is a work item.
  *
- * A field the host did not answer (feature rejected, or no host device)
+ * A field the host did not publish (no entry for its feature, or no list)
  * keeps the handler's zero fill.
  */
 
@@ -103,12 +104,15 @@ struct triton_host_caps12 {
     UINT                                        globalRealtimeQueueFlags;
 };
 
-/* Stand up an inner Neptune ID3D12Device and fill \p out from it.  On
- * success *ppDev holds the device for the caller to adopt or release.
- * Returns FALSE (out->probed == FALSE) when the host device cannot be
- * created; the handlers then report zero fill. */
-BOOL tritonHostCaps12Snapshot(struct triton_host_caps12 *out,
-                              ID3D12Device14 **ppDev);
+/* Fill \p out from the host's published list of D3D capabilities (the
+ * D3D12 entries; npt_capset_d3d_entry).  An entry is taken only when its
+ * size is the one of the structure here: one of another size is as absent,
+ * and the handler keeps its zero fill for that field.  out->probed is
+ * whether the host made a D3D12 device to answer from.  *pRowMajor: the
+ * host creates a row-major texture on a CPU-visible heap. */
+void tritonHostCaps12FromList(struct triton_host_caps12 *out, UINT backend,
+                              const void *list, UINT listSize,
+                              BOOL *pRowMajor);
 
 /* ---------- D3D11 ---------- */
 
@@ -145,12 +149,10 @@ struct triton_host_caps11 {
     D3D11_FEATURE_DATA_SHADER_CACHE             shaderCache;
 };
 
-/* D3D11 twin: the inner device is created at the highest feature level
- * the host grants (10_0..11_1 offered) and returned with its immediate
- * context for the first CreateDevice to adopt. */
-BOOL tritonHostCaps11Snapshot(struct triton_host_caps11 *out,
-                              ID3D11Device **ppDev,
-                              ID3D11DeviceContext **ppCtx);
+/* D3D11 twin: the D3D11 entries, and the feature level the host's device
+ * reached. */
+void tritonHostCaps11FromList(struct triton_host_caps11 *out, UINT backend,
+                              const void *list, UINT listSize);
 
 /* ---------- policy ledger ---------- */
 

@@ -28,23 +28,7 @@ struct npt_wddm_runtime;
 
 /* ---- device creation (npt_entry_d3d11.c, npt_entry_d3d12.c) ---- */
 
-/* A device on a transport of the process's own. */
-HRESULT npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
-                                         D3D_DRIVER_TYPE DriverType,
-                                         HMODULE Software,
-                                         UINT Flags,
-                                         const D3D_FEATURE_LEVEL *pFeatureLevels,
-                                         UINT FeatureLevels,
-                                         UINT SDKVersion,
-                                         ID3D11Device **ppDevice,
-                                         D3D_FEATURE_LEVEL *pFeatureLevel,
-                                         ID3D11DeviceContext **ppImmediateContext);
-HRESULT npt_d3d12_create_device_internal(IUnknown *pAdapter,
-                                         D3D_FEATURE_LEVEL MinimumFeatureLevel,
-                                         REFIID riid,
-                                         void **ppDevice);
-
-/* The same, on a transport of its own that runs on the runtime's kernel
+/* A device on a transport of its own that runs on the runtime's kernel
  * device.  *ppNptDevice is that transport's device. */
 HRESULT npt_d3d11_create_device_ddi(const struct npt_wddm_runtime *rt,
                                     UINT Flags,
@@ -59,6 +43,14 @@ HRESULT npt_d3d12_create_device_ddi(const struct npt_wddm_runtime *rt,
                                     D3D_FEATURE_LEVEL MinimumFeatureLevel,
                                     REFIID riid,
                                     void **ppDevice);
+
+/* ---- the host, as the adapter found it (tritonNeptune.c) ---- */
+
+/* What triton_npt_capset_flags() answers from now on, and what
+ * triton_npt_workaround_flags() does until a device reports. */
+void triton_npt_set_host(uint32_t caps_flags);
+void triton_npt_publish_workaround_flags(uint32_t flags);
+
 
 /* ---- the transport device behind a wrapper (npt_device.c) ---- */
 
@@ -78,7 +70,6 @@ BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
 
 /* ---- D3D12 (npt_overrides_d3d12_*.c) ---- */
 
-BOOL npt_d3d12_host_takes_row_major_texture(void *device_wrapper);
 UINT npt_d3d12_reserve_gate_rings(void *device_wrapper);
 
 /* A batch of a hardware queue: the start commands and the gate as one

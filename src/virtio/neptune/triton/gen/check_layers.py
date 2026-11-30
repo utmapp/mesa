@@ -11,13 +11,13 @@ side (winsys/, the kernel-call library, d3dkmthk.h) or of the Neptune client
 include path; this says which line it was.
 
 It also fails when one of them asks the Neptune client what the host is
-(triton_npt_workaround_flags, triton_npt_backend, triton_npt_capset_flags):
-that code is given a struct triton_wa_config, and a workaround is decided
-by triton_wa_enabled() alone.  So it fails when a workaround source reads
-the config's flags or capset itself outside the registry
-(tritonWaRegistry.c), and when a translation source calls
-triton_wa_enabled(): the translation is not linked against the workaround
-library's decisions, its caller passes them in.
+(triton_npt_workaround_flags, triton_npt_capset_flags): that code is given
+a struct triton_wa_config, and a workaround is decided by
+triton_wa_enabled() alone.  So it fails when a workaround source reads the
+config's flags or capset itself outside the registry (tritonWaRegistry.c),
+and when a translation source calls triton_wa_enabled(): the translation is not
+linked against the workaround library's decisions, its caller passes them
+in.
 """
 
 import os
@@ -28,7 +28,7 @@ FORBIDDEN = re.compile(r"^(npt_.*\.h|neptune-protocol/.*|virtio/.*|wddm\.h|"
                        r"vulkan/util/vk_internal_d3dddi_ext\.h|"
                        r"tritonKm\.h|tritonDevice(12)?\.h|tritonNeptuneKm\.h|"
                        r"tritonSharedBridge\.h|d3dkmthk\.h)$")
-HOST_QUERY = re.compile(r"\btriton_npt_(workaround_flags|backend|capset_flags)\s*\(")
+HOST_QUERY = re.compile(r"\btriton_npt_(workaround_flags|capset_flags)\s*\(")
 CFG_READ = re.compile(r"\b(?:cfg|Wa|pWa->cfg|wa\.cfg)\s*(?:->|\.)\s*(?:flags|capset)\b")
 WA_ENABLED = re.compile(r"\btriton_wa_enabled\s*\(")
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)

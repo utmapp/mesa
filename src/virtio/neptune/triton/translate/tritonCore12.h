@@ -55,7 +55,7 @@ typedef struct TRITON12_DEVICE_CORE {
 
     /* Neptune COM wrappers (host-side ID3D12Device behind the wrapper
      * vtbl layer).  Populated by tritonCreateDevice12 via
-     * npt_d3d12_create_device_internal. */
+     * npt_d3d12_create_device_ddi. */
     ID3D12Device14                *pDev;
     /* Host TiledResourcesTier (D3D12_OPTIONS on the inner device),
      * probed once at device create.  >= 1 means the host backs reserved

@@ -31,10 +31,9 @@
 #define NPT_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS    (1u << 4)  /* sample mask ignored with no target bound */
 #define NPT_WA_STREAM_OUTPUT_GAPS                (1u << 5)  /* SO decl gaps refused; SO without a GS dropped */
 
-/* Which D3D implementation the host has behind an API, as its capset says
- * (host: VIRGL_RENDERER_CAPSET_NEPTUNE_BACKEND_* in neptune_hw.h, matched
- * by review).  Unknown is what a host predating the field reports: what is
- * done for one back end's sake is then done as for any. */
+/* Which D3D implementation the host has behind an API, as its capset says.
+ * Mirrors VIRGL_RENDERER_CAPSET_NEPTUNE_BACKEND_* (neptune_hw.h).  Unknown:
+ * what is done for one back end's sake is done as for any. */
 #define NPT_HOST_BACKEND_UNKNOWN      0u
 #define NPT_HOST_BACKEND_D3DMETAL     1u
 #define NPT_HOST_BACKEND_DXMT         2u
@@ -58,5 +57,9 @@ uint32_t npt_host_backend(void);
  * blob and cached; returns 0 before the host has written the word or when no
  * device exists. Safe to call from any Triton shader/query path. */
 uint32_t npt_host_workaround_flags(void);
+
+/* The flags as the host published them with its capset: what
+ * npt_host_workaround_flags answers until a device's ring carries them. */
+void npt_host_workaround_flags_publish(uint32_t flags);
 
 #endif /* NPT_WORKAROUND_H */

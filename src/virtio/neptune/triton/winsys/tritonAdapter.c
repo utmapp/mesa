@@ -24,6 +24,7 @@
 #include "tritonPresent.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
+#include "tritonAdapterInfo.h"
 #include "tritonNeptuneKm.h"
 
 /* The core's context lock (triton.h) is the present path's. */
@@ -317,9 +318,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     D3D_FEATURE_LEVEL hostLevel = requested;
     /* A host device on a transport of its own, which runs on this runtime
      * device: its virtio context is this kernel device's, so the scheduler
-     * sees the driver's rendering and its presents as one device's work.
-     * The device the caps snapshot (GetCaps) stood up cannot be adopted for
-     * that reason: it predates the runtime device and has its own. */
+     * sees the driver's rendering and its presents as one device's work. */
     /* D3D11DDICAPS_THREADING reports no FREETHREADED (tritonGetCaps). */
     p->km.Km.Runtime.callbacks_in_ddi_calls_only = true;
     hr = npt_d3d11_create_device_ddi(&p->km.Km.Runtime, 0 /* Flags */, &requested,
@@ -446,10 +445,6 @@ static HRESULT APIENTRY tritonCloseAdapter(D3D10DDI_HADAPTER hAdapter)
     PTRITON_ADAPTER pAdapter = (PTRITON_ADAPTER)(hAdapter.pDrvPrivate);
     TR_LOG("CloseAdapter");
     if (pAdapter) {
-        if (pAdapter->pCapsCtx)
-            ID3D11DeviceContext_Release(pAdapter->pCapsCtx);
-        if (pAdapter->pCapsDev)
-            ID3D11Device_Release(pAdapter->pCapsDev);
         if (pAdapter->pHostCaps11)
             HeapFree(GetProcessHeap(), 0, pAdapter->pHostCaps11);
         HeapFree(GetProcessHeap(), 0, pAdapter);
@@ -460,8 +455,8 @@ static HRESULT APIENTRY tritonCloseAdapter(D3D10DDI_HADAPTER hAdapter)
 /* Capability-driven DDI version ladder.  The ceiling depends on state
  * only a kernel probe can see -- the KMD's WDDM mode and the host capset
  * -- and GetSupportedVersions runs before any device (and therefore any
- * transport) exists, so the probe is a latched one-shot D3DKMT query
- * (tritonSharedBridgeAdapterProbe).
+ * transport) exists, so it is asked of the kernel driver when the adapter
+ * is opened (tritonAdapterInfoQuery).
  *
  * WDDM2.x needs the KMD in WDDM2 (GpuMmu) mode: the runtime's device
  * finalization enforces the depth-stencil-family MSAA consistency rule
@@ -470,11 +465,11 @@ static HRESULT APIENTRY tritonCloseAdapter(D3D10DDI_HADAPTER hAdapter)
  * The kernel driver is WDDM 2.9, so the full 2.0-2.3 range is offered
  * whenever the probe sees it (dxgkrnl validates each tier's features --
  * offer/reclaim v2, sync tokens, shader-cache sessions -- against the
- * kernel driver's version).  The runtime picks the highest; NPT_DEBUG=wddm2_0_only clamps for triage.
+ * kernel driver's version).  The runtime picks the highest.
  *
  * Nothing below WDDM 2.0 is offered: the driver needs the kernel driver in
- * WDDM 2 mode and a host it can talk to, and without them it has no
- * interface version to give, so the runtime makes no device.
+ * WDDM 2 mode and a host it can talk to, and without them OpenAdapter10_2
+ * refuses the adapter.
  *
  * The 2.3 UMD DDI is the highest offered.  It adds no device-funcs entry
  * of its own -- the CREATEDEVICE union skips from pWDDM2_2DeviceFuncs to
@@ -484,20 +479,17 @@ static HRESULT APIENTRY tritonCloseAdapter(D3D10DDI_HADAPTER hAdapter)
  * driver's typed-UAV format bits at driverVersion >= 7, which is the 2.3
  * DDI; at 2.2 and below BGRA8 typed UAV is table-blocked outright no
  * matter what the format mask says. */
-static UINT32 tritonSelectVersions(UINT64 *pVersions)
+static UINT32 tritonSelectVersions(const TRITON_ADAPTER *pAdapter, UINT64 *pVersions)
 {
-    struct triton_adapter_probe probe;
-    tritonSharedBridgeAdapterProbe(&probe);
-
     UINT32 n = 0;
-    if (!probe.viogpu || !probe.wddm2 || !probe.host_ok)
+    /* The kernel driver is WDDM 2 only: one which answered is in that
+     * mode, and OpenAdapter10_2 opened no other. */
+    if (!pAdapter)
         return n;
     pVersions[n++] = D3DWDDM2_0_DDI_SUPPORTED;
-    if (!probe.wddm2_0_only) {
-        pVersions[n++] = D3DWDDM2_1_DDI_SUPPORTED;
-        pVersions[n++] = D3DWDDM2_2_DDI_SUPPORTED;
-        pVersions[n++] = D3DWDDM2_3_DDI_SUPPORTED;
-    }
+    pVersions[n++] = D3DWDDM2_1_DDI_SUPPORTED;
+    pVersions[n++] = D3DWDDM2_2_DDI_SUPPORTED;
+    pVersions[n++] = D3DWDDM2_3_DDI_SUPPORTED;
     return n;
 }
 
@@ -505,9 +497,9 @@ static HRESULT APIENTRY tritonGetSupportedVersions(D3D10DDI_HADAPTER hAdapter,
                                                    UINT32 *puEntries,
                                                    UINT64 *pSupportedDDIInterfaceVersions)
 {
-    (void)hAdapter;
     UINT64 versions[8];
-    const UINT32 kCount = tritonSelectVersions(versions);
+    const UINT32 kCount = tritonSelectVersions(
+        (const TRITON_ADAPTER *)hAdapter.pDrvPrivate, versions);
 
     if (!puEntries)
         return E_INVALIDARG;
@@ -536,11 +528,9 @@ static BOOL CALLBACK tritonHostCapsInit(PINIT_ONCE once, PVOID param, PVOID *ctx
         GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s));
     if (!s)
         return TRUE;
-    ID3D11Device *dev = NULL;
-    ID3D11DeviceContext *devCtx = NULL;
-    tritonHostCaps11Snapshot(s, &dev, &devCtx);
-    pAdapter->pCapsDev = dev;
-    pAdapter->pCapsCtx = devCtx;
+    tritonHostCaps11FromList(s, pAdapter->Info.backend & 0xffu,
+                             pAdapter->Info.d3d_caps,
+                             pAdapter->Info.d3d_caps_size);
     pAdapter->pHostCaps11 = s;
     return TRUE;
 }
@@ -646,6 +636,26 @@ HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
     pAdapter->hRTAdapter  = pOpenData->hRTAdapter;
     pAdapter->AdapterCallbacks  = *pOpenData->pAdapterCallbacks;
     pAdapter->pAdapterCallbacks = &pAdapter->AdapterCallbacks;
+
+    /* Find out what the host supports.  This does not need the runtime's
+     * device, which does not exist yet.  If the adapter does not have our
+     * kernel driver, or if we cannot talk to its host, tell the runtime right
+     * away that this driver cannot open it.  Upstream's virtio-d3d11 does the
+     * same. */
+    if (!tritonAdapterInfoQuery(pAdapter->hRTAdapter.handle,
+                                pAdapter->pAdapterCallbacks, &pAdapter->Info)) {
+        HeapFree(GetProcessHeap(), 0, pAdapter);
+        return ERROR_GRAPHICS_DRIVER_MISMATCH;
+    }
+    {
+        UINT32 wa;
+        triton_npt_set_host(pAdapter->Info.caps_flags);
+        if (tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D11,
+                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa) ||
+            tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D12,
+                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa))
+            triton_npt_publish_workaround_flags(wa);
+    }
 
     pOpenData->hAdapter.pDrvPrivate = pAdapter;
 

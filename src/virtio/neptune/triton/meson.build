@@ -33,6 +33,7 @@ triton_workaround_src = files(
 
 triton_winsys_src = files(
   'winsys/tritonAdapter.c',
+  'winsys/tritonAdapterInfo.c',
   'winsys/tritonAdapter12.c',
   'winsys/tritonResourceKm12.c',
   'winsys/tritonQueueKm12.c',
@@ -43,7 +44,6 @@ triton_winsys_src = files(
   'winsys/tritonBlt.c',
   'winsys/tritonPresent.c',
   'winsys/tritonKm.c',
-  'winsys/tritonHostCapsKm.c',
 )
 
 triton_src = files(

@@ -48,9 +48,8 @@ uint32_t triton_npt_capset_flags(void);
  * has brought a ring up. */
 uint32_t triton_npt_workaround_flags(void);
 
-/* Which D3D implementation the host has behind an API (NPT_HOST_BACKEND_*).
- * Unknown is what a host predating the report says: what is done for one
- * back end's sake is then done as for any. */
+/* Which D3D implementation the host has behind an API (NPT_HOST_BACKEND_*),
+ * as the caps ledger names it. */
 enum triton_backend {
     TRITON_BACKEND_UNKNOWN      = 0,
     TRITON_BACKEND_D3DMETAL     = 1,
@@ -59,13 +58,38 @@ enum triton_backend {
     TRITON_BACKEND_VKD3D_PROTON = 4,
 };
 
-/* api: 11 or 12.  From the adapter's capset, so it answers before any
- * device exists. */
-enum triton_backend triton_npt_backend(int api);
-
 /* The format the host creates a shared or presentable texture of a DXGI
  * format with. */
 uint32_t triton_npt_shared_host_format(uint32_t dxgi_format);
+
+/* Reads a Neptune capset, whose ID is TRITON_CAPSET_ID.  It starts with a
+ * structure of TRITON_CAPSET_STRUCT_SIZE bytes, and the host's list of D3D
+ * capabilities follows.  Returns false if the capset is too short or uses a
+ * different wire format than this driver.
+ *
+ * *backend holds the D3D11 back end in bits 0-7 and the D3D12 back end in bits
+ * 8-15.  *list points into the buffer that the caller passed. */
+#define TRITON_CAPSET_ID 7u
+#define TRITON_CAPSET_STRUCT_SIZE 60u
+bool triton_npt_parse_capset(const void *capset, uint32_t len,
+                             uint32_t *caps_flags,
+                             uint32_t *backend, const void **list,
+                             uint32_t *list_size);
+
+/* The list: an entry is the answer of one API (TRITON_D3DCAPS_API_*) to one
+ * query, the API's own structure for it; `feature` is the API's number for
+ * the query, or one of ours below, each a uint32_t.  Copies the entry to
+ * out when it is there with exactly out_size bytes; false otherwise. */
+#define TRITON_D3DCAPS_API_D3D11 11u
+#define TRITON_D3DCAPS_API_D3D12 12u
+#define TRITON_D3DCAPS_FEATURE_LEVEL         0x8000u
+#define TRITON_D3DCAPS_REALTIME_QUEUE_TYPES  0x8001u
+#define TRITON_D3DCAPS_HIGHEST_SHADER_MODEL  0x8002u
+#define TRITON_D3DCAPS_ROW_MAJOR_ON_CPU_HEAP 0x8003u
+#define TRITON_D3DCAPS_WORKAROUND_FLAGS      0x8004u
+bool triton_npt_d3d_caps_entry(const void *list, uint32_t list_size,
+                               unsigned api, unsigned feature, void *out,
+                               uint32_t out_size);
 
 #ifdef __cplusplus
 }

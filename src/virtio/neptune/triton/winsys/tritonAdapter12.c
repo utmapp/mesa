@@ -16,6 +16,7 @@
 #include "tritonCallbacks.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
+#include "tritonAdapterInfo.h"
 #include "tritonNeptuneKm.h"
 #include "npt_env.h"
 
@@ -192,9 +193,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     /* The host device, on a Neptune transport of its own which runs on the
      * runtime's kernel device: the queues' kernel contexts, the allocations
      * which are presented and the transport's fences are then all of one
-     * kernel device, which is what lets the scheduler order them.  The
-     * device the caps snapshot made runs on the process's transport and is
-     * not adopted. */
+     * kernel device, which is what lets the scheduler order them. */
     ID3D12Device14 *dev = NULL;
     if (!triton12HostTakesD3D12(pAdapter->HostCaps)) {
         TR_LOG("12.CreateDevice: the host has no D3D12 back end which takes "
@@ -334,8 +333,6 @@ triton12CloseAdapter(D3D12DDI_HADAPTER hAdapter)
     PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
     TR_LOG("12.CloseAdapter");
     if (pAdapter) {
-        if (pAdapter->pCapsDev)
-            ID3D12Device14_Release(pAdapter->pCapsDev);
         if (pAdapter->pHostCaps12)
             HeapFree(GetProcessHeap(), 0, pAdapter->pHostCaps12);
         HeapFree(GetProcessHeap(), 0, pAdapter);
@@ -359,8 +356,8 @@ triton12GetSupportedVersions(D3D12DDI_HADAPTER hAdapter,
      * CreateDevice refuses it as well. */
     PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
     const UINT64 kSupportedVersions[] = { D3D12DDI_SUPPORTED_0082 };
-    const UINT32 kCount = pAdapter && triton12HostTakesD3D12(pAdapter->HostCaps)
-                              ? 1 : 0;
+    const UINT32 kCount = pAdapter && pAdapter->Info.host_ok &&
+                          triton12HostTakesD3D12(pAdapter->HostCaps) ? 1 : 0;
 
     if (!puEntries)
         return E_INVALIDARG;
@@ -392,13 +389,13 @@ triton12HostCapsInit(PINIT_ONCE once, PVOID param, PVOID *ctx)
         GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s));
     if (!s)
         return TRUE;
-    ID3D12Device14 *dev = NULL;
-    tritonHostCaps12Snapshot(s, &dev);
-    pAdapter->CpuVisibleTextures =
-        dev && npt_d3d12_host_takes_row_major_texture(dev);
+    BOOL rowMajor = FALSE;
+    tritonHostCaps12FromList(s, (pAdapter->Info.backend >> 8) & 0xffu,
+                             pAdapter->Info.d3d_caps,
+                             pAdapter->Info.d3d_caps_size, &rowMajor);
+    pAdapter->CpuVisibleTextures = rowMajor;
     TR_LOG("caps[d3d12]: textures on CPU-visible heaps %s",
            pAdapter->CpuVisibleTextures ? "ROW_MAJOR" : "opaque");
-    pAdapter->pCapsDev = dev;
     pAdapter->pHostCaps12 = s;
     return TRUE;
 }
@@ -657,14 +654,23 @@ HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPENADAPTER *pOpenData)
     pAdapter->AdapterCallbacks  = *pOpenData->pAdapterCallbacks;
     pAdapter->pAdapterCallbacks = &pAdapter->AdapterCallbacks;
 
-    /* Latch the host capset bits: every host-backend-dependent cap
-     * answer (SM6/DXIL, FL 12_0) gates on them. */
-    {
-        struct triton_adapter_probe probe;
-        tritonSharedBridgeAdapterProbe(&probe);
-        pAdapter->HostCaps = probe.caps_flags;
-        TR_LOG("OpenAdapter12: host caps=0x%08x", pAdapter->HostCaps);
+    /* Find out what the host supports.  This does not need the runtime's
+     * device, which does not exist yet.  Also keep the result globally, for
+     * code that does not have a pointer to the adapter. */
+    if (tritonAdapterInfoQuery(pAdapter->hRTAdapter.handle,
+                               pAdapter->pAdapterCallbacks, &pAdapter->Info)) {
+        UINT32 wa;
+        triton_npt_set_host(pAdapter->Info.caps_flags);
+        if (tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D11,
+                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa) ||
+            tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D12,
+                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa))
+            triton_npt_publish_workaround_flags(wa);
     }
+    /* The host capset bits: every host-backend-dependent cap answer
+     * (SM6/DXIL, FL 12_0) gates on them. */
+    pAdapter->HostCaps = pAdapter->Info.caps_flags;
+    TR_LOG("OpenAdapter12: host caps=0x%08x", pAdapter->HostCaps);
 
     pOpenData->hAdapter.pDrvPrivate = pAdapter;
 

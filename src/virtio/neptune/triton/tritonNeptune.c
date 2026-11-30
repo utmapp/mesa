@@ -62,10 +62,88 @@ _Static_assert(TRITON_BACKEND_UNKNOWN == NPT_HOST_BACKEND_UNKNOWN &&
                TRITON_BACKEND_VKD3D_PROTON == NPT_HOST_BACKEND_VKD3D_PROTON,
                "back end identity mismatch");
 
+/* The host as the adapter found it (triton_npt_set_host): the capset's
+ * flags.  One host per process. */
+static struct {
+   _Atomic uint32_t caps_flags;
+} g_host;
+
+void
+triton_npt_set_host(uint32_t caps_flags);
+
+void
+triton_npt_set_host(uint32_t caps_flags)
+{
+   atomic_store_explicit(&g_host.caps_flags, caps_flags, memory_order_relaxed);
+}
+
+void
+triton_npt_publish_workaround_flags(uint32_t flags);
+
+void
+triton_npt_publish_workaround_flags(uint32_t flags)
+{
+   npt_host_workaround_flags_publish(flags);
+}
+
+_Static_assert(TRITON_CAPSET_ID == NPT_CAPSET_ID &&
+               TRITON_CAPSET_STRUCT_SIZE == sizeof(struct npt_capset) &&
+               TRITON_D3DCAPS_API_D3D11 == NPT_CAPSET_D3D_API_D3D11 &&
+               TRITON_D3DCAPS_API_D3D12 == NPT_CAPSET_D3D_API_D3D12 &&
+               TRITON_D3DCAPS_FEATURE_LEVEL == NPT_CAPSET_D3D_FEATURE_LEVEL &&
+               TRITON_D3DCAPS_REALTIME_QUEUE_TYPES ==
+                  NPT_CAPSET_D3D_REALTIME_QUEUE_TYPES &&
+               TRITON_D3DCAPS_HIGHEST_SHADER_MODEL ==
+                  NPT_CAPSET_D3D_HIGHEST_SHADER_MODEL &&
+               TRITON_D3DCAPS_ROW_MAJOR_ON_CPU_HEAP ==
+                  NPT_CAPSET_D3D_ROW_MAJOR_ON_CPU_HEAP &&
+               TRITON_D3DCAPS_WORKAROUND_FLAGS ==
+                  NPT_CAPSET_D3D_WORKAROUND_FLAGS,
+               "capset mirror mismatch");
+
+bool
+triton_npt_parse_capset(const void *capset, uint32_t len,
+                        uint32_t *caps_flags, uint32_t *backend,
+                        const void **list, uint32_t *list_size)
+{
+   struct npt_capset c;
+   if (len < sizeof(c))
+      return false;
+   memcpy(&c, capset, sizeof(c));
+   if (c.wire_format_version != NPT_PROTOCOL_WIRE_VERSION) {
+      npt_log("capset: host wire format 0x%08x, ours 0x%08x",
+              c.wire_format_version, (unsigned)NPT_PROTOCOL_WIRE_VERSION);
+      return false;
+   }
+   *caps_flags = c.caps_flags;
+   *backend = (c.backend_d3d11 & 0xffu) | ((c.backend_d3d12 & 0xffu) << 8);
+   *list = (const uint8_t *)capset + sizeof(c);
+   /* A list cut short by the caller's buffer is read as far as it goes:
+    * the walker stops at the first entry that does not fit. */
+   *list_size = c.d3d_caps_size <= len - sizeof(c) ? c.d3d_caps_size
+                                                   : len - (uint32_t)sizeof(c);
+   return true;
+}
+
+bool
+triton_npt_d3d_caps_entry(const void *list, uint32_t list_size, unsigned api,
+                          unsigned feature, void *out, uint32_t out_size)
+{
+   for (const struct npt_capset_d3d_entry *e =
+           npt_capset_d3d_next(list, list_size, NULL);
+        e; e = npt_capset_d3d_next(list, list_size, e)) {
+      if (e->api == api && e->feature == feature && e->size == out_size) {
+         memcpy(out, npt_capset_d3d_data(e), out_size);
+         return true;
+      }
+   }
+   return false;
+}
+
 uint32_t
 triton_npt_capset_flags(void)
 {
-   return npt_adapter_probe()->caps_flags;
+   return atomic_load_explicit(&g_host.caps_flags, memory_order_relaxed);
 }
 
 uint32_t
@@ -74,31 +152,10 @@ triton_npt_workaround_flags(void)
    return npt_host_workaround_flags();
 }
 
-enum triton_backend
-triton_npt_backend(int api)
-{
-   const uint32_t word = npt_host_backend();
-   return (enum triton_backend)(api == 12 ? NPT_HOST_BACKEND_D3D12(word)
-                                          : NPT_HOST_BACKEND_D3D11(word));
-}
-
 uint32_t
 triton_npt_shared_host_format(uint32_t dxgi_format)
 {
    return npt_shared_texture_host_format(dxgi_format);
-}
-
-void
-tritonSharedBridgeAdapterProbe(struct triton_adapter_probe *out)
-{
-   const struct npt_adapter_probe *probe = npt_adapter_probe();
-   out->viogpu = probe->viogpu;
-   out->wddm2 = probe->wddm2;
-   out->host_ok = probe->host_ok;
-   out->caps_flags = probe->caps_flags;
-   out->backend = npt_host_backend();
-   npt_env_init();
-   out->wddm2_0_only = NPT_DEBUG(WDDM2_0_ONLY);
 }
 
 bool

@@ -18,6 +18,7 @@
 #include <d3dkmthk.h>
 
 #include "tritonKm.h"
+#include "tritonAdapterInfo.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,16 +31,12 @@ typedef struct TRITON_ADAPTER {
     /* A copy: OpenAdapter's argument block is only an input. */
     D3DDDI_ADAPTERCALLBACKS      AdapterCallbacks;
     const D3DDDI_ADAPTERCALLBACKS *pAdapterCallbacks;
+    /* What the host is: read when the adapter is opened. */
+    struct triton_adapter_info   Info;
     /* Host feature snapshot (tritonHostCaps.h), taken on the first
      * GetCaps; every host-backed cap answer translates out of it. */
     INIT_ONCE                    HostCapsOnce;
     struct triton_host_caps11   *pHostCaps11;
-    /* The device (+ immediate context) the snapshot stood up.  No device
-     * adopts it, but it keeps the process's own transport up until
-     * CloseAdapter, which a later adapter's snapshot reuses: releasing it
-     * at once made each D3D11 device creation ~65 ms slower (D3DMetal). */
-    ID3D11Device                *pCapsDev;
-    ID3D11DeviceContext         *pCapsCtx;
 } TRITON_ADAPTER, *PTRITON_ADAPTER;
 
 /* The kernel side: the runtime's kernel device, the transport on it and
