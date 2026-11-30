@@ -529,12 +529,12 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      * the copy at the end of the open list the runtime executes ahead of
      * the kernel present: a downlevel presenter (D3D9On12, D3D11On12)
      * records the frame's last writes there, so a copy issued now would
-     * read the previous frame.  This KMD claims neither DirectFlip nor
-     * independent flip, so the runtime delivers every D3D9On12, D3D11On12
-     * and native D3D12 present as a blt, windowed or fullscreen, and no
-     * presenter reaches the flip copy below.  A flip whose open list
-     * carries the frame's writes (a D3D11On12 swapchain records its clear,
-     * update and draw there) would show the previous frame. */
+     * read the previous frame.  The kernel driver claims DirectFlip and
+     * independent flip, so the flip copy below is a live path.  A flip
+     * whose open list carries the frame's writes (a D3D11On12 swapchain
+     * records its clear, update and draw there) would show the previous
+     * frame; the presents seen so far from D3D9On12, D3D11On12 and native
+     * D3D12 have all been blts. */
     const BOOL blt = pArgs->Flags.Blt ? TRUE : FALSE;
     if (src && src->km.pCompanion && src->core.pResource) {
         if (blt && l && l->pList && !l->AwaitingReset) {

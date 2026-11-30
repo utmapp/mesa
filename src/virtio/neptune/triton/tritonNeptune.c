@@ -219,14 +219,3 @@ tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
                               (struct npt_com_base *)pDeviceWrapper);
 }
 
-bool
-tritonSharedBridgeFenceSyncWait(void *pDeviceWrapper, uint64_t sync_value,
-                                uint32_t timeout_ms)
-{
-   if (!pDeviceWrapper)
-      return true;
-   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
-   if (!dev || !dev->renderer)
-      return true;
-   return npt_renderer_fence_sync_wait(dev->renderer, sync_value, timeout_ms);
-}

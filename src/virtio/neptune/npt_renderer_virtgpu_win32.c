@@ -333,42 +333,6 @@ npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
    return true;
 }
 
-static bool
-npt_vgw32_fence_sync_wait(struct npt_renderer *r, uint64_t value,
-                          uint32_t timeout_ms)
-{
-   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
-   if (npt_renderer_runtime_gone(r) ||
-       npt_vgw32_progress(&gpu->frame) >= value)
-      return true;
-
-   HANDLE ev = (HANDLE)npt_event_thread_temp_event();
-   if (!ev)
-      return false;
-   ResetEvent(ev);
-   NTSTATUS status =
-      wddm_wait_syncs_from_cpu(gpu->wddm, 1,
-                               &gpu->frame.q.hw.progress_fence.handle, &value,
-                               false, (uintptr_t)ev);
-   if (!NT_SUCCESS(status)) {
-      npt_vgw32_check_lost(gpu, status);
-      return false;
-   }
-   /* After a timeout the wait is still registered and may set this
-    * thread's (auto-reset) event later, waking a later wait early: only the
-    * value says whether it was reached, so wait out the rest of the time. */
-   const ULONGLONG deadline = GetTickCount64() + timeout_ms;
-   for (;;) {
-      if (npt_vgw32_progress(&gpu->frame) >= value)
-         return true;
-      const ULONGLONG now = GetTickCount64();
-      if (now >= deadline || npt_renderer_is_lost(r))
-         return false;
-      /* At most 100 ms at a time: a lost renderer ends the wait. */
-      const ULONGLONG left = deadline - now;
-      WaitForSingleObject(ev, (DWORD)(left < 100 ? left : 100));
-   }
-}
 
 static void
 npt_vgw32_destroy(struct npt_renderer *r)
@@ -503,7 +467,6 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    gpu->base.ops.submit_cmd_sync = npt_vgw32_submit_cmd_sync;
    if (gpu->frame.has_queue) {
       gpu->base.ops.submit_gate = npt_vgw32_submit_gate;
-      gpu->base.ops.fence_sync_wait = npt_vgw32_fence_sync_wait;
    }
 
    gpu->base.shmem_ops.create = npt_vgw32_shmem_create;

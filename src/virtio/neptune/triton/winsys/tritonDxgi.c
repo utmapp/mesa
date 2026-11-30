@@ -37,19 +37,6 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
       LeaveCriticalSection(&pD->km.presentLock);
 }
 
-/* Send what the device has recorded to the host: for a blt which is not a
- * present by itself.  A rendering operation inside the stream, which the
- * next present's gate covers. */
-static void
-tritonPresentFlush(PTRITON_DEVICE pD)
-{
-   if (!pD->core.pCtx)
-      return;
-   tritonPresentLock(pD);
-   ID3D11DeviceContext4_Flush(pD->core.pCtx);
-   tritonPresentUnlock(pD);
-}
-
 /* Flush the frame to the host and order the present context behind its
  * completion on the GPU.
  *
@@ -64,9 +51,12 @@ tritonPresentFlush(PTRITON_DEVICE pD)
  * The frame ends with a Signal of the present fence.  A command to the
  * transport's frame queue carries the gate on that value (the host answers
  * the command when the GPU has reached it; npt_d3d11_fence_gate), and the
- * present context is made to wait for the command.  What the caller then queues on that context -- pfnPresentCb --
- * runs behind the wait, so dxgkrnl flips, blts or hands the frame to DWM only
- * when it is complete, and this thread goes on with the next frame.
+ * present context is made to wait for the command.  What the caller then
+ * queues on that context -- pfnPresentCb -- runs behind the wait, so dxgkrnl
+ * flips, blts or hands the frame to DWM only when it is complete, and this
+ * thread goes on with the next frame.  It is not held back: presents retire
+ * only behind the GPU's completion, so the kernel's count of queued presents
+ * bounds how far an app gets ahead.
  *
  * There is no other way to present: a frame which cannot be gated is not
  * shown.  The gate fails only when the host or the kernel device is gone, so
@@ -77,7 +67,7 @@ tritonPresentFlush(PTRITON_DEVICE pD)
  * to a hardware queue which names a primary still queued for a flip is not
  * known, the kernel driver reads nothing of it, and the wait above already
  * orders the present. */
-static HRESULT
+HRESULT
 tritonPresentSync(PTRITON_DEVICE pD)
 {
    UINT sync = 0;
@@ -123,23 +113,6 @@ tritonPresentSync(PTRITON_DEVICE pD)
       return D3DDDIERR_DEVICEREMOVED;
    }
 
-   /* Nothing else keeps this thread from running ahead of the GPU: with sync
-    * interval 0 dxgkrnl takes any number of presents, and each one is a
-    * frame the host has to render before it gets to a synchronous call or to
-    * the frame which will be shown.  Wait for the frame which is the pacing
-    * depth back (TRITON_PRESENT_MAX_AHEAD in triton.h); past the deadline go
-    * on. */
-   UINT64 ahead = pD->km.lastFlipChainLength;
-   if (ahead == 0 || ahead > TRITON_PRESENT_MAX_AHEAD)
-      ahead = TRITON_PRESENT_MAX_AHEAD;
-   if (syncValue > ahead &&
-       !tritonSharedBridgeFenceSyncWait(pD->core.pDev, syncValue - ahead,
-                                        TRITON_PRESENT_DEADLINE_MS)) {
-      static LONG paN;
-      LONG n = InterlockedIncrement(&paN);
-      if (n == 1 || (n & 255) == 0)
-         TR_LOG("present: pacing wait timed out #%ld (presenting anyway)", n);
-   }
    return S_OK;
 }
 
@@ -267,10 +240,21 @@ tritonDxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *pArgs)
    if (!r->km.hKMAllocation)
       return E_INVALIDARG;
 
-   D3DDDICB_SETDISPLAYMODE cb;
-   memset(&cb, 0, sizeof(cb));
-   cb.hPrimaryAllocation = r->km.hKMAllocation;
-   return pD->km.KTCallbacks.pfnSetDisplayModeCb(pD->core.hRTDevice.handle, &cb);
+   /* What was rendered to the primary reaches the host and the GPU first.
+    * This is a callback of the device and not a command on a context, so
+    * no wait on a context can hold it: the gate orders the present context
+    * and the callback follows in time only.  Pinned as a present is (see
+    * presentInFlight in winsys/tritonDevice.h). */
+   InterlockedIncrement(&pD->km.presentInFlight);
+   HRESULT hr = tritonPresentSync(pD);
+   if (SUCCEEDED(hr)) {
+      D3DDDICB_SETDISPLAYMODE cb;
+      memset(&cb, 0, sizeof(cb));
+      cb.hPrimaryAllocation = r->km.hKMAllocation;
+      hr = pD->km.KTCallbacks.pfnSetDisplayModeCb(pD->core.hRTDevice.handle, &cb);
+   }
+   InterlockedDecrement(&pD->km.presentInFlight);
+   return hr;
 }
 
 static HRESULT APIENTRY
@@ -338,22 +322,6 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
          TR_LOG("RotateResourceIdentities: buffer %u has no backing; "
                 "flip chain left unrotated", i);
          return S_OK;
-      }
-   }
-
-   /* Record the rotation-set size for the present pacing depth (see
-    * TRITON_PRESENT_MAX_AHEAD in triton.h) -- but only for PRESENTABLE
-    * chains.  A device rotates several chains (the runtime also rotates
-    * composited windowed chains, and DWM rotates one per output on its one
-    * device); pacing governs only the KMD-gated scanout chain, which is
-    * exactly the set whose members carry pPrimaryDesc.  Composited presents
-    * take the full GPU wait and never consult this. */
-   {
-      PTRITON_RESOURCE r0 = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[0];
-      if (r0->km.IsPresentable && pD->km.lastFlipChainLength != n) {
-         TR_LOG("RotateResourceIdentities: presentable flip chain length %u (%ux%u)",
-                n, r0->core.Width, r0->core.Height);
-         pD->km.lastFlipChainLength = n;
       }
    }
 
@@ -468,10 +436,11 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                               src->core.pResource, SrcSubresource,
                                               (DXGI_FORMAT)dst->core.Format);
       tritonPresentUnlock(pD);
-      if (Flags.Present)
-         tritonPresentFlush(pD);
-      InterlockedDecrement(&pD->km.presentInFlight);
-      return S_OK;
+      {
+         const HRESULT shr = Flags.Present ? tritonPresentSync(pD) : S_OK;
+         InterlockedDecrement(&pD->km.presentInFlight);
+         return shr;
+      }
    }
 
    const UINT dstW = (DstRight  > DstLeft) ? DstRight  - DstLeft : 0;
@@ -512,10 +481,11 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                           &dstRect, &src->core, SrcSubresource,
                                           &srcRect, how);
          if (SUCCEEDED(shr)) {
-            if (Flags.Present)
-               tritonPresentFlush(pD);
-            InterlockedDecrement(&pD->km.presentInFlight);
-            return S_OK;
+            {
+               const HRESULT phr = Flags.Present ? tritonPresentSync(pD) : S_OK;
+               InterlockedDecrement(&pD->km.presentInFlight);
+               return phr;
+            }
          }
          /* Fall through to the clamped copy as a last resort. */
       }
@@ -551,11 +521,15 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                                  &box);
       tritonPresentUnlock(pD);
    }
-   /* A presentation blt is the present: nothing later submits it. */
-   if (Flags.Present)
-      tritonPresentFlush(pD);
-   InterlockedDecrement(&pD->km.presentInFlight);
-   return S_OK;
+   /* A presentation blt is the present: no pfnPresentCb follows it, so the
+    * wait orders whatever dxgkrnl queues next on the present context.  A blt
+    * which is not one is a rendering operation inside the stream: the next
+    * present, shared-surface release or resolve covers it. */
+   {
+      const HRESULT shr = Flags.Present ? tritonPresentSync(pD) : S_OK;
+      InterlockedDecrement(&pD->km.presentInFlight);
+      return shr;
+   }
 }
 
 static HRESULT APIENTRY
@@ -582,10 +556,18 @@ tritonDxgiBlt(DXGI_DDI_ARG_BLT *pArgs)
 static HRESULT APIENTRY
 tritonDxgiResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *pArgs)
 {
-   (void)pArgs;
-   /* No work: cross-process shared textures are resolved to host storage
-    * when opened (tritonSharedBridge), so there is nothing to resolve here. */
-   return S_OK;
+   /* Nothing to copy: a shared texture is host storage from the time it
+    * is opened (tritonSharedBridge).  What the call means for a consumer is
+    * that the rendering to the surface is finished, so it is flushed and
+    * the device's context ordered behind it.  Pinned as a present is (see
+    * presentInFlight in winsys/tritonDevice.h). */
+   PTRITON_DEVICE pD = pArgs ? (PTRITON_DEVICE)(uintptr_t)pArgs->hDevice : NULL;
+   if (!pD)
+      return E_INVALIDARG;
+   InterlockedIncrement(&pD->km.presentInFlight);
+   const HRESULT shr = tritonPresentSync(pD);
+   InterlockedDecrement(&pD->km.presentInFlight);
+   return shr;
 }
 
 static HRESULT APIENTRY

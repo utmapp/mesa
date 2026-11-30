@@ -57,32 +57,52 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
      * context flush, the kernel-context destroy, the object releases and the
      * critical-section deletes -- tears out state a running present holds.
      *
-     * The present gate's own wait is bounded, so this normally terminates
-     * quickly.  The deadline exceeds that bound and is a canary for what the
-     * bound does not cover -- a stuck pfnPresentCb or an unbalanced counter --
-     * which would otherwise spin here forever with no diagnostic.
-     *
-     * On expiry there is no safe action left.  The runtime frees this private
-     * device block as soon as DestroyDevice returns, and presentLock,
-     * kmCtxLock and presentInFlight all live inside it, so skipping the
-     * teardown does not keep a stuck present's state valid -- it only avoids
-     * compounding the fault with a release the present is actively using.
-     * Return without tearing down and report it. */
+     * The runtime frees this private device block as soon as DestroyDevice
+     * returns, and presentLock, kmCtxLock and presentInFlight all live inside
+     * it, so returning while a call is inside is a use-after-free whatever
+     * is torn down.  Such a call can be held in the kernel: pfnPresentCb
+     * blocks while dxgkrnl's present queue is full behind gates the host has
+     * not answered, which a long shader compile on a live host can make
+     * last seconds.  So while the device is not lost the wait is long; it
+     * is reported every TRITON_PRESENT_DRAIN_MS.  Once it is lost the
+     * host's gates are retired and every such call comes out; past
+     * TRITON_PRESENT_DRAIN_MS after that the counter is taken to be
+     * unbalanced, and the device is left without its teardown, which at
+     * least does not release what a call might be using.  A call still
+     * inside after TRITON_PRESENT_WEDGE_MS is held by a host which no
+     * longer answers (or by a counter which is unbalanced): the device is
+     * then taken to be lost, so the application's teardown ends. */
     {
-        const ULONGLONG drain_deadline =
-            GetTickCount64() + TRITON_PRESENT_DRAIN_MS;
-        BOOL drained = TRUE;
-        while (InterlockedCompareExchange(&p->km.presentInFlight, 0, 0) != 0) {
-            if (GetTickCount64() >= drain_deadline) { drained = FALSE; break; }
+        const ULONGLONG start = GetTickCount64();
+        ULONGLONG report = start + TRITON_PRESENT_DRAIN_MS;
+        ULONGLONG lostDeadline = 0;
+        LONG inFlight;
+        while ((inFlight = InterlockedCompareExchange(&p->km.presentInFlight,
+                                                      0, 0)) > 0) {
+            const ULONGLONG now = GetTickCount64();
+            if (npt_device_lost(p->km.pNptDevice)) {
+                if (!lostDeadline)
+                    lostDeadline = now + TRITON_PRESENT_DRAIN_MS;
+                else if (now >= lostDeadline)
+                    break;
+            } else if (now - start >= TRITON_PRESENT_WEDGE_MS) {
+                npt_log("triton: DestroyDevice: %ld present calls still "
+                        "inside after %u ms; the device is lost",
+                        (long)inFlight, (unsigned)TRITON_PRESENT_WEDGE_MS);
+                npt_device_set_lost(p->km.pNptDevice);
+                continue;
+            }
+            if (now >= report) {
+                npt_log("triton: DestroyDevice: %ld present calls still "
+                        "inside the driver; waiting", (long)inFlight);
+                report = now + TRITON_PRESENT_DRAIN_MS;
+            }
             Sleep(1);
         }
-        if (!drained) {
-            npt_log("triton: DestroyDevice: presentInFlight still %ld after "
-                    "%u ms -- skipping teardown. A present is genuinely stuck, "
-                    "or the counter is unbalanced; the runtime frees this "
-                    "device block on return either way.",
-                    (long)InterlockedCompareExchange(&p->km.presentInFlight, 0, 0),
-                    (unsigned)TRITON_PRESENT_DRAIN_MS);
+        if (inFlight > 0) {
+            npt_log("triton: DestroyDevice: the device is lost and %ld present "
+                    "calls are still inside after %u ms -- skipping teardown",
+                    (long)inFlight, (unsigned)TRITON_PRESENT_DRAIN_MS);
             p->km.pAdapter = NULL;
             return;
         }
@@ -119,14 +139,6 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
         if (p->core.pBlitPS)      { ID3D11PixelShader_Release(p->core.pBlitPS);       p->core.pBlitPS = NULL; }
         if (p->core.pBlitSampler) { ID3D11SamplerState_Release(p->core.pBlitSampler); p->core.pBlitSampler = NULL; }
         if (p->core.pBlitCB)      { ID3D11Buffer_Release(p->core.pBlitCB);            p->core.pBlitCB = NULL; }
-        /* Drop the pooled events without closing them.  A pooled event can
-         * still carry an outstanding arm: SetEventOnCompletion is serviced by
-         * npt_event's waiter thread, which belongs to the process-wide device
-         * singleton and outlives this Triton device, and releasing the fence
-         * does not reach it.  Closing the handle would let that waiter signal
-         * whatever object later inherits the handle value.  The leak is
-         * bounded to TRITON_PRESENT_EVENT_POOL handles per device teardown. */
-        p->km.presentEventPoolCount = 0;
         LeaveCriticalSection(&p->km.presentLock);
         DeleteCriticalSection(&p->km.presentLock);
         DeleteCriticalSection(&p->km.kmCtxLock);

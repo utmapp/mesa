@@ -124,6 +124,9 @@ typedef struct TRITON12_DEVICE {
     TRITON12_DEVICE_CORE         core;
     TRITON12_DEVICE_KM           km;
 } TRITON12_DEVICE, *PTRITON12_DEVICE;
+/* The translation and workaround layers reach the core through the
+ * runtime's handle (pDrvPrivate), which points at the whole object. */
+_Static_assert(offsetof(TRITON12_DEVICE, core) == 0, "core first");
 
 static inline PTRITON12_DEVICE
 triton12Device(D3D12DDI_HDEVICE hDevice)
@@ -174,6 +177,7 @@ typedef struct TRITON12_HEAP {
     TRITON12_HEAP_CORE           core;
     TRITON12_HEAP_KM             km;
 } TRITON12_HEAP, *PTRITON12_HEAP;
+_Static_assert(offsetof(TRITON12_HEAP, core) == 0, "core first");
 
 /* TRITON12_RESOURCE: the kernel side. */
 typedef struct TRITON12_RESOURCE_KM {
@@ -208,6 +212,7 @@ typedef struct TRITON12_RESOURCE {
     TRITON12_RESOURCE_CORE       core;
     TRITON12_RESOURCE_KM         km;
 } TRITON12_RESOURCE, *PTRITON12_RESOURCE;
+_Static_assert(offsetof(TRITON12_RESOURCE, core) == 0, "core first");
 
 /* TRITON12_QUEUE: what translating a DDI call needs. */
 typedef struct TRITON12_QUEUE_CORE {
@@ -300,6 +305,7 @@ typedef struct TRITON12_QUEUE {
     TRITON12_QUEUE_CORE          core;
     TRITON12_QUEUE_KM            km;
 } TRITON12_QUEUE, *PTRITON12_QUEUE;
+_Static_assert(offsetof(TRITON12_QUEUE, core) == 0, "core first");
 
 /* Mint the queue's next drain value, Signal it on the host queue and
  * publish it as DrainVisible, as one step: values minted concurrently

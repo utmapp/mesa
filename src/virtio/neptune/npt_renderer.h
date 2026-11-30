@@ -233,9 +233,6 @@ struct npt_renderer_ops {
                        const uint32_t *primaries, unsigned primary_count,
                        uint32_t *out_sync, uint64_t *out_value);
 
-   /* Blocks until that fence has reached value; false after timeout_ms. */
-   bool (*fence_sync_wait)(struct npt_renderer *renderer, uint64_t value,
-                           uint32_t timeout_ms);
 };
 
 struct npt_renderer {
@@ -597,13 +594,5 @@ npt_renderer_submit_gate(struct npt_renderer *renderer, uint32_t ring_idx,
    return false;
 }
 
-static inline bool
-npt_renderer_fence_sync_wait(struct npt_renderer *renderer, uint64_t value,
-                             uint32_t timeout_ms)
-{
-   if (renderer->ops.fence_sync_wait)
-      return renderer->ops.fence_sync_wait(renderer, value, timeout_ms);
-   return true;
-}
 
 #endif /* NPT_RENDERER_H */

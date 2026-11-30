@@ -26,12 +26,6 @@ extern "C" {
 
 #define TRITON_SHARED_MAX_PLANES 4
 
-/* Blocks until the progress fence of the transport's frame queue (the
- * values npt_d3d11_fence_gate hands out) has reached sync_value; false
- * after timeout_ms. */
-bool tritonSharedBridgeFenceSyncWait(void *pDeviceWrapper,
-                                     uint64_t sync_value,
-                                     uint32_t timeout_ms);
 
 /* Wire-neutral texture description; Triton converts to/from the WDDM
  * private-data struct (VIOGPU_RESOURCE_SHARED_TEXTURE_OPTIONS). */

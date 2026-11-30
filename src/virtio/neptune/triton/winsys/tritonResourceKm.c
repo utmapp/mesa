@@ -533,17 +533,49 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
 void APIENTRY
 tritonAcquireResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
 {
-    (void)hDev;
+    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
     (void)hRes;
-    (void)h;
+    /* The runtime's sync token for the surface, on the context this device
+     * presents and hands surfaces on with: the kernel then holds what is
+     * queued on it behind what the other devices rendered before they
+     * released the surface.  That orders kernel packets; the rendering this
+     * device sends its host is ordered by the host ring. */
+    if (pD && h && pD->km.hKMContext) {
+        const struct wddm_exec_context_virtual ctx = {
+            .d3d = (uintptr_t)pD->km.hKMContext,
+        };
+        EnterCriticalSection(&pD->km.kmCtxLock);
+        const NTSTATUS status =
+            wddm_acquire_sync_token(pD->km.Km.pWddm, (uintptr_t)h, 1, &ctx);
+        LeaveCriticalSection(&pD->km.kmCtxLock);
+        if (!NT_SUCCESS(status) && status != STATUS_NOT_SUPPORTED)
+            TR_LOG("AcquireResource: sync token 0x%08lx", (unsigned long)status);
+    }
 }
 
 void APIENTRY
 tritonReleaseResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
 {
-    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)(hDev.pDrvPrivate);
+    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
     (void)hRes;
-    (void)h;
-    if (pD && pD->pCtx)
-        ID3D11DeviceContext4_Flush(pD->pCtx);
+    if (!pD)
+        return;
+    /* The surface goes to another device: this one's rendering to it is
+     * flushed and the context ordered behind its completion, and the token
+     * released on that context tells the kernel how far the others have to
+     * wait.  A device which cannot gate is lost, and its frame no longer
+     * matters, but the token still goes back: the device which acquires the
+     * surface next waits for it. */
+    (void)tritonPresentSync(pD);
+    if (h && pD->km.hKMContext) {
+        const struct wddm_exec_context_virtual ctx = {
+            .d3d = (uintptr_t)pD->km.hKMContext,
+        };
+        EnterCriticalSection(&pD->km.kmCtxLock);
+        const NTSTATUS status =
+            wddm_release_sync_token(pD->km.Km.pWddm, (uintptr_t)h, 1, &ctx);
+        LeaveCriticalSection(&pD->km.kmCtxLock);
+        if (!NT_SUCCESS(status) && status != STATUS_NOT_SUPPORTED)
+            TR_LOG("ReleaseResource: sync token 0x%08lx", (unsigned long)status);
+    }
 }

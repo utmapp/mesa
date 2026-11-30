@@ -21,6 +21,14 @@ extern "C" {
  * after the present locks exist. */
 void tritonPresentCreateKernelContext(PTRITON_DEVICE pD);
 
+/* Flush what the device has recorded and order its kernel context behind
+ * the GPU's completion of it (tritonDxgi.c): what the caller then has the
+ * kernel do on that context -- a present, the release of a shared surface
+ * to another device -- happens when the rendering is done.
+ * D3DDDIERR_DEVICEREMOVED when the device is lost, which it is when the
+ * frame cannot be gated. */
+HRESULT tritonPresentSync(PTRITON_DEVICE pD);
+
 #ifdef __cplusplus
 }
 #endif

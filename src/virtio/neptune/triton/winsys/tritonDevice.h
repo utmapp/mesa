@@ -70,31 +70,14 @@ typedef struct TRITON_KMD_DEVICE {
      * gate (tritonPresentSync). */
     ID3D11Fence                    *pPresentFence;
     UINT64                          presentFenceValue;
-    /* Size of the flip chain's rotation set, recorded by
-     * pfnRotateResourceIdentities; 0 until the first rotation.  Feeds the
-     * run-ahead depth (see TRITON_PRESENT_MAX_AHEAD).  Plain UINT store:
-     * advisory, single-writer per swapchain, torn reads impossible. */
-    UINT                            lastFlipChainLength;
-    /* Last pacing depth reported to TR_LOG, so the depth line is emitted
-     * only when it changes. */
-    UINT                            lastPaceDepthLogged;
-    /* Reusable auto-reset events for the GPU-done waits, guarded by
-     * presentLock.  Each concurrent present waiter takes its own event: a
-     * shared auto-reset event releases only one waiter per signal, so one
-     * present thread would consume another's completion and strand it until
-     * the timeout. */
-#define TRITON_PRESENT_EVENT_POOL 8
-    HANDLE                          presentEventPool[TRITON_PRESENT_EVENT_POOL];
-    UINT                            presentEventPoolCount;
-    BOOL                            presentEventPoolArmed[TRITON_PRESENT_EVENT_POOL];
-    /* Serialises the present-fence protocol and every use of the shared
-     * internal immediate context (lazy fence init/teardown, the fence-value
-     * increment, Signal/Flush, SetEventOnCompletion, the event pool): DWM
-     * composites several flip swapchains through one device, so the DXGI
-     * present DDI runs concurrently on multiple present threads, and the
-     * internal npt immediate context has no locking of its own.  The long
-     * GPU-done wait runs outside this lock so concurrent presents overlap
-     * their waits. */
+    /* Serialises the present fence's values and every use of the shared
+     * internal immediate context from the present path (the fence-value
+     * increment, Signal, Flush and the gate's submission, which go out in
+     * the order of the values; the blit objects): DWM composites several
+     * flip swapchains through one device, so the DXGI present DDI runs
+     * concurrently on multiple present threads, and the internal npt
+     * immediate context has no locking of its own.  Nothing waits under
+     * it. */
     CRITICAL_SECTION                presentLock;
     /* Serialises pfnPresentCb and every other call on the device's kernel
      * contexts.
@@ -107,11 +90,10 @@ typedef struct TRITON_KMD_DEVICE {
     CRITICAL_SECTION                kmCtxLock;
     /* TRUE once both critical sections above are initialised. */
     BOOL                            presentLockInit;
-    /* DXGI DDI calls currently driving the present path (pfnPresent,
-     * pfnPresent1, pfnBlt, pfnBlt1).  Such a call drops presentLock for the
-     * GPU wait and then re-takes it, and drives pfnPresentCb under kmCtxLock,
-     * so DestroyDevice must wait for this to reach zero before touching
-     * anything it uses. */
+    /* DXGI DDI calls inside the present path (Present, Present1, Blt, Blt1,
+     * SetDisplayMode, ResolveSharedResource).  They take presentLock and
+     * kmCtxLock and may block in pfnPresentCb, so DestroyDevice waits for
+     * this to reach zero before tearing either down. */
     volatile LONG                   presentInFlight;
 } TRITON_KMD_DEVICE;
 
@@ -120,44 +102,19 @@ typedef struct TRITON_DEVICE {
     TRITON_WA_DEVICE                wa;
     TRITON_KMD_DEVICE               km;
 } TRITON_DEVICE, *PTRITON_DEVICE;
+/* The translation and workaround layers reach the core through the
+ * runtime's handle (pDrvPrivate), which points at the whole object. */
+_Static_assert(offsetof(TRITON_DEVICE, core) == 0, "core first");
 
-/* Present GPU-done gate timing.  DestroyDevice's drain must outlast the gate's
- * own worst case, so both are derived from these.
- *
- * The deadline distinguishes "GPU is slow" from "device is gone"; only the
- * second justifies scanning out an unfinished frame.  A cold host shader
- * compile can legitimately outlast one budget, so it may be extended while the
- * device still reports healthy, bounded so a real hang still surfaces.  The
- * grace period is granted to one fresh registration once the extensions run
- * out with the fence still short: long enough to catch a merely late
- * completion, short enough not to add a second visible stall. */
-#define TRITON_PRESENT_DEADLINE_MS    1000
-/* Bounded run-ahead for presents which are queued behind their frame
- * (tritonPresentSync): present N sleeps until frame N-depth is
- * complete on the GPU.  Nothing else paces such an app (sync-interval-0
- * presents are taken in any number, and the render stream travels the
- * shared-memory ring, invisible to dxgkrnl/DXGI accounting); unpaced it runs
- * seconds ahead of GPU execution -- a synchronous call then waits for all
- * of it, and the frame on screen is seconds old.  The depth is
- * min(lastFlipChainLength, TRITON_PRESENT_MAX_AHEAD):
- * pfnRotateResourceIdentities' Resources count is the runtime's rotation
- * set for the flip chain -- all rotated back buffers, one extra in windowed
- * flip-sequential, doubled for stereo -- so it is always >= the app's
- * BufferCount and the min() can only tighten the bound when the chain
- * itself is shallower than the cap.  The cap matches DXGI's default
- * MaximumFrameLatency (which has no DDI channel): deep enough for full
- * CPU/GPU overlap, shallow enough that queued flips retire within a couple
- * of frames.  Mirrors npt_swapchain.c's latency ring
- * (cap = min(max_frame_latency, NPT_SC_PRESENT_LATENCY)). */
-#define TRITON_PRESENT_MAX_AHEAD      3
-#define TRITON_PRESENT_MAX_EXTENSIONS 4
-#define TRITON_PRESENT_GRACE_MS       100
-
-/* Bound on how long the gate can hold one present, plus a margin for the
- * pfnPresentCb that follows it. */
-#define TRITON_PRESENT_DRAIN_MS \
-    (TRITON_PRESENT_DEADLINE_MS * (TRITON_PRESENT_MAX_EXTENSIONS + 1) + \
-     TRITON_PRESENT_GRACE_MS + 1000)
+/* How often DestroyDevice reports the DXGI DDI calls it waits for, and how
+ * long it waits for them once the device is lost: the host's gates are
+ * retired then, so a call still inside after that is a counter which is
+ * unbalanced. */
+#define TRITON_PRESENT_DRAIN_MS 2000
+/* How long DestroyDevice waits for them while the device is not lost: long
+ * enough for a frame the GPU is slow to finish (a long shader compile on
+ * the host), short of an application which never exits. */
+#define TRITON_PRESENT_WEDGE_MS 60000
 
 /* The transport lost its host (its worker died): the runtime removes the
  * device, so the application sees DEVICE_REMOVED instead of waiting out
@@ -208,6 +165,7 @@ typedef struct TRITON_RESOURCE {
     TRITON_RESOURCE_CORE         core;
     TRITON_RESOURCE_KM           km;
 } TRITON_RESOURCE, *PTRITON_RESOURCE;
+_Static_assert(offsetof(TRITON_RESOURCE, core) == 0, "core first");
 
 /* Fill r's present companion, if any (tritonResourceKm.c). */
 void tritonResourceSyncPresentCompanion(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE r);
