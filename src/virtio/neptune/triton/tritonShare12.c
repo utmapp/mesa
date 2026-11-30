@@ -45,24 +45,24 @@ static volatile LONG64 t12ShareDeviceIds;
 void
 triton12ShareInit(PTRITON12_DEVICE p)
 {
-    InitializeSRWLock(&p->ShareLock);
+    InitializeSRWLock(&p->km.ShareLock);
     /* Random, so that a key never names a device it was not made on: not
      * one of a later process with the same id, nor one whose key another
      * process wrote into an allocation of its own.  A counter only if no
      * random number can be had. */
     unsigned int lo = 0, hi = 0;
     if (rand_s(&lo) == 0 && rand_s(&hi) == 0 && (lo | hi))
-        p->ShareId = ((UINT64)hi << 32) | lo;
+        p->km.ShareId = ((UINT64)hi << 32) | lo;
     else
-        p->ShareId = (UINT64)InterlockedIncrement64(&t12ShareDeviceIds);
+        p->km.ShareId = (UINT64)InterlockedIncrement64(&t12ShareDeviceIds);
 }
 
 void
 triton12ShareFini(PTRITON12_DEVICE p)
 {
     /* What the runtime did not destroy still holds host objects. */
-    for (UINT i = 0; p->Share && i < p->ShareCap; i++) {
-        TRITON12_SHARE_ENTRY *e = &p->Share[i];
+    for (UINT i = 0; p->km.Share && i < p->km.ShareCap; i++) {
+        TRITON12_SHARE_ENTRY *e = &p->km.Share[i];
         if (!e->Serial)
             continue;
         if (e->pResource)
@@ -70,10 +70,10 @@ triton12ShareFini(PTRITON12_DEVICE p)
         if (e->pHeap)
             ID3D12Heap_Release(e->pHeap);
     }
-    free(p->Share);
-    p->Share = NULL;
-    p->ShareCap = 0;
-    p->ShareFree = 0;
+    free(p->km.Share);
+    p->km.Share = NULL;
+    p->km.ShareCap = 0;
+    p->km.ShareFree = 0;
 }
 
 void
@@ -82,64 +82,64 @@ triton12ShareReserve(PTRITON12_DEVICE p, TRITON12_SHARE_REF *ref)
     ref->Slot = 0;
     ref->Serial = 0;
 
-    AcquireSRWLockExclusive(&p->ShareLock);
-    if (!p->ShareFree) {
-        const UINT cap = p->ShareCap ? p->ShareCap * 2 : 256;
+    AcquireSRWLockExclusive(&p->km.ShareLock);
+    if (!p->km.ShareFree) {
+        const UINT cap = p->km.ShareCap ? p->km.ShareCap * 2 : 256;
         TRITON12_SHARE_ENTRY *t =
-            (TRITON12_SHARE_ENTRY *)realloc(p->Share, cap * sizeof(*t));
+            (TRITON12_SHARE_ENTRY *)realloc(p->km.Share, cap * sizeof(*t));
         if (!t) {
-            ReleaseSRWLockExclusive(&p->ShareLock);
+            ReleaseSRWLockExclusive(&p->km.ShareLock);
             return;
         }
-        memset(t + p->ShareCap, 0, (cap - p->ShareCap) * sizeof(*t));
-        for (UINT i = p->ShareCap; i < cap; i++)
+        memset(t + p->km.ShareCap, 0, (cap - p->km.ShareCap) * sizeof(*t));
+        for (UINT i = p->km.ShareCap; i < cap; i++)
             t[i].NextFree = i + 1 < cap ? i + 2 : 0;
-        p->ShareFree = p->ShareCap + 1;
-        p->Share = t;
-        p->ShareCap = cap;
+        p->km.ShareFree = p->km.ShareCap + 1;
+        p->km.Share = t;
+        p->km.ShareCap = cap;
     }
-    const UINT slot = p->ShareFree - 1;
-    TRITON12_SHARE_ENTRY *e = &p->Share[slot];
-    p->ShareFree = e->NextFree;
+    const UINT slot = p->km.ShareFree - 1;
+    TRITON12_SHARE_ENTRY *e = &p->km.Share[slot];
+    p->km.ShareFree = e->NextFree;
     memset(e, 0, sizeof(*e));
-    e->Serial = ++p->ShareSerial;
+    e->Serial = ++p->km.ShareSerial;
     e->Users = 1;
     ref->Slot = slot;
     ref->Serial = e->Serial;
-    ReleaseSRWLockExclusive(&p->ShareLock);
+    ReleaseSRWLockExclusive(&p->km.ShareLock);
 }
 
 /* The entry of ref, or NULL.  The caller holds ShareLock. */
 static TRITON12_SHARE_ENTRY *
 t12ShareEntry(PTRITON12_DEVICE p, UINT32 slot, UINT64 serial)
 {
-    if (!serial || slot >= p->ShareCap || p->Share[slot].Serial != serial)
+    if (!serial || slot >= p->km.ShareCap || p->km.Share[slot].Serial != serial)
         return NULL;
-    return &p->Share[slot];
+    return &p->km.Share[slot];
 }
 
 void
 triton12SharePublish(PTRITON12_DEVICE p, const TRITON12_SHARE_REF *ref,
                      PTRITON12_HEAP h, PTRITON12_RESOURCE r)
 {
-    AcquireSRWLockExclusive(&p->ShareLock);
+    AcquireSRWLockExclusive(&p->km.ShareLock);
     TRITON12_SHARE_ENTRY *e = t12ShareEntry(p, ref->Slot, ref->Serial);
     if (e) {
-        if (h && h->pHeap) {
-            e->pHeap = h->pHeap;
+        if (h && h->core.pHeap) {
+            e->pHeap = h->core.pHeap;
             ID3D12Heap_AddRef(e->pHeap);
-            e->HeapDesc = h->Desc;
+            e->HeapDesc = h->core.Desc;
         }
-        if (r && r->pResource) {
-            e->pResource = r->pResource;
+        if (r && r->core.pResource) {
+            e->pResource = r->core.pResource;
             ID3D12Resource_AddRef(e->pResource);
-            e->ResDesc = r->Desc;
-            e->PlaceHeap = r->pPlaceHeap != NULL;
-            e->PlaceProps = r->PlaceProps;
-            e->TiledHost = r->TiledHost;
+            e->ResDesc = r->core.Desc;
+            e->PlaceHeap = r->core.pPlaceHeap != NULL;
+            e->PlaceProps = r->core.PlaceProps;
+            e->TiledHost = r->core.TiledHost;
         }
     }
-    ReleaseSRWLockExclusive(&p->ShareLock);
+    ReleaseSRWLockExclusive(&p->km.ShareLock);
 }
 
 void
@@ -150,16 +150,16 @@ triton12ShareRelease(PTRITON12_DEVICE p, TRITON12_SHARE_REF *ref)
 
     if (!p || !ref->Serial)
         return;
-    AcquireSRWLockExclusive(&p->ShareLock);
+    AcquireSRWLockExclusive(&p->km.ShareLock);
     TRITON12_SHARE_ENTRY *e = t12ShareEntry(p, ref->Slot, ref->Serial);
     if (e && --e->Users == 0) {
         pHeap = e->pHeap;
         pResource = e->pResource;
         memset(e, 0, sizeof(*e));
-        e->NextFree = p->ShareFree;
-        p->ShareFree = ref->Slot + 1;
+        e->NextFree = p->km.ShareFree;
+        p->km.ShareFree = ref->Slot + 1;
     }
-    ReleaseSRWLockExclusive(&p->ShareLock);
+    ReleaseSRWLockExclusive(&p->km.ShareLock);
     ref->Slot = 0;
     ref->Serial = 0;
 
@@ -180,7 +180,7 @@ triton12ShareKey(PTRITON12_DEVICE p, const TRITON12_SHARE_REF *ref,
         return;
     key->Magic  = TRITON12_SHARE_MAGIC;
     key->Pid    = GetCurrentProcessId();
-    key->Device = p->ShareId;
+    key->Device = p->km.ShareId;
     key->Slot   = ref->Slot;
     key->Serial = ref->Serial;
 }
@@ -197,38 +197,38 @@ triton12ShareOpen(PTRITON12_DEVICE p, const void *priv, UINT privSize,
         return FALSE;
     memcpy(&key, (const BYTE *)priv + privSize - sizeof(key), sizeof(key));
     if (key.Magic != TRITON12_SHARE_MAGIC ||
-        key.Pid != GetCurrentProcessId() || key.Device != p->ShareId) {
+        key.Pid != GetCurrentProcessId() || key.Device != p->km.ShareId) {
         TR_LOG("12.OpenHeapAndResource: not of this device (magic 0x%x pid "
                "%lu device %llu)", key.Magic, (unsigned long)key.Pid,
                (unsigned long long)key.Device);
         return FALSE;
     }
 
-    AcquireSRWLockExclusive(&p->ShareLock);
+    AcquireSRWLockExclusive(&p->km.ShareLock);
     TRITON12_SHARE_ENTRY *e = t12ShareEntry(p, key.Slot, key.Serial);
     if (e && (e->pHeap || e->pResource)) {
         e->Users++;
         if (e->pHeap) {
-            h->pHeap = e->pHeap;
-            ID3D12Heap_AddRef(h->pHeap);
-            h->Desc = e->HeapDesc;
+            h->core.pHeap = e->pHeap;
+            ID3D12Heap_AddRef(h->core.pHeap);
+            h->core.Desc = e->HeapDesc;
         }
         if (e->pResource) {
-            r->pResource = e->pResource;
-            ID3D12Resource_AddRef(r->pResource);
-            r->Desc = e->ResDesc;
-            r->PlaceProps = e->PlaceProps;
-            r->TiledHost = e->TiledHost;
+            r->core.pResource = e->pResource;
+            ID3D12Resource_AddRef(r->core.pResource);
+            r->core.Desc = e->ResDesc;
+            r->core.PlaceProps = e->PlaceProps;
+            r->core.TiledHost = e->TiledHost;
             if (e->PlaceHeap)
-                r->pPlaceHeap = h->pHeap;
+                r->core.pPlaceHeap = h->core.pHeap;
             /* pfnMapHeap arrives on the heap's handle. */
-            h->pResource = r->pResource;
+            h->core.pResource = r->core.pResource;
         }
-        h->Share.Slot = r->Share.Slot = key.Slot;
-        h->Share.Serial = r->Share.Serial = key.Serial;
+        h->km.Share.Slot = r->km.Share.Slot = key.Slot;
+        h->km.Share.Serial = r->km.Share.Serial = key.Serial;
         found = TRUE;
     }
-    ReleaseSRWLockExclusive(&p->ShareLock);
+    ReleaseSRWLockExclusive(&p->km.ShareLock);
     if (!found)
         TR_LOG("12.OpenHeapAndResource: what it was shared from is gone");
     return found;

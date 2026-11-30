@@ -180,11 +180,11 @@ t12UseCpuLayout(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
                 const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
                 const D3D12_HEAP_PROPERTIES *pProps, D3D12_RESOURCE_DESC *pDesc)
 {
-    t12ForceRowMajorOnCpuHeap(triton12CpuVisibleTextures(p->pAdapter), pRes,
+    t12ForceRowMajorOnCpuHeap(triton12CpuVisibleTextures(p->km.pAdapter), pRes,
                               pProps, pDesc);
     if (r && pDesc->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR &&
         pRes->ResourceType != D3D12DDI_RT_BUFFER)
-        r->Desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+        r->core.Desc.Layout = D3D12DDI_TL_ROW_MAJOR;
 }
 
 /* Create the present-copy companion for a native simple-2D texture (a
@@ -211,18 +211,18 @@ triton12CreateCompanion(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     cd.SampleDesc.Count = 1;
     cd.SampleDesc.Quality = 0;
     HRESULT hr = ID3D12Device14_CreateCommittedResource(
-        p->pDev, props, hf, &cd, D3D12_RESOURCE_STATE_COMMON, NULL,
-        &IID_ID3D12Resource, (void **)&r->pCompanion);
-    if (FAILED(hr) || !r->pCompanion) {
+        p->core.pDev, props, hf, &cd, D3D12_RESOURCE_STATE_COMMON, NULL,
+        &IID_ID3D12Resource, (void **)&r->km.pCompanion);
+    if (FAILED(hr) || !r->km.pCompanion) {
         TR_LOG("12.CreateCompanion: create FAILED 0x%08lx %llux%u fmt=%d",
                (unsigned long)hr, (unsigned long long)desc->Width,
                desc->Height, (int)desc->Format);
-        r->pCompanion = NULL;
+        r->km.pCompanion = NULL;
         return FAILED(hr) ? hr : E_FAIL;
     }
-    if (!triton12RegisterSharedBlob(p, r, FALSE, r->pCompanion)) {
-        ID3D12Resource_Release(r->pCompanion);
-        r->pCompanion = NULL;
+    if (!triton12RegisterSharedBlob(p, r, FALSE, r->km.pCompanion)) {
+        ID3D12Resource_Release(r->km.pCompanion);
+        r->km.pCompanion = NULL;
         return E_FAIL;
     }
     TR_LOG_HOT("12.CreateCompanion: %llux%u fmt=%d alloc=0x%x",
@@ -246,15 +246,15 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
     if (h) {
         memset(h, 0, sizeof(*h));
-        h->Share = *pShare;
+        h->km.Share = *pShare;
     }
     if (r) {
         memset(r, 0, sizeof(*r));
         if (pResDesc)
-            r->Desc = *pResDesc;
-        r->hRTResource = hRTResource;
+            r->core.Desc = *pResDesc;
+        r->core.hRTResource = hRTResource;
         /* The allocations made for it below carry the key of this entry. */
-        r->Share = *pShare;
+        r->km.Share = *pShare;
     }
 
     /* Layout-compatible: DXGI_FORMAT + union{FLOAT[4], {FLOAT,UINT8}}. */
@@ -349,17 +349,17 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                                ? pHeapDesc->Alignment : 0;
             hd.Flags = D3D12_HEAP_FLAG_NONE;
             HRESULT hhr = ID3D12Device14_CreateHeap(
-                p->pDev, &hd, &IID_ID3D12Heap, (void **)&h->pHeap);
+                p->core.pDev, &hd, &IID_ID3D12Heap, (void **)&h->core.pHeap);
             if (SUCCEEDED(hhr)) {
                 hhr = ID3D12Device14_CreatePlacedResource(
-                    p->pDev, h->pHeap, 0, &desc,
+                    p->core.pDev, h->core.pHeap, 0, &desc,
                     (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
-                    pClear, &IID_ID3D12Resource, (void **)&r->pResource);
+                    pClear, &IID_ID3D12Resource, (void **)&r->core.pResource);
                 if (SUCCEEDED(hhr)) {
-                    h->pResource = r->pResource;
-                    h->Desc = hd;
-                    r->pPlaceHeap = h->pHeap;
-                    r->PlaceProps = hd.Properties;
+                    h->core.pResource = r->core.pResource;
+                    h->core.Desc = hd;
+                    r->core.pPlaceHeap = h->core.pHeap;
+                    r->core.PlaceProps = hd.Properties;
                     TR_LOG_HOT("12.CreateHeapAndResource(heap+buf): heap=%p size=%llu "
                            "heapFlags=0x%x state=0x%x -> 0x%08lx", (void *)h,
                            (unsigned long long)hd.SizeInBytes,
@@ -368,8 +368,8 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                            (unsigned long)hhr);
                     return hhr;
                 }
-                ID3D12Heap_Release(h->pHeap);
-                h->pHeap = NULL;
+                ID3D12Heap_Release(h->core.pHeap);
+                h->core.pHeap = NULL;
             }
             TR_LOG("12.CreateHeapAndResource(heap+buf): inner heap path "
                    "failed 0x%08lx; falling back to committed",
@@ -377,9 +377,9 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         }
 
         HRESULT hr = ID3D12Device14_CreateCommittedResource(
-            p->pDev, &props, hf, &desc,
+            p->core.pDev, &props, hf, &desc,
             (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
-            pClear, &IID_ID3D12Resource, (void **)&r->pResource);
+            pClear, &IID_ID3D12Resource, (void **)&r->core.pResource);
         TR_LOG_HR(hr, "12.CreateHeapAndResource(committed): type=%d w=%llu fmt=%d "
                "state=0x%x heapFlags=0x%x heapBytes=0x%llx heapAlign=0x%llx "
                "resFlags=0x%x primary=%d shared=%d -> 0x%08lx",
@@ -393,7 +393,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                primary, shared, (unsigned long)hr);
         if (SUCCEEDED(hr) && h) {
             /* pfnMapHeap arrives on the implicit heap's handle. */
-            h->pResource = r->pResource;
+            h->core.pResource = r->core.pResource;
         }
         if (SUCCEEDED(hr) && shared) {
             if (companion) {
@@ -405,17 +405,17 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                            "%llux%u fmt=%d; falling back to direct share",
                            (unsigned long long)desc.Width, desc.Height,
                            (int)desc.Format);
-                    ID3D12Resource_Release(r->pResource);
-                    r->pResource = NULL;
+                    ID3D12Resource_Release(r->core.pResource);
+                    r->core.pResource = NULL;
                     hf = D3D12_HEAP_FLAG_ALLOW_DISPLAY |
                          D3D12_HEAP_FLAG_SHARED |
                          (D3D12_HEAP_FLAGS)0x40000000u;
                     hr = ID3D12Device14_CreateCommittedResource(
-                        p->pDev, &props, hf, &desc,
+                        p->core.pDev, &props, hf, &desc,
                         (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
-                        pClear, &IID_ID3D12Resource, (void **)&r->pResource);
+                        pClear, &IID_ID3D12Resource, (void **)&r->core.pResource);
                     if (h)
-                        h->pResource = r->pResource;
+                        h->core.pResource = r->core.pResource;
                     if (SUCCEEDED(hr))
                         triton12RegisterSharedBlob(p, r, primary, NULL);
                 }
@@ -448,9 +448,9 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         CONVERT_INDIRECT(D3D12DDI_HEAP_FLAGS, D3D12_HEAP_FLAGS, &pHeapDesc->Flags,
                          &desc.Flags);
         HRESULT hr = ID3D12Device14_CreateHeap(
-            p->pDev, &desc, &IID_ID3D12Heap, (void **)&h->pHeap);
+            p->core.pDev, &desc, &IID_ID3D12Heap, (void **)&h->core.pHeap);
         if (SUCCEEDED(hr))
-            h->Desc = desc;
+            h->core.Desc = desc;
         TR_LOG_HR(hr, "12.CreateHeapAndResource(heap): heap=%p size=%llu flags=0x%x -> 0x%08lx",
                (void *)h, (unsigned long long)pHeapDesc->ByteSize,
                (unsigned)pHeapDesc->Flags, (unsigned long)hr);
@@ -487,7 +487,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         D3D12_RESOURCE_DESC desc;
         t12ResourceDesc(pResDesc, &desc);
         HRESULT hr;
-        if (tiled && p->HostTiledTier >= 1) {
+        if (tiled && p->core.HostTiledTier >= 1) {
             /* Reserved (tiled) resource, host has sparse backing: forward
              * the reserved create as-is.  Only the tiles the app maps
              * (t12UpdateTileMappings -> host) get memory; unmapped tiles
@@ -496,11 +496,11 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
             D3D12_RESOURCE_DESC rdesc = desc;
             rdesc.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
             hr = ID3D12Device14_CreateReservedResource(
-                p->pDev, &rdesc,
+                p->core.pDev, &rdesc,
                 (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
-                pClear, &IID_ID3D12Resource, (void **)&r->pResource);
-            if (SUCCEEDED(hr) && r->pResource) {
-                r->TiledHost = TRUE;
+                pClear, &IID_ID3D12Resource, (void **)&r->core.pResource);
+            if (SUCCEEDED(hr) && r->core.pResource) {
+                r->core.TiledHost = TRUE;
                 TR_LOG_HOT("12.CreateHeapAndResource(reserved): res=%p type=%d "
                        "w=%llu h=%u fmt=%d mips=%u arr=%u state=0x%x -> 0x%08lx",
                        (void *)r, (int)pResDesc->ResourceType,
@@ -514,7 +514,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
             }
             TR_LOG("12.CreateHeapAndResource(reserved): host create failed "
                    "0x%08lx; committed-backing fallback", (unsigned long)hr);
-            r->pResource = NULL;
+            r->core.pResource = NULL;
         }
         if (tiled) {
             /* Reserved (tiled) resource: committed-backing shim.  The
@@ -529,9 +529,9 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
             memset(&props, 0, sizeof(props));
             props.Type = D3D12_HEAP_TYPE_DEFAULT;
             hr = ID3D12Device14_CreateCommittedResource(
-                p->pDev, &props, D3D12_HEAP_FLAG_NONE, &desc,
+                p->core.pDev, &props, D3D12_HEAP_FLAG_NONE, &desc,
                 (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
-                pClear, &IID_ID3D12Resource, (void **)&r->pResource);
+                pClear, &IID_ID3D12Resource, (void **)&r->core.pResource);
             TR_LOG_HR(hr, "12.CreateHeapAndResource(reserved->committed): res=%p type=%d "
                    "w=%llu h=%u fmt=%d mips=%u state=0x%x -> 0x%08lx",
                    (void *)r, (int)pResDesc->ResourceType,
@@ -542,12 +542,12 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                    (unsigned long)hr);
             return hr;
         }
-        if (base && base->pPlaceHeap) {
-            t12UseCpuLayout(p, r, pResDesc, &base->PlaceProps, &desc);
+        if (base && base->core.pPlaceHeap) {
+            t12UseCpuLayout(p, r, pResDesc, &base->core.PlaceProps, &desc);
             hr = ID3D12Device14_CreatePlacedResource(
-                p->pDev, base->pPlaceHeap, off, &desc,
+                p->core.pDev, base->core.pPlaceHeap, off, &desc,
                 (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
-                pClear, &IID_ID3D12Resource, (void **)&r->pResource);
+                pClear, &IID_ID3D12Resource, (void **)&r->core.pResource);
             TR_LOG_HR(hr, "12.CreateHeapAndResource(placed): type=%d w=%llu fmt=%d "
                    "off=%llu state=0x%x -> 0x%08lx",
                    (int)pResDesc->ResourceType,
@@ -565,13 +565,13 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         memset(&props, 0, sizeof(props));
         props.Type = D3D12_HEAP_TYPE_DEFAULT;
         hr = ID3D12Device14_CreateCommittedResource(
-            p->pDev, &props, D3D12_HEAP_FLAG_NONE, &desc,
+            p->core.pDev, &props, D3D12_HEAP_FLAG_NONE, &desc,
             (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,
-            pClear, &IID_ID3D12Resource, (void **)&r->pResource);
+            pClear, &IID_ID3D12Resource, (void **)&r->core.pResource);
         TR_LOG("12.CreateHeapAndResource(placed): NO BACKING (base=%p "
                "heap=%p off=%llu) -- committed fallback, aliasing LOST "
                "-> 0x%08lx",
-               (void *)base, base ? (void *)base->pPlaceHeap : NULL,
+               (void *)base, base ? (void *)base->core.pPlaceHeap : NULL,
                (unsigned long long)off, (unsigned long)hr);
         return hr;
     }
@@ -611,9 +611,9 @@ t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
     if (FAILED(hr)) {
         triton12ShareRelease(p, &share);
         if (h)
-            h->Share = share;
+            h->km.Share = share;
         if (r)
-            r->Share = share;
+            r->km.Share = share;
         return hr;
     }
     /* A texture two command queues may use at once, made: from here on the
@@ -622,15 +622,15 @@ t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
         (pResDesc->Flags & D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS))
         triton12SerialBatchesOn(p);
     if (pHeapDesc) {
-        if (p && r && r->pResource) {
-            if (!r->hKMAllocation)
+        if (p && r && r->core.pResource) {
+            if (!r->km.hKMAllocation)
                 triton12RegisterResidencyAlloc(p, r);
-        } else if (p && h && h->pHeap && !h->hKMAllocation) {
+        } else if (p && h && h->core.pHeap && !h->km.hKMAllocation) {
             /* Heap-only create: no covering buffer rode along, so the
              * heap carries the placeholder itself. */
-            h->hKMAllocation =
-                triton12AllocResidencyOnly(p, hRTResource.handle, &h->Share);
-            h->hRTAllocResource = hRTResource.handle;
+            h->km.hKMAllocation =
+                triton12AllocResidencyOnly(p, hRTResource.handle, &h->km.Share);
+            h->km.hRTAllocResource = hRTResource.handle;
         }
         triton12SharePublish(p, &share, h, r);
     }
@@ -644,35 +644,35 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
-    if (r && r->pCompanion) {
-        ID3D12Resource_Release(r->pCompanion);
-        r->pCompanion = NULL;
+    if (r && r->km.pCompanion) {
+        ID3D12Resource_Release(r->km.pCompanion);
+        r->km.pCompanion = NULL;
     }
-    if (r && r->pResource) {
-        ID3D12Resource_Release(r->pResource);
-        r->pResource = NULL;
+    if (r && r->core.pResource) {
+        ID3D12Resource_Release(r->core.pResource);
+        r->core.pResource = NULL;
     }
     /* The KM allocation owns the virtio blob; deallocating it unrefs the
      * host resource once every opener has closed.  An opened resource's
      * allocation is the runtime's. */
-    if (r && !r->OpenedAlloc)
-        triton12DeallocateKM(p, r->hRTResource.handle, &r->hKMAllocation);
+    if (r && !r->km.OpenedAlloc)
+        triton12DeallocateKM(p, r->core.hRTResource.handle, &r->km.hKMAllocation);
     /* A heap and its resource share one entry. */
     if (h && r)
-        r->Share.Serial = 0;
+        r->km.Share.Serial = 0;
     if (h)
-        triton12ShareRelease(p, &h->Share);
+        triton12ShareRelease(p, &h->km.Share);
     else if (r)
-        triton12ShareRelease(p, &r->Share);
+        triton12ShareRelease(p, &r->km.Share);
     if (h) {
         /* h->pResource is a borrow of r->pResource (committed) -- the
          * release above covers it. */
-        if (h->pHeap) {
-            ID3D12Heap_Release(h->pHeap);
-            h->pHeap = NULL;
+        if (h->core.pHeap) {
+            ID3D12Heap_Release(h->core.pHeap);
+            h->core.pHeap = NULL;
         }
-        h->pResource = NULL;
-        triton12DeallocateKM(p, h->hRTAllocResource, &h->hKMAllocation);
+        h->core.pResource = NULL;
+        triton12DeallocateKM(p, h->km.hRTAllocResource, &h->km.hKMAllocation);
     }
 }
 
@@ -705,23 +705,23 @@ triton12GetMipPacking(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hRes,
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hRes.pDrvPrivate;
     (void)hDevice;
     UINT packed = 0, tiles = 0;
-    if (r && r->Desc.ResourceType != D3D12DDI_RT_BUFFER) {
+    if (r && r->core.Desc.ResourceType != D3D12DDI_RT_BUFFER) {
         TRITON12_TILE_SHAPE tile;
-        t12TileShape((DXGI_FORMAT)r->Desc.Format, &tile);
-        const UINT mips = r->Desc.MipLevels ? r->Desc.MipLevels : 1;
+        t12TileShape((DXGI_FORMAT)r->core.Desc.Format, &tile);
+        const UINT mips = r->core.Desc.MipLevels ? r->core.Desc.MipLevels : 1;
 
         UINT standard = 0;
         while (standard < mips &&
-               t12MipExtent(r->Desc.Width, standard) >= tile.TexelW &&
-               t12MipExtent(r->Desc.Height, standard) >= tile.TexelH)
+               t12MipExtent(r->core.Desc.Width, standard) >= tile.TexelW &&
+               t12MipExtent(r->core.Desc.Height, standard) >= tile.TexelH)
             standard++;
         packed = mips - standard;
 
         if (packed) {
             UINT64 bytes = 0;
             for (UINT m = standard; m < mips; m++) {
-                const UINT64 w = t12MipExtent(r->Desc.Width, m);
-                const UINT64 h = t12MipExtent(r->Desc.Height, m);
+                const UINT64 w = t12MipExtent(r->core.Desc.Width, m);
+                const UINT64 h = t12MipExtent(r->core.Desc.Height, m);
                 bytes += ((w + tile.BlockEdge - 1) / tile.BlockEdge) *
                          ((h + tile.BlockEdge - 1) / tile.BlockEdge) *
                          tile.ElemBytes;
@@ -730,8 +730,8 @@ triton12GetMipPacking(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hRes,
             tiles = (UINT)((bytes + tileBytes - 1) / tileBytes);
             if (!tiles)
                 tiles = 1;
-            if (r->Desc.ResourceType == D3D12DDI_RT_TEXTURE3D)
-                tiles *= r->Desc.DepthOrArraySize ? r->Desc.DepthOrArraySize : 1;
+            if (r->core.Desc.ResourceType == D3D12DDI_RT_TEXTURE3D)
+                tiles *= r->core.Desc.DepthOrArraySize ? r->core.Desc.DepthOrArraySize : 1;
         }
     }
     if (pNumPackedMips) *pNumPackedMips = packed;
@@ -750,10 +750,10 @@ t12MapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap, VOID **ppData)
     if (!ppData)
         return E_INVALIDARG;
     *ppData = NULL;
-    if (h && h->pResource) {
+    if (h && h->core.pResource) {
         /* Committed resource's implicit heap: map the whole resource
          * (engages the shmem zero-wire Map path of npt_d3d12_heap.c). */
-        return ID3D12Resource_Map(h->pResource, 0, NULL, ppData);
+        return ID3D12Resource_Map(h->core.pResource, 0, NULL, ppData);
     }
     TR_LOG("12.MapHeap: standalone heap -- NOTIMPL");
     return E_NOTIMPL;
@@ -764,8 +764,8 @@ t12UnmapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap)
 {
     PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
     (void)hDevice;
-    if (h && h->pResource)
-        ID3D12Resource_Unmap(h->pResource, 0, NULL);
+    if (h && h->core.pResource)
+        ID3D12Resource_Unmap(h->core.pResource, 0, NULL);
 }
 
 /* ---------- allocation info ---------- */
@@ -837,7 +837,7 @@ t12HostAllocInfo(PTRITON12_DEVICE p, const D3D12_RESOURCE_DESC *desc,
     ReleaseSRWLockShared(&t12InfoCacheLock);
     if (!hit) {
         memset(info, 0, sizeof(*info));
-        p->pDev->lpVtbl->GetResourceAllocationInfo(p->pDev, info, 0, 1, desc);
+        p->core.pDev->lpVtbl->GetResourceAllocationInfo(p->core.pDev, info, 0, 1, desc);
         /* A failed round trip leaves info zeroed; a real answer is
          * never zero-sized (an invalid desc reports UINT64_MAX).
          * Only host answers may enter the memo. */
@@ -906,7 +906,7 @@ t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
          * GPU-side layout of a DEFAULT-heap texture is unaffected: it is
          * chosen at create time and its strides are reported truthfully by
          * t12CheckSubresourceInfo. */
-        pOut->Layout = triton12CpuVisibleTextures(p->pAdapter) &&
+        pOut->Layout = triton12CpuVisibleTextures(p->km.pAdapter) &&
                                t12RowMajorCapable(pRes)
                            ? D3D12DDI_TL_ROW_MAJOR
                            : D3D12DDI_TL_64KB_TILE_UNDEFINED_SWIZZLE;
@@ -938,7 +938,7 @@ t12CheckExistingResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
         return;
     memset(pOut, 0, sizeof(*pOut));
     if (r)
-        t12CheckResourceAllocationInfo(hDevice, &r->Desc,
+        t12CheckResourceAllocationInfo(hDevice, &r->core.Desc,
                                        D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE,
                                        0, 0, pOut);
 }
@@ -956,7 +956,7 @@ t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
         return;
 
     D3D12_RESOURCE_DESC desc;
-    t12ResourceDesc(&r->Desc, &desc);
+    t12ResourceDesc(&r->core.Desc, &desc);
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
     UINT numRows = 0;
     UINT64 rowSize = 0, total = 0;
@@ -975,7 +975,7 @@ t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
     }
     ReleaseSRWLockShared(&t12InfoCacheLock);
     if (!hit) {
-        p->pDev->lpVtbl->GetCopyableFootprints(p->pDev, &desc, Subresource,
+        p->core.pDev->lpVtbl->GetCopyableFootprints(p->core.pDev, &desc, Subresource,
                                                1, 0, &placed, &numRows,
                                                &rowSize, &total);
         /* A failed round trip leaves the outputs zeroed; a real
@@ -1065,7 +1065,7 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
         return E_INVALIDARG;
     memset(h, 0, sizeof(*h));
     memset(r, 0, sizeof(*r));
-    r->hRTResource = hRTResource;
+    r->core.hRTResource = hRTResource;
 
     /* A heap or resource of this device, opened on it again: the same host
      * objects.  Anything else would have to be imported on the host, which
@@ -1079,9 +1079,9 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
                "this device -- NOTIMPL", pOpen->NumAllocations);
         return E_NOTIMPL;
     }
-    if (r->pResource) {
-        r->hKMAllocation = pOpen->pOpenAllocationInfo[0].hAllocation;
-        r->OpenedAlloc = TRUE;
+    if (r->core.pResource) {
+        r->km.hKMAllocation = pOpen->pOpenAllocationInfo[0].hAllocation;
+        r->km.OpenedAlloc = TRUE;
     }
     return S_OK;
 }

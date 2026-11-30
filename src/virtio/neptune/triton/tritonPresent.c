@@ -18,11 +18,11 @@ tritonPresentCreateKernelContext(PTRITON_DEVICE pD)
     * calls on this device take too. */
    D3DDDICB_CREATECONTEXT ctx;
    memset(&ctx, 0, sizeof(ctx));
-   EnterCriticalSection(&pD->kmCtxLock);
-   HRESULT hr = pD->KTCallbacks.pfnCreateContextCb(pD->hRTDevice.handle, &ctx);
+   EnterCriticalSection(&pD->km.kmCtxLock);
+   HRESULT hr = pD->km.KTCallbacks.pfnCreateContextCb(pD->core.hRTDevice.handle, &ctx);
    if (SUCCEEDED(hr))
-      pD->hKMContext = ctx.hContext;
-   LeaveCriticalSection(&pD->kmCtxLock);
+      pD->km.hKMContext = ctx.hContext;
+   LeaveCriticalSection(&pD->km.kmCtxLock);
    if (SUCCEEDED(hr))
       TR_LOG("present: kernel context created");
    else

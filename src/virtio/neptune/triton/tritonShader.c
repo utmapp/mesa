@@ -22,28 +22,28 @@
 /* The device's signature-entry scratch (pSigScratch); NULL when out of
  * memory. */
 static TritonDxbcSig *
-tritonSigScratch(PTRITON_DEVICE pD)
+tritonSigScratch(TRITON_DEVICE_CORE *pD)
 {
-    if (!pD->pSigScratch)
-        pD->pSigScratch = (TritonDxbcSig *)HeapAlloc(
+    if (!pD->pWa->pSigScratch)
+        pD->pWa->pSigScratch = (TritonDxbcSig *)HeapAlloc(
             GetProcessHeap(), 0, TRITON_SIG_SCRATCH * sizeof(TritonDxbcSig));
-    return pD->pSigScratch;
+    return pD->pWa->pSigScratch;
 }
 #include "tritonDdiGen.h"     /* tritonHsSetShader, tritonCsSetShader */
 
 /* Declared early so tritonVsSetShader can call it. */
-BOOL tritonResolveInputLayout(PTRITON_DEVICE pD);
+BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD);
 
 /* Choose the DDI signature-entry stride based on interface version: 10.0
  * and 11.0 tables pass D3D10DDIARG_SIGNATURE_ENTRY (12 B); the 11.1 table
  * passes D3D11_1DDIARG_SIGNATURE_ENTRY (20 B, adds RegisterComponentType
  * + MinPrecision). */
-static UINT tritonSigStride(const PTRITON_DEVICE pD)
+static UINT tritonSigStride(const TRITON_DEVICE_CORE *pD)
 {
     return (pD && pD->uIfVersion >= D3D11_1_DDI_INTERFACE_VERSION) ? 20u : 12u;
 }
 
-static HRESULT tritonShaderCreateNative(PTRITON_DEVICE pD, TRITON_SHADER_KIND k,
+static HRESULT tritonShaderCreateNative(TRITON_DEVICE_CORE *pD, TRITON_SHADER_KIND k,
                                         const void *p, SIZE_T cb,
                                         ID3D11DeviceChild **out)
 {
@@ -106,7 +106,7 @@ static void tritonUnpackSigs(const void *pRaw, BOOL fTess, TritonStageSigs *out)
  * target-independent-rasterization copy) read their DXBC after create. */
 static void tritonShaderDropUnusedBytecode(PTRITON_SHADER s)
 {
-    if (s->kind == TRITON_SHADER_VS || s->kind == TRITON_SHADER_DS ||
+    if (s->core.kind == TRITON_SHADER_VS || s->core.kind == TRITON_SHADER_DS ||
         s->fReadsCoverage)
         return;
     if (s->pBytecode)
@@ -121,14 +121,14 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
                                      D3D10DDI_HRTSHADER hRTShader,
                                      const void *pSigsRaw)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!pD || !s) return;
-    s->kind           = kind;
+    s->core.kind           = kind;
     s->pBytecode      = NULL;
     s->cbBytecode     = 0;
-    s->u.pDeviceChild = NULL;
-    s->cookie         = ++pD->nextShaderCookie;
+    s->core.u.pDeviceChild = NULL;
+    s->cookie         = ++pD->pWa->nextShaderCookie;
     s->fSoOnly        = FALSE;
     s->pSoDecl        = NULL;
     s->cSoDecl        = 0;
@@ -167,10 +167,10 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
     s->cbBytecode = cbDxbc;
 
     HRESULT hr = tritonShaderCreateNative(pD, kind, s->pBytecode, s->cbBytecode,
-                                          &s->u.pDeviceChild);
+                                          &s->core.u.pDeviceChild);
     if (FAILED(hr)) {
         TR_LOG("CreateShader[%d]: D3D11 create failed 0x%08lx", (int)kind, hr);
-        s->u.pDeviceChild = NULL;
+        s->core.u.pDeviceChild = NULL;
         /* The runtime does not call pfnDestroyShader after a create error,
          * so free the DXBC container now or it leaks. */
         HeapFree(GetProcessHeap(), 0, s->pBytecode);
@@ -179,7 +179,7 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
         tritonSetCreateError(pD, hr);
         return;
     }
-    s->fReadsCoverage = pD->waTirCoverage &&
+    s->fReadsCoverage = pD->pWa->waTirCoverage &&
                         tritonDxbcReadsInputCoverage(pShaderCode, cbTokens);
     tritonShaderDropUnusedBytecode(s);
 }
@@ -233,16 +233,16 @@ tritonCreateComputeShader(D3D10DDI_HDEVICE hDevice, const UINT *pCode,
 void APIENTRY
 tritonDestroyShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!s) return;
     if (pD && pD->pCurrentVS == s) pD->pCurrentVS = NULL;
-    if (pD && pD->pCurrentGS == s) pD->pCurrentGS = NULL;
-    if (pD && pD->pCurrentDS == s) pD->pCurrentDS = NULL;
-    if (pD && pD->pCurrentPS == s) { pD->pCurrentPS = NULL; pD->pSentPS = NULL; }
+    if (pD && pD->pWa->pCurrentGS == s) pD->pWa->pCurrentGS = NULL;
+    if (pD && pD->pWa->pCurrentDS == s) pD->pWa->pCurrentDS = NULL;
+    if (pD && pD->pWa->pCurrentPS == s) { pD->pWa->pCurrentPS = NULL; pD->pWa->pSentPS = NULL; }
     for (UINT i = 0; i < 4; ++i)
         if (s->apTirPS[i]) { ID3D11PixelShader_Release(s->apTirPS[i]); s->apTirPS[i] = NULL; }
-    if (s->u.pDeviceChild) { ID3D11DeviceChild_Release(s->u.pDeviceChild); s->u.pDeviceChild = NULL; }
+    if (s->core.u.pDeviceChild) { ID3D11DeviceChild_Release(s->core.u.pDeviceChild); s->core.u.pDeviceChild = NULL; }
     if (s->pSoOnlyGS)      { ID3D11GeometryShader_Release(s->pSoOnlyGS);  s->pSoOnlyGS = NULL; }
     if (s->pSoDecl)        { HeapFree(GetProcessHeap(), 0, s->pSoDecl);    s->pSoDecl = NULL; }
     if (s->pBytecode)      { HeapFree(GetProcessHeap(), 0, s->pBytecode);  s->pBytecode = NULL; }
@@ -252,16 +252,16 @@ tritonDestroyShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 void APIENTRY
 tritonVsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!pD) return;
-    pD->pBoundReconVS = NULL;
+    pD->pWa->pBoundReconVS = NULL;
     pD->pCurrentVS = s;
     /* The resolver binds the VS itself (or its format-reconciled copy)
      * whenever it binds a layout. */
     if (!tritonResolveInputLayout(pD))
         ID3D11DeviceContext4_VSSetShader(pD->pCtx,
-            (s && s->u.pVS) ? s->u.pVS : NULL, NULL, 0);
+            (s && s->core.u.pVS) ? s->core.u.pVS : NULL, NULL, 0);
     tritonBindSoOnlyGS(pD);
 }
 
@@ -271,18 +271,18 @@ tritonVsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
  * under that state a PS reading vCoverage is replaced by a copy reading the
  * full N-bit mask (tritonDxbcFixInputCoverage).
  * Without render targets it is UAV-only rendering, which keeps the PS. */
-static BOOL tritonTirActive(const PTRITON_DEVICE pD)
+static BOOL tritonTirActive(const TRITON_DEVICE_CORE *pD)
 {
-    return pD->rsForcedSampleCount > 1 && pD->omHasTargets &&
-           pD->pCurrentPS && pD->pCurrentPS->fReadsCoverage;
+    return pD->pWa->rsForcedSampleCount > 1 && pD->pWa->omHasTargets &&
+           pD->pWa->pCurrentPS && pD->pWa->pCurrentPS->fReadsCoverage;
 }
 
 /* The fixed-coverage copy of s for the bound ForcedSampleCount, made on the
  * first request for that count; NULL when it could not be made, or for a
  * count D3D11 does not allow. */
-static ID3D11PixelShader *tritonTirPixelShader(PTRITON_DEVICE pD, PTRITON_SHADER s)
+static ID3D11PixelShader *tritonTirPixelShader(TRITON_DEVICE_CORE *pD, PTRITON_SHADER s)
 {
-    const UINT n = pD->rsForcedSampleCount;
+    const UINT n = pD->pWa->rsForcedSampleCount;
     if (n < 2 || n > 16 || (n & (n - 1)))
         return NULL;
     UINT slot = 0;
@@ -310,9 +310,9 @@ static ID3D11PixelShader *tritonTirPixelShader(PTRITON_DEVICE pD, PTRITON_SHADER
 
 /* The host PS the next draw needs: the tracked PS, or its fixed-coverage
  * copy under TIR. */
-static ID3D11PixelShader *tritonWantedPixelShader(PTRITON_DEVICE pD)
+static ID3D11PixelShader *tritonWantedPixelShader(TRITON_DEVICE_CORE *pD)
 {
-    PTRITON_SHADER s = pD->pCurrentPS;
+    PTRITON_SHADER s = pD->pWa->pCurrentPS;
     if (!s)
         return NULL;
     if (tritonTirActive(pD)) {
@@ -320,34 +320,34 @@ static ID3D11PixelShader *tritonWantedPixelShader(PTRITON_DEVICE pD)
         if (tir)
             return tir;
     }
-    return s->u.pPS;
+    return s->core.u.pPS;
 }
 
-static void tritonSendPixelShader(PTRITON_DEVICE pD, ID3D11PixelShader *ps)
+static void tritonSendPixelShader(TRITON_DEVICE_CORE *pD, ID3D11PixelShader *ps)
 {
-    pD->pSentPS = ps;
+    pD->pWa->pSentPS = ps;
     ID3D11DeviceContext4_PSSetShader(pD->pCtx, ps, NULL, 0);
 }
 
 /* After the pixel shader, the rasterizer state or the render targets
  * change: rebind only when that changes which form of the PS the draw
  * needs. */
-static void tritonUpdateTirPixelShader(PTRITON_DEVICE pD)
+static void tritonUpdateTirPixelShader(TRITON_DEVICE_CORE *pD)
 {
     ID3D11PixelShader *ps = tritonWantedPixelShader(pD);
-    if (ps != pD->pSentPS)
+    if (ps != pD->pWa->pSentPS)
         tritonSendPixelShader(pD, ps);
 }
 
 void APIENTRY
 tritonPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    pD->pCurrentPS = s;
+    pD->pWa->pCurrentPS = s;
     /* Always sent: the DXGI blit binds its own PS on the context and has the
      * runtime replay this DDI to restore the app's. */
-    ID3D11DeviceContext4_PSSetShader(pD->pCtx, s ? s->u.pPS : NULL, NULL, 0);
+    ID3D11DeviceContext4_PSSetShader(pD->pCtx, s ? s->core.u.pPS : NULL, NULL, 0);
 }
 
 /* The entry points after which the form of the PS a draw needs may have
@@ -357,9 +357,9 @@ tritonPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 static void
 tritonWaTirAfterPsBind(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    pD->pSentPS = s ? s->u.pPS : NULL;
+    pD->pWa->pSentPS = s ? s->core.u.pPS : NULL;
     tritonUpdateTirPixelShader(pD);
 }
 
@@ -389,10 +389,10 @@ static void APIENTRY
 tritonWaTirSetRasterizerState(D3D10DDI_HDEVICE hDevice,
                               D3D10DDI_HRASTERIZERSTATE hState)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
     tritonSetRasterizerState(hDevice, hState);
-    pD->rsForcedSampleCount = s ? s->ForcedSampleCount : 0;
+    pD->pWa->rsForcedSampleCount = s ? s->ForcedSampleCount : 0;
     tritonUpdateTirPixelShader(pD);
 }
 
@@ -409,7 +409,7 @@ tritonWaTirSetRenderTargets(D3D10DDI_HDEVICE hDevice,
     tritonSetRenderTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV, phUAVs,
                            pUAVInitialCounts, UAVStartSlot, NumUAVs,
                            UAVRangeStart, UAVRangeSize);
-    tritonUpdateTirPixelShader((PTRITON_DEVICE)(hDevice.pDrvPrivate));
+    tritonUpdateTirPixelShader((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate);
 }
 
 void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs)
@@ -423,16 +423,16 @@ void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs)
 void APIENTRY
 tritonGsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!pD) return;
-    pD->pCurrentGS = s;
+    pD->pWa->pCurrentGS = s;
     if (s && s->fSoOnly) {
         tritonBindSoOnlyGS(pD);
         return;
     }
     ID3D11DeviceContext4_GSSetShader(pD->pCtx,
-        (s && s->u.pGS) ? s->u.pGS : NULL, NULL, 0);
+        (s && s->core.u.pGS) ? s->core.u.pGS : NULL, NULL, 0);
 }
 
 /* Shaders that declare interfaces are bound through *SetShaderWithIfaces.
@@ -535,14 +535,14 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
                         D3D10DDI_HRTSHADER hRTShader,
                         const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSigsRaw)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!pD || !s) return;
-    s->kind            = TRITON_SHADER_GS;
+    s->core.kind            = TRITON_SHADER_GS;
     s->pBytecode      = NULL;
     s->cbBytecode     = 0;
-    s->u.pDeviceChild = NULL;
-    s->cookie         = ++pD->nextShaderCookie;
+    s->core.u.pDeviceChild = NULL;
+    s->cookie         = ++pD->pWa->nextShaderCookie;
     s->fSoOnly        = FALSE;
     s->pSoDecl        = NULL;
     s->cSoDecl        = 0;
@@ -630,10 +630,10 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
         pArgs->BufferStridesInBytes, pArgs->NumStrides,
         pArgs->RasterizedStream,
         NULL,
-        &s->u.pGS);
+        &s->core.u.pGS);
     if (FAILED(hr)) {
         TR_LOG("CreateGSWithSO: D3D11 create failed 0x%08lx", hr);
-        s->u.pGS = NULL;
+        s->core.u.pGS = NULL;
         /* No pfnDestroyShader after a create error - free the container. */
         HeapFree(GetProcessHeap(), 0, s->pBytecode);
         s->pBytecode  = NULL;
@@ -648,12 +648,12 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
  * source stage's bytecode (DS when tessellating, else VS) and remade when
  * that stage changed since the last bind. Nothing binds until a source
  * exists. */
-void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
+void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD)
 {
-    PTRITON_SHADER gs = pD->pCurrentGS;
+    PTRITON_SHADER gs = pD->pWa->pCurrentGS;
     if (!gs || !gs->fSoOnly)
         return;
-    PTRITON_SHADER src = pD->pCurrentDS ? pD->pCurrentDS : pD->pCurrentVS;
+    PTRITON_SHADER src = pD->pWa->pCurrentDS ? pD->pWa->pCurrentDS : pD->pCurrentVS;
     if (!src || !src->pBytecode) {
         ID3D11DeviceContext4_GSSetShader(pD->pCtx, NULL, NULL, 0);
         return;
@@ -676,7 +676,7 @@ void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
                 gs->SoRasterizedStream, NULL, &gs->pSoOnlyGS);
         if (FAILED(hr)) {
             TR_LOG("SO-only GS: D3D11 create from %s bytecode failed 0x%08lx",
-                   pD->pCurrentDS ? "DS" : "VS", hr);
+                   pD->pWa->pCurrentDS ? "DS" : "VS", hr);
             gs->pSoOnlyGS = NULL;
         }
         gs->SoSourceCookie = src->cookie;
@@ -700,18 +700,18 @@ void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
 
 /* Drop a reconciled VS left over from a previous layout.  Costs one pointer
  * test when none was ever bound, which is the common case. */
-void tritonUnbindReconVs(PTRITON_DEVICE pD)
+void tritonUnbindReconVs(TRITON_DEVICE_CORE *pD)
 {
-    if (!pD || !pD->pBoundReconVS)
+    if (!pD || !pD->pWa->pBoundReconVS)
         return;
-    pD->pBoundReconVS = NULL;
+    pD->pWa->pBoundReconVS = NULL;
     ID3D11DeviceContext4_VSSetShader(pD->pCtx,
-        (pD->pCurrentVS && pD->pCurrentVS->u.pVS) ? pD->pCurrentVS->u.pVS : NULL,
+        (pD->pCurrentVS && pD->pCurrentVS->core.u.pVS) ? pD->pCurrentVS->core.u.pVS : NULL,
         NULL, 0);
 }
 
 /* Returns TRUE when it bound a layout and, with it, the VS. */
-BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
+BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD)
 {
     if (!pD) return FALSE;
     PTRITON_ELEMENTLAYOUT e  = pD->pCurrentLayout;
@@ -738,8 +738,8 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
          * re-assert the app's VS, so a reconciled VS left bound for a previous
          * layout does not leak into this draw. */
         ID3D11DeviceContext4_VSSetShader(pD->pCtx,
-            ent->pReconVS ? ent->pReconVS : vs->u.pVS, NULL, 0);
-        pD->pBoundReconVS = ent->pReconVS;
+            ent->pReconVS ? ent->pReconVS : vs->core.u.pVS, NULL, 0);
+        pD->pWa->pBoundReconVS = ent->pReconVS;
         return TRUE;
     }
     /* Miss: build into an empty slot, else evict the least recently used.
@@ -891,7 +891,7 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
     ent->LastUse  = ++e->IlClock;
     ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, ent->pLayout);
     ID3D11DeviceContext4_VSSetShader(pD->pCtx,
-        ent->pReconVS ? ent->pReconVS : vs->u.pVS, NULL, 0);
-    pD->pBoundReconVS = ent->pReconVS;
+        ent->pReconVS ? ent->pReconVS : vs->core.u.pVS, NULL, 0);
+    pD->pWa->pBoundReconVS = ent->pReconVS;
     return TRUE;
 }

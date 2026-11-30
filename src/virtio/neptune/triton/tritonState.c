@@ -26,9 +26,9 @@
 void APIENTRY
 tritonDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)(hDev.pDrvPrivate);
     PTRITON_BLENDSTATE s = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
-    if (pD && s && pD->pOmBlend == (ID3D11BlendState *)s->pState) pD->pOmBlend = NULL;
+    if (pD && s && pD->pWa->pOmBlend == (ID3D11BlendState *)s->pState) pD->pWa->pOmBlend = NULL;
     if (s && s->pState) { ID3D11BlendState1_Release(s->pState); s->pState = NULL; }
 }
 
@@ -38,21 +38,21 @@ tritonSetBlendState(D3D10DDI_HDEVICE hDevice,
                     const FLOAT BlendFactor[4],
                     UINT SampleMask)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_BLENDSTATE s = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
-    pD->pOmBlend = s ? (ID3D11BlendState *)s->pState : NULL;
-    memcpy(pD->omBlendFactor, BlendFactor, sizeof(pD->omBlendFactor));
-    pD->omSampleMask = SampleMask;
-    pD->omBlendSet = TRUE;
+    pD->pWa->pOmBlend = s ? (ID3D11BlendState *)s->pState : NULL;
+    memcpy(pD->pWa->omBlendFactor, BlendFactor, sizeof(pD->pWa->omBlendFactor));
+    pD->pWa->omSampleMask = SampleMask;
+    pD->pWa->omBlendSet = TRUE;
     tritonApplyBlendState(pD);
 }
 
 void
-tritonApplyBlendState(PTRITON_DEVICE pD)
+tritonApplyBlendState(TRITON_DEVICE_CORE *pD)
 {
     ID3D11DeviceContext4_OMSetBlendState(
-        pD->pCtx, pD->pOmBlend, pD->omBlendFactor,
-        pD->omHasTargets ? pD->omSampleMask : 0xFFFFFFFFu);
+        pD->pCtx, pD->pWa->pOmBlend, pD->pWa->omBlendFactor,
+        pD->pWa->omHasTargets ? pD->pWa->omSampleMask : 0xFFFFFFFFu);
 }
 
 /* ---------- Rasterizer ---------- */
@@ -60,7 +60,7 @@ tritonApplyBlendState(PTRITON_DEVICE pD)
 void APIENTRY
 tritonSetRasterizerState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRASTERIZERSTATE hState)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
     ID3D11DeviceContext4_RSSetState(
         pD->pCtx, s ? (ID3D11RasterizerState *)s->pState : NULL);
@@ -74,7 +74,7 @@ tritonCreateElementLayout(D3D10DDI_HDEVICE hDevice,
                           D3D10DDI_HELEMENTLAYOUT hLayout,
                           D3D10DDI_HRTELEMENTLAYOUT hRTLayout)
 {
-    PTRITON_DEVICE        pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *       pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_ELEMENTLAYOUT e  = (PTRITON_ELEMENTLAYOUT)(hLayout.pDrvPrivate);
     if (!e) return;
     e->NumElements     = pArgs->NumElements;
@@ -92,13 +92,13 @@ tritonCreateElementLayout(D3D10DDI_HDEVICE hDevice,
     }
 }
 
-BOOL tritonResolveInputLayout(PTRITON_DEVICE pD);
-void tritonUnbindReconVs(PTRITON_DEVICE pD);
+BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD);
+void tritonUnbindReconVs(TRITON_DEVICE_CORE *pD);
 
 void APIENTRY
 tritonDestroyElementLayout(D3D10DDI_HDEVICE hDevice, D3D10DDI_HELEMENTLAYOUT hLayout)
 {
-    PTRITON_DEVICE        pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *       pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_ELEMENTLAYOUT e  = (PTRITON_ELEMENTLAYOUT)(hLayout.pDrvPrivate);
     if (!e) return;
     if (pD && pD->pCurrentLayout == e) pD->pCurrentLayout = NULL;
@@ -115,7 +115,7 @@ tritonDestroyElementLayout(D3D10DDI_HDEVICE hDevice, D3D10DDI_HELEMENTLAYOUT hLa
 void APIENTRY
 tritonIaSetInputLayout(D3D10DDI_HDEVICE hDevice, D3D10DDI_HELEMENTLAYOUT hLayout)
 {
-    PTRITON_DEVICE        pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *       pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_ELEMENTLAYOUT e  = (PTRITON_ELEMENTLAYOUT)(hLayout.pDrvPrivate);
     pD->pCurrentLayout = e;
     /* Layout unbound: propagate immediately so a previous layout stays

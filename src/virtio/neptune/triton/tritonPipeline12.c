@@ -449,7 +449,7 @@ t12SerializeAndCreateRootSignature(PTRITON12_DEVICE p, UINT nodeMask,
                err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "?");
     if (SUCCEEDED(hr) && blob)
         hr = ID3D12Device14_CreateRootSignature(
-            p->pDev, nodeMask, ID3D10Blob_GetBufferPointer(blob),
+            p->core.pDev, nodeMask, ID3D10Blob_GetBufferPointer(blob),
             ID3D10Blob_GetBufferSize(blob), &IID_ID3D12RootSignature,
             (void **)&rs->pRS);
     if (blob) ID3D10Blob_Release(blob);
@@ -682,7 +682,7 @@ t12CreateStreamPipelineState(PTRITON12_DEVICE p,
     sd.SizeInBytes = off;
     sd.pPipelineStateSubobjectStream = buf;
     HRESULT hr = ID3D12Device14_CreatePipelineState(
-        p->pDev, &sd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
+        p->core.pDev, &sd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
     TR_LOG_HR(hr, "12.CreatePipelineState(stream): mesh=%d bounds=%d rts=%u "
            "stream=%zu -> 0x%08lx", (int)(ms != NULL), (int)depthBounds,
            gd->NumRenderTargets, (size_t)off, (unsigned long)hr);
@@ -781,7 +781,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         cd.CS.pShaderBytecode = cs->pDxbc;
         cd.CS.BytecodeLength  = cs->cbDxbc;
         hr = ID3D12Device14_CreateComputePipelineState(
-            p->pDev, &cd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
+            p->core.pDev, &cd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
         TR_LOG_HR(hr, "12.CreatePipelineState(compute) -> 0x%08lx", (unsigned long)hr);
         return hr;
     }
@@ -946,7 +946,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         hr = t12CreateStreamPipelineState(p, &gd, NULL, NULL, TRUE, pso);
     } else {
         hr = ID3D12Device14_CreateGraphicsPipelineState(
-            p->pDev, &gd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
+            p->core.pDev, &gd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
         TR_LOG_HR(hr, "12.CreatePipelineState(graphics): rts=%u rtv0=%d dsv=%d "
                "samples=%u forced=%u -> 0x%08lx",
                pArgs->NumRenderTargets, (int)gd.RTVFormats[0], (int)gd.DSVFormat,
@@ -1044,7 +1044,7 @@ t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
             hr = E_OUTOFMEMORY;
     }
     if (FAILED(hr)) {
-        p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, hr);
+        p->core.pUMCallbacks->pfnSetErrorCb(p->core.hRTDevice, hr);
         return;
     }
     if (NumEntries) {

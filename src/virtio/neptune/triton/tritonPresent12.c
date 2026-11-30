@@ -59,7 +59,7 @@ triton12DeallocateKM(PTRITON12_DEVICE p, HANDLE hRTResource,
         da.NumAllocations = 1;
         da.HandleList     = phAllocation;
     }
-    HRESULT hr = p->pUMCallbacks->pfnDeallocateCb(p->hRTDevice, &da);
+    HRESULT hr = p->core.pUMCallbacks->pfnDeallocateCb(p->core.hRTDevice, &da);
     if (FAILED(hr))
         TR_LOG("12.dealloc: pfnDeallocateCb(alloc=0x%x res=%p) failed 0x%08lx",
                *phAllocation, hRTResource, (unsigned long)hr);
@@ -73,20 +73,20 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     /* D3D12 leaves the legacy D3DDDI_DEVICECALLBACKS.pfnAllocateCb NULL;
      * allocation rides the corelayer callback instead. */
     if (!pSurf)
-        pSurf = r->pResource;
+        pSurf = r->core.pResource;
     if (!pSurf)
         return FALSE;
 
     TRITON_KM_SHARED_DESC d;
     memset(&d, 0, sizeof(d));
-    d.Width          = r->Desc.Width;
-    d.Height         = r->Desc.Height;
-    d.MipLevels      = r->Desc.MipLevels;
-    d.ArraySize      = r->Desc.DepthOrArraySize;
-    d.Format         = r->Desc.Format;
+    d.Width          = r->core.Desc.Width;
+    d.Height         = r->core.Desc.Height;
+    d.MipLevels      = r->core.Desc.MipLevels;
+    d.ArraySize      = r->core.Desc.DepthOrArraySize;
+    d.Format         = r->core.Desc.Format;
     /* A companion is single-sample whatever the frame it carries. */
-    d.SampleCount    = pSurf == r->pResource ? r->Desc.SampleDesc.Count : 1;
-    d.Is2D           = r->Desc.ResourceType == D3D12DDI_RT_TEXTURE2D;
+    d.SampleCount    = pSurf == r->core.pResource ? r->core.Desc.SampleDesc.Count : 1;
+    d.Is2D           = r->core.Desc.ResourceType == D3D12DDI_RT_TEXTURE2D;
     d.Usage          = D3D11_USAGE_DEFAULT;
     d.BindFlags      = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     d.CpuAccessFlags = 0;
@@ -102,7 +102,7 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     /* Private data ends in the share key (tritonShare12.c). */
     TRITON12_EXPORT_PRIVATE pd;
     pd.ap = ap;
-    triton12ShareKey(p, &r->Share, &pd.key);
+    triton12ShareKey(p, &r->km.Share, &pd.key);
 
     D3D12DDI_ALLOCATION_INFO_0022 ai;
     memset(&ai, 0, sizeof(ai));
@@ -120,16 +120,16 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     memset(&cb, 0, sizeof(cb));
     cb.pPrivateDriverData    = &resPriv;
     cb.PrivateDriverDataSize = sizeof(resPriv);
-    cb.hResource        = r->hRTResource.handle;
+    cb.hResource        = r->core.hRTResource.handle;
     cb.NumAllocations   = 1;
     cb.pAllocationInfo  = &ai;
 
-    AcquireSRWLockExclusive(&p->KmAllocLock);
+    AcquireSRWLockExclusive(&p->km.KmAllocLock);
     /* Another thread exported it first: an export is never replaced (the
      * free below would take it, and the kernel may already be presenting
      * it), so the existing one is the answer. */
-    if (r->hKMAllocation && !r->ResidencyOnlyAlloc) {
-        ReleaseSRWLockExclusive(&p->KmAllocLock);
+    if (r->km.hKMAllocation && !r->km.ResidencyOnlyAlloc) {
+        ReleaseSRWLockExclusive(&p->km.KmAllocLock);
         return TRUE;
     }
     /* The residency-only placeholder being replaced by the real export.
@@ -139,21 +139,21 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
      * itself has to be on the resource for the runtime's residency calls,
      * so the two cannot be swapped round; on failure the placeholder is
      * minted again. */
-    const BOOL hadPlaceholder = r->hKMAllocation != 0;
-    triton12DeallocateKM(p, r->hRTResource.handle, &r->hKMAllocation);
-    r->ResidencyOnlyAlloc = FALSE;
-    HRESULT hr = p->pUMCallbacks->pfnAllocateCb(p->hRTDevice, &cb);
+    const BOOL hadPlaceholder = r->km.hKMAllocation != 0;
+    triton12DeallocateKM(p, r->core.hRTResource.handle, &r->km.hKMAllocation);
+    r->km.ResidencyOnlyAlloc = FALSE;
+    HRESULT hr = p->core.pUMCallbacks->pfnAllocateCb(p->core.hRTDevice, &cb);
     if (FAILED(hr) || !ai.hAllocation) {
         TR_LOG("12.shared: pfnAllocateCb failed hr=0x%08lx",
                (unsigned long)hr);
         if (hadPlaceholder)
             triton12RegisterResidencyAlloc(p, r);
-        ReleaseSRWLockExclusive(&p->KmAllocLock);
+        ReleaseSRWLockExclusive(&p->km.KmAllocLock);
         return FALSE;
     }
-    r->hKMAllocation = ai.hAllocation;
-    ReleaseSRWLockExclusive(&p->KmAllocLock);
-    tritonKmRequestResidency(&p->Km, ai.hAllocation);
+    r->km.hKMAllocation = ai.hAllocation;
+    ReleaseSRWLockExclusive(&p->km.KmAllocLock);
+    tritonKmRequestResidency(&p->km.Km, ai.hAllocation);
     TR_LOG_HOT("12.shared: exporter blob_id=0x%llx alloc=0x%x %llux%u primary=%d",
            (unsigned long long)ap.Kmd.base.blob.id, ai.hAllocation,
            (unsigned long long)r->Desc.Width, r->Desc.Height, primary);
@@ -196,7 +196,7 @@ triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource,
     cb.NumAllocations  = 1;
     cb.pAllocationInfo = &ai;
 
-    HRESULT hr = p->pUMCallbacks->pfnAllocateCb(p->hRTDevice, &cb);
+    HRESULT hr = p->core.pUMCallbacks->pfnAllocateCb(p->core.hRTDevice, &cb);
     if (FAILED(hr) || !ai.hAllocation) {
         /* Once: thousands of creates take this path while a title loads,
          * and a debug string per create stalls them. */
@@ -212,13 +212,13 @@ triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource,
 BOOL
 triton12RegisterResidencyAlloc(PTRITON12_DEVICE p, PTRITON12_RESOURCE r)
 {
-    if (!p || !r || r->hKMAllocation)
+    if (!p || !r || r->km.hKMAllocation)
         return FALSE;
-    r->hKMAllocation = triton12AllocResidencyOnly(p, r->hRTResource.handle,
-                                                  &r->Share);
-    if (!r->hKMAllocation)
+    r->km.hKMAllocation = triton12AllocResidencyOnly(p, r->core.hRTResource.handle,
+                                                  &r->km.Share);
+    if (!r->km.hKMAllocation)
         return FALSE;
-    r->ResidencyOnlyAlloc = TRUE;
+    r->km.ResidencyOnlyAlloc = TRUE;
     return TRUE;
 }
 
@@ -240,21 +240,21 @@ t12CheckResourceAllocationHandle(D3D12DDI_HDEVICE hDevice,
     if (!p || !r)
         return 0;
     /* An opened resource has the allocation it was opened with. */
-    if (r->OpenedAlloc)
-        return r->hKMAllocation;
+    if (r->km.OpenedAlloc)
+        return r->km.hKMAllocation;
     /* Replace a residency-only placeholder with a real export. */
-    if (!r->hKMAllocation || r->ResidencyOnlyAlloc) {
+    if (!r->km.hKMAllocation || r->km.ResidencyOnlyAlloc) {
         if (triton12RegisterSharedBlob(p, r, FALSE, NULL))
-            r->ResidencyOnlyAlloc = FALSE;
+            r->km.ResidencyOnlyAlloc = FALSE;
     }
     /* A placeholder that survived the export retry names no memory: report
      * no allocation, so a swapchain create fails cleanly instead of
      * presenting it. */
-    if (r->ResidencyOnlyAlloc)
+    if (r->km.ResidencyOnlyAlloc)
         return 0;
     TR_LOG_HOT("12.CheckResourceAllocationHandle: r=%p -> 0x%x", (void *)r,
            r->hKMAllocation);
-    return r->hKMAllocation;
+    return r->km.hKMAllocation;
 }
 
 UINT APIENTRY
@@ -277,14 +277,14 @@ static BOOL
 t12PollDrain(PTRITON12_QUEUE q, UINT64 v, DWORD timeoutMs)
 {
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
-    while (ID3D12Fence_GetCompletedValue(q->pDrainFence) < v) {
+    while (ID3D12Fence_GetCompletedValue(q->km.pDrainFence) < v) {
         if (GetTickCount64() >= deadline)
             return FALSE;
         LARGE_INTEGER due;
         due.QuadPart = -10000;   /* 1 ms, relative */
-        if (q->hPresentPaceTimer &&
-            SetWaitableTimer(q->hPresentPaceTimer, &due, 0, NULL, NULL, FALSE))
-            WaitForSingleObject(q->hPresentPaceTimer, 5);
+        if (q->km.hPresentPaceTimer &&
+            SetWaitableTimer(q->km.hPresentPaceTimer, &due, 0, NULL, NULL, FALSE))
+            WaitForSingleObject(q->km.hPresentPaceTimer, 5);
         else
             Sleep(1);
     }
@@ -301,25 +301,25 @@ static void
 t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
                        PTRITON12_RESOURCE src)
 {
-    if (src->Desc.SampleDesc.Count <= 1) {
-        ID3D12GraphicsCommandList10_CopyResource(list, src->pCompanion,
-                                               src->pResource);
+    if (src->core.Desc.SampleDesc.Count <= 1) {
+        ID3D12GraphicsCommandList10_CopyResource(list, src->km.pCompanion,
+                                               src->core.pResource);
         return;
     }
     D3D12_RESOURCE_BARRIER b[2];
     memset(b, 0, sizeof(b));
     b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b[0].Transition.pResource = src->pResource;
+    b[0].Transition.pResource = src->core.pResource;
     b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
     b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
     b[1] = b[0];
-    b[1].Transition.pResource = src->pCompanion;
+    b[1].Transition.pResource = src->km.pCompanion;
     b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RESOLVE_DEST;
     ID3D12GraphicsCommandList10_ResourceBarrier(list, 2, b);
     ID3D12GraphicsCommandList10_ResolveSubresource(
-        list, src->pCompanion, 0, src->pResource, 0,
-        (DXGI_FORMAT)src->Desc.Format);
+        list, src->km.pCompanion, 0, src->core.pResource, 0,
+        (DXGI_FORMAT)src->core.Desc.Format);
     b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
     b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
     b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RESOLVE_DEST;
@@ -357,33 +357,33 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
 static void
 t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
 {
-    PTRITON12_DEVICE p = q->pDev;
+    PTRITON12_DEVICE p = q->core.pDev;
     UINT i;
-    if (q->CopyRigDead || !p || !p->pDev)
+    if (q->km.CopyRigDead || !p || !p->core.pDev)
         return;
 
-    if (!q->pCopyList) {
+    if (!q->km.pCopyList) {
         for (i = 0; i < TRITON12_COPY_RING; i++) {
             if (FAILED(ID3D12Device14_CreateCommandAllocator(
-                    p->pDev, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    p->core.pDev, D3D12_COMMAND_LIST_TYPE_DIRECT,
                     &IID_ID3D12CommandAllocator,
-                    (void **)&q->pCopyAlloc[i])))
+                    (void **)&q->km.pCopyAlloc[i])))
                 break;
         }
         if (i == TRITON12_COPY_RING &&
             SUCCEEDED(ID3D12Device14_CreateCommandList(
-                p->pDev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                q->pCopyAlloc[0], NULL, &IID_ID3D12GraphicsCommandList10,
-                (void **)&q->pCopyList)))
-            ID3D12GraphicsCommandList10_Close(q->pCopyList);
-        if (!q->pCopyList) {
+                p->core.pDev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                q->km.pCopyAlloc[0], NULL, &IID_ID3D12GraphicsCommandList10,
+                (void **)&q->km.pCopyList)))
+            ID3D12GraphicsCommandList10_Close(q->km.pCopyList);
+        if (!q->km.pCopyList) {
             for (i = 0; i < TRITON12_COPY_RING; i++) {
-                if (q->pCopyAlloc[i]) {
-                    ID3D12CommandAllocator_Release(q->pCopyAlloc[i]);
-                    q->pCopyAlloc[i] = NULL;
+                if (q->km.pCopyAlloc[i]) {
+                    ID3D12CommandAllocator_Release(q->km.pCopyAlloc[i]);
+                    q->km.pCopyAlloc[i] = NULL;
                 }
             }
-            q->CopyRigDead = TRUE;
+            q->km.CopyRigDead = TRUE;
             TR_LOG("12.CompanionCopy: rig build FAILED; presents on this "
                    "queue will show stale companions");
             npt_log("companion-copy rig build FAILED (queue %p)", (void *)q);
@@ -396,47 +396,47 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
      * must have completed, or its list is still in flight and Reset would
      * pull the commands out from under the GPU.  With a ring of 4 and the
      * present pacing depth this is virtually never waited on. */
-    const UINT idx = q->CopyIdx++ % TRITON12_COPY_RING;
-    if (q->pDrainFence && q->CopyAllocValue[idx] &&
-        !t12PollDrain(q, q->CopyAllocValue[idx], 1000)) {
+    const UINT idx = q->km.CopyIdx++ % TRITON12_COPY_RING;
+    if (q->km.pDrainFence && q->km.CopyAllocValue[idx] &&
+        !t12PollDrain(q, q->km.CopyAllocValue[idx], 1000)) {
         TR_LOG("12.CompanionCopy: allocator %u still in flight "
                "after 1s; skipping copy this frame", idx);
         npt_log("companion-copy allocator %u STUCK 1s (v=%llu done=%llu)",
-                idx, (unsigned long long)q->CopyAllocValue[idx],
+                idx, (unsigned long long)q->km.CopyAllocValue[idx],
                 (unsigned long long)
-                    ID3D12Fence_GetCompletedValue(q->pDrainFence));
+                    ID3D12Fence_GetCompletedValue(q->km.pDrainFence));
         return;
     }
 
-    if (FAILED(ID3D12CommandAllocator_Reset(q->pCopyAlloc[idx])) ||
-        FAILED(ID3D12GraphicsCommandList10_Reset(q->pCopyList,
-                                               q->pCopyAlloc[idx], NULL))) {
+    if (FAILED(ID3D12CommandAllocator_Reset(q->km.pCopyAlloc[idx])) ||
+        FAILED(ID3D12GraphicsCommandList10_Reset(q->km.pCopyList,
+                                               q->km.pCopyAlloc[idx], NULL))) {
         TR_LOG("12.CompanionCopy: list reset FAILED; skipping copy");
         npt_log("companion-copy list reset FAILED");
         return;
     }
-    t12RecordCompanionFill(q->pCopyList, src);
-    if (FAILED(ID3D12GraphicsCommandList10_Close(q->pCopyList)))
+    t12RecordCompanionFill(q->km.pCopyList, src);
+    if (FAILED(ID3D12GraphicsCommandList10_Close(q->km.pCopyList)))
         return;
-    ID3D12CommandList *lists[1] = { (ID3D12CommandList *)q->pCopyList };
-    if (q->HasHwQueue) {
+    ID3D12CommandList *lists[1] = { (ID3D12CommandList *)q->km.pCopyList };
+    if (q->km.HasHwQueue) {
         /* A batch of the hardware queue: behind the application's waits,
          * and stamped with the drain value it ends with. */
         const UINT64 start = triton12HwQueueBatchBegin(q);
-        ID3D12CommandQueue_ExecuteCommandLists(q->pQueue, 1, lists);
+        ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
         const UINT64 v = triton12HwQueueBatchEnd(q, start);
         if (v)
-            q->CopyAllocValue[idx] = v;
+            q->km.CopyAllocValue[idx] = v;
         return;
     }
-    ID3D12CommandQueue_ExecuteCommandLists(q->pQueue, 1, lists);
+    ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
     /* Stamp the allocator with its own drain value so the reuse gate above
      * has something to key on.  This signal also floors the present arm's
      * value: the arm increments past it, keeping values monotonic. */
-    if (q->pDrainFence) {
+    if (q->km.pDrainFence) {
         UINT64 v;
         if (SUCCEEDED(t12DrainSignal(q, &v)))
-            q->CopyAllocValue[idx] = v;
+            q->km.CopyAllocValue[idx] = v;
     }
 }
 
@@ -449,7 +449,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
     if (!pOut)
         return;
     memset(pOut, 0, sizeof(*pOut));
-    if (!pArgs || !q || triton12ReportLost(q->pDev))
+    if (!pArgs || !q || triton12ReportLost(q->core.pDev))
         return;
 
     PTRITON12_RESOURCE src = NULL;
@@ -472,10 +472,10 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      * host refuses, is latched so it costs one attempt rather than a host
      * create per frame; any other failure (host memory, the blob export)
      * is retried at the next present. */
-    if (src && src->pResource && !src->pCompanion && !src->CompanionFailed &&
-        q->pDev && (src->ResidencyOnlyAlloc || !src->hKMAllocation)) {
+    if (src && src->core.pResource && !src->km.pCompanion && !src->km.CompanionFailed &&
+        q->core.pDev && (src->km.ResidencyOnlyAlloc || !src->km.hKMAllocation)) {
         D3D12_RESOURCE_DESC desc;
-        ID3D12Resource_GetDesc(src->pResource, &desc);
+        ID3D12Resource_GetDesc(src->core.pResource, &desc);
         HRESULT hr = E_INVALIDARG;
         BOOL resolvable = desc.SampleDesc.Count <= 1;
         if (!resolvable) {
@@ -483,7 +483,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
             memset(&fs, 0, sizeof(fs));
             fs.Format = desc.Format;
             resolvable = SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
-                             q->pDev->pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs,
+                             q->core.pDev->core.pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs,
                              sizeof(fs))) &&
                          (fs.Support1 &
                           D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE);
@@ -494,12 +494,12 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
             D3D12_HEAP_PROPERTIES props;
             memset(&props, 0, sizeof(props));
             props.Type = D3D12_HEAP_TYPE_DEFAULT;
-            hr = triton12CreateCompanion(q->pDev, src, &props, &desc);
+            hr = triton12CreateCompanion(q->core.pDev, src, &props, &desc);
         }
         if (SUCCEEDED(hr)) {
-            src->ResidencyOnlyAlloc = FALSE;
+            src->km.ResidencyOnlyAlloc = FALSE;
         } else if (hr == E_INVALIDARG || hr == E_NOTIMPL) {
-            src->CompanionFailed = TRUE;
+            src->km.CompanionFailed = TRUE;
             npt_log("present: no companion for source %llux%u fmt=%d "
                     "dim=%d mips=%u array=%u samples=%u layout=%d; it "
                     "presents nothing", (unsigned long long)desc.Width,
@@ -512,10 +512,10 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
     /* A residency placeholder names no memory, and the kernel driver refuses
      * to present it: such a surface presents nothing, as before it had one. */
     pOut->hSrcAllocation =
-        src && !src->ResidencyOnlyAlloc ? src->hKMAllocation : 0;
+        src && !src->km.ResidencyOnlyAlloc ? src->km.hKMAllocation : 0;
     pOut->hDstAllocation =
-        dst && !dst->ResidencyOnlyAlloc ? dst->hKMAllocation : 0;
-    pOut->hContext       = q->hKMContext;
+        dst && !dst->km.ResidencyOnlyAlloc ? dst->km.hKMAllocation : 0;
+    pOut->hContext       = q->km.hKMContext;
     pOut->AddedGpuWork   = FALSE;
     pOut->BackBufferMultiplicity = 1;
 
@@ -535,11 +535,11 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      * carries the frame's writes (a D3D11On12 swapchain records its clear,
      * update and draw there) would show the previous frame. */
     const BOOL blt = pArgs->Flags.Blt ? TRUE : FALSE;
-    if (src && src->pCompanion && src->pResource) {
+    if (src && src->km.pCompanion && src->core.pResource) {
         if (blt && l && l->pList && !l->AwaitingReset) {
             t12RecordCompanionFill(l->pList, src);
             pOut->AddedGpuWork = TRUE;
-        } else if (q->pQueue) {
+        } else if (q->core.pQueue) {
             t12PresentCompanionCopy(q, src);
             /* A blt present's copy went to the host queue directly, past
              * the gate ExecuteCommandLists would have submitted behind it;
@@ -547,13 +547,13 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
              * Without a gate nothing parks the kernel present, so wait on
              * the CPU for the drain value already signalled behind the copy
              * instead. */
-            if (blt && !triton12QueueGate(q) && q->pDrainFence &&
-                !t12PollDrain(q, t12Load64(&q->DrainVisible), 1000))
+            if (blt && !triton12QueueGate(q) && q->km.pDrainFence &&
+                !t12PollDrain(q, t12Load64(&q->km.DrainVisible), 1000))
                 npt_log("present: blt copy not done after 1s (v=%llu "
                         "done=%llu); presenting anyway",
-                        (unsigned long long)t12Load64(&q->DrainVisible),
+                        (unsigned long long)t12Load64(&q->km.DrainVisible),
                         (unsigned long long)
-                            ID3D12Fence_GetCompletedValue(q->pDrainFence));
+                            ID3D12Fence_GetCompletedValue(q->km.pDrainFence));
         }
     }
 
@@ -571,20 +571,20 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      * given.  This thread does not wait.  Only where the gate cannot be had
      * does it wait here for the drain value, with a bound, so that a lost
      * completion is a late frame and not a hung present. */
-    if (!blt && q->pQueue && q->pDrainFence) {
+    if (!blt && q->core.pQueue && q->km.pDrainFence) {
         if (!triton12QueueGate(q) &&
-            !t12PollDrain(q, t12Load64(&q->DrainVisible), 1000))
+            !t12PollDrain(q, t12Load64(&q->km.DrainVisible), 1000))
             npt_log("present: flip frame not done after 1s (v=%llu "
                     "done=%llu); presenting anyway",
-                    (unsigned long long)t12Load64(&q->DrainVisible),
+                    (unsigned long long)t12Load64(&q->km.DrainVisible),
                     (unsigned long long)
-                        ID3D12Fence_GetCompletedValue(q->pDrainFence));
+                        ID3D12Fence_GetCompletedValue(q->km.pDrainFence));
     }
     if (n <= 8 || (n & 255) == 0)
         TR_LOG("12.Present #%ld: src=0x%x dst=0x%x ctx=%p surfaces=%u "
                "flipInterval=%d", (long)n,
-               src ? src->hKMAllocation : 0, dst ? dst->hKMAllocation : 0,
-               q->hKMContext, pArgs->SurfacesToPresent,
+               src ? src->km.hKMAllocation : 0, dst ? dst->km.hKMAllocation : 0,
+               q->km.hKMContext, pArgs->SurfacesToPresent,
                (int)pArgs->FlipInterval);
 }
 
@@ -616,10 +616,10 @@ t12Present0051(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
         pContexts->BroadcastContextCount = 0;
     }
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
-    if (pHwQueues && q && q->HasHwQueue) {
+    if (pHwQueues && q && q->km.HasHwQueue) {
         /* The count is of all queues, this one included (the context
          * count above is of the others). */
-        pHwQueues->hHwQueues[0] = (HANDLE)q->HwQueue.hw.d3d;
+        pHwQueues->hHwQueues[0] = (HANDLE)q->km.HwQueue.hw.d3d;
         pHwQueues->BroadcastQueueCount = 1;
     }
 }

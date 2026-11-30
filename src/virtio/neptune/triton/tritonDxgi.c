@@ -28,21 +28,21 @@
 static BOOL
 tritonPresentEnsureFenceLocked(PTRITON_DEVICE pD)
 {
-   if (pD->presentFenceReady)    return TRUE;
-   if (pD->presentFenceDisabled) return FALSE;
-   pD->presentFenceDisabled = TRUE;   /* pessimistic; cleared only on full success */
+   if (pD->km.presentFenceReady)    return TRUE;
+   if (pD->km.presentFenceDisabled) return FALSE;
+   pD->km.presentFenceDisabled = TRUE;   /* pessimistic; cleared only on full success */
 
    ID3D11Fence *pFence = NULL;
-   HRESULT hr = ID3D11Device5_CreateFence(pD->pDev, 0, D3D11_FENCE_FLAG_NONE,
+   HRESULT hr = ID3D11Device5_CreateFence(pD->core.pDev, 0, D3D11_FENCE_FLAG_NONE,
                                           &IID_ID3D11Fence, (void **)&pFence);
    if (FAILED(hr) || !pFence) {
       TR_LOG("present-fence: CreateFence 0x%08lx; unfenced present", (unsigned long)hr);
       return FALSE;
    }
-   pD->pPresentFence        = pFence;
-   pD->presentFenceValue    = 0;
-   pD->presentFenceDisabled = FALSE;
-   pD->presentFenceReady    = TRUE;
+   pD->km.pPresentFence        = pFence;
+   pD->km.presentFenceValue    = 0;
+   pD->km.presentFenceDisabled = FALSE;
+   pD->km.presentFenceReady    = TRUE;
    TR_LOG("present-fence: armed (async GPU-gated flips)");
    return TRUE;
 }
@@ -53,15 +53,15 @@ tritonPresentEnsureFenceLocked(PTRITON_DEVICE pD)
 static void
 tritonPresentLock(PTRITON_DEVICE pD)
 {
-   if (pD->presentLockInit)
-      EnterCriticalSection(&pD->presentLock);
+   if (pD->km.presentLockInit)
+      EnterCriticalSection(&pD->km.presentLock);
 }
 
 static void
 tritonPresentUnlock(PTRITON_DEVICE pD)
 {
-   if (pD->presentLockInit)
-      LeaveCriticalSection(&pD->presentLock);
+   if (pD->km.presentLockInit)
+      LeaveCriticalSection(&pD->km.presentLock);
 }
 
 /* Flush the frame to the host and order the present behind its completion.
@@ -93,7 +93,7 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
 static void
 tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
 {
-   if (!pD->pCtx)
+   if (!pD->core.pCtx)
       return;
 
    ID3D11Fence *pFence = NULL;
@@ -104,17 +104,17 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
 
    tritonPresentLock(pD);
    if (arm && tritonPresentEnsureFenceLocked(pD)) {
-      v = ++pD->presentFenceValue;
-      if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->pCtx, pD->pPresentFence, v))) {
+      v = ++pD->km.presentFenceValue;
+      if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->core.pCtx, pD->km.pPresentFence, v))) {
          /* Keep the fence alive across the unlocked wait: teardown releases
           * the device's reference under presentLock. */
-         pFence = pD->pPresentFence;
+         pFence = pD->km.pPresentFence;
          ID3D11Fence_AddRef(pFence);
       }
    }
-   ID3D11DeviceContext4_Flush(pD->pCtx);
-   if (pFence && pD->hKMContext && !pD->presentSyncDisabled) {
-      queued = tritonSharedBridgeFenceSync(pD->pDev, pFence, v, &sync,
+   ID3D11DeviceContext4_Flush(pD->core.pCtx);
+   if (pFence && pD->km.hKMContext && !pD->km.presentSyncDisabled) {
+      queued = tritonSharedBridgeFenceSync(pD->core.pDev, pFence, v, &sync,
                                            &syncValue);
    }
    tritonPresentUnlock(pD);
@@ -124,13 +124,13 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
 
    if (queued) {
       const struct wddm_exec_context_virtual ctx = {
-         .d3d = (uintptr_t)pD->hKMContext,
+         .d3d = (uintptr_t)pD->km.hKMContext,
       };
       const D3DKMT_HANDLE hSync = sync;
-      EnterCriticalSection(&pD->kmCtxLock);
-      NTSTATUS status = wddm_wait_syncs_from_gpu(pD->Km.pWddm, &ctx, 1, &hSync,
-                                                 &syncValue);
-      LeaveCriticalSection(&pD->kmCtxLock);
+      EnterCriticalSection(&pD->km.kmCtxLock);
+      NTSTATUS status = wddm_wait_syncs_from_gpu(pD->km.Km.pWddm, &ctx, 1,
+                                                 &hSync, &syncValue);
+      LeaveCriticalSection(&pD->km.kmCtxLock);
       if (NT_SUCCESS(status)) {
          ID3D11Fence_Release(pFence);
          /* Nothing else keeps this thread from running ahead of the GPU:
@@ -139,11 +139,11 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
           * synchronous call or to the frame which will be shown.  Wait for
           * the frame which is the pacing depth back (TRITON_PRESENT_MAX_AHEAD
           * in triton.h); past the deadline go on, as below. */
-         UINT64 ahead = pD->lastFlipChainLength;
+         UINT64 ahead = pD->km.lastFlipChainLength;
          if (ahead == 0 || ahead > TRITON_PRESENT_MAX_AHEAD)
             ahead = TRITON_PRESENT_MAX_AHEAD;
          if (syncValue > ahead &&
-             !tritonSharedBridgeFenceSyncWait(pD->pDev, syncValue - ahead,
+             !tritonSharedBridgeFenceSyncWait(pD->core.pDev, syncValue - ahead,
                                               TRITON_PRESENT_DEADLINE_MS)) {
             static LONG paN;
             LONG n = InterlockedIncrement(&paN);
@@ -154,7 +154,7 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
          return;
       }
       /* The kernel fence is still signalled, nothing waits for it. */
-      pD->presentSyncDisabled = TRUE;
+      pD->km.presentSyncDisabled = TRUE;
       TR_LOG("present-fence: the present context can not wait (0x%08lx); "
              "waiting here from now on", (unsigned long)status);
    }
@@ -189,11 +189,11 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm)
 static HRESULT
 tritonPresentSubmitCb(PTRITON_DEVICE pD, DXGIDDICB_PRESENT *cb)
 {
-   if (!pD->presentLockInit)
-      return pD->pfnPresentCb(pD->hRTDevice.handle, cb);
-   EnterCriticalSection(&pD->kmCtxLock);
-   HRESULT hr = pD->pfnPresentCb(pD->hRTDevice.handle, cb);
-   LeaveCriticalSection(&pD->kmCtxLock);
+   if (!pD->km.presentLockInit)
+      return pD->km.pfnPresentCb(pD->core.hRTDevice.handle, cb);
+   EnterCriticalSection(&pD->km.kmCtxLock);
+   HRESULT hr = pD->km.pfnPresentCb(pD->core.hRTDevice.handle, cb);
+   LeaveCriticalSection(&pD->km.kmCtxLock);
    return hr;
 }
 
@@ -206,7 +206,7 @@ tritonPresentSubmitCb(PTRITON_DEVICE pD, DXGIDDICB_PRESENT *cb)
  * re-enters the Destroy* DDIs on this thread, so no Triton lock may be
  * held. */
 static void
-tritonPresentAmortize(PTRITON_DEVICE pD)
+tritonPresentAmortize(TRITON_DEVICE_CORE *pD)
 {
    pD->pUMCallbacks->pfnPerformAmortizedProcessingCb(pD->hRTCoreLayer);
 }
@@ -224,11 +224,11 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
 
    if (!pD || !src) return E_INVALIDARG;
    /* The host worker is gone: DXGI hands the app DEVICE_REMOVED. */
-   if (npt_device_lost(pD->pNptDevice))
+   if (npt_device_lost(pD->km.pNptDevice))
       return D3DDDIERR_DEVICEREMOVED;
    /* Pin the device for the whole present (see presentInFlight in triton.h). */
-   InterlockedIncrement(&pD->presentInFlight);
-   if (!pD->hKMContext || !src->hKMAllocation) {
+   InterlockedIncrement(&pD->km.presentInFlight);
+   if (!pD->km.hKMContext || !src->km.hKMAllocation) {
       /* Presents must not be dropped silently in steady state; a burst
        * here means a device lost its kernel context or an allocation-less
        * surface is being presented. */
@@ -236,8 +236,8 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
       LONG n = InterlockedIncrement(&dropCount);
       if (n == 1 || (n & 1023) == 0)
          TR_LOG("Present dropped #%ld (kmalloc=0x%x %ux%u)",
-                n, src->hKMAllocation, src->Width, src->Height);
-      InterlockedDecrement(&pD->presentInFlight);
+                n, src->km.hKMAllocation, src->core.Width, src->core.Height);
+      InterlockedDecrement(&pD->km.presentInFlight);
       return S_OK;
    }
    /* Nothing host-side flushes the producing context on present: the
@@ -246,9 +246,9 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
     * consumer would composite stale or initial-zero contents.  Flush, and
     * queue the present behind the frame's completion on the GPU: see
     * tritonPresentFlushAndGate. */
-   if (src->pPresentCompanion) {
+   if (src->km.pPresentCompanion) {
       tritonPresentLock(pD);
-      tritonResourceSyncPresentCompanion(pD, src);
+      tritonResourceSyncPresentCompanion(&pD->core, src);
       tritonPresentUnlock(pD);
    }
    tritonPresentFlushAndGate(pD, TRUE /* arm */);
@@ -261,12 +261,12 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
     *   pDXGIContext    runtime cookie threaded through unchanged. */
    DXGIDDICB_PRESENT cb;
    memset(&cb, 0, sizeof(cb));
-   cb.hSrcAllocation = src->hKMAllocation;
-   cb.hDstAllocation = dst ? dst->hKMAllocation : 0;
+   cb.hSrcAllocation = src->km.hKMAllocation;
+   cb.hDstAllocation = dst ? dst->km.hKMAllocation : 0;
    cb.pDXGIContext   = pArgs->pDXGIContext;
-   cb.hContext       = pD->hKMContext;
+   cb.hContext       = pD->km.hKMContext;
    HRESULT hr = tritonPresentSubmitCb(pD, &cb);
-   InterlockedDecrement(&pD->presentInFlight);
+   InterlockedDecrement(&pD->km.presentInFlight);
    return hr;
 }
 
@@ -298,13 +298,13 @@ tritonDxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *pArgs)
    PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(uintptr_t)pArgs->hResource;
    if (!pD || !r)
       return E_INVALIDARG;
-   if (!r->hKMAllocation)
+   if (!r->km.hKMAllocation)
       return E_INVALIDARG;
 
    D3DDDICB_SETDISPLAYMODE cb;
    memset(&cb, 0, sizeof(cb));
-   cb.hPrimaryAllocation = r->hKMAllocation;
-   return pD->KTCallbacks.pfnSetDisplayModeCb(pD->hRTDevice.handle, &cb);
+   cb.hPrimaryAllocation = r->km.hKMAllocation;
+   return pD->km.KTCallbacks.pfnSetDisplayModeCb(pD->core.hRTDevice.handle, &cb);
 }
 
 static HRESULT APIENTRY
@@ -328,9 +328,9 @@ tritonDxgiQueryResourceResidency(DXGI_DDI_ARG_QUERYRESOURCERESIDENCY *pArgs)
       const PTRITON_RESOURCE r = pArgs->pResources
          ? (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i] : NULL;
       pArgs->pStatus[i] = DXGI_DDI_RESIDENCY_FULLY_RESIDENT;
-      if (!r || !r->hKMAllocation)
+      if (!r || !r->km.hKMAllocation)
          continue;
-      D3DKMT_HANDLE alloc = r->hKMAllocation;
+      D3DKMT_HANDLE alloc = r->km.hKMAllocation;
       D3DDDI_RESIDENCYSTATUS status = D3DDDI_RESIDENCYSTATUS_RESIDENTINGPUMEMORY;
       D3DDDICB_QUERYRESIDENCY q;
       memset(&q, 0, sizeof(q));
@@ -338,7 +338,7 @@ tritonDxgiQueryResourceResidency(DXGI_DDI_ARG_QUERYRESOURCERESIDENCY *pArgs)
       q.HandleList       = &alloc;
       q.pResidencyStatus = &status;
       const HRESULT hr =
-         pD->KTCallbacks.pfnQueryResidencyCb(pD->hRTDevice.handle, &q);
+         pD->km.KTCallbacks.pfnQueryResidencyCb(pD->core.hRTDevice.handle, &q);
       if (FAILED(hr))
          return hr;
       switch (status) {
@@ -368,7 +368,7 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
 
    for (i = 0; i < n; ++i) {
       PTRITON_RESOURCE r = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i];
-      if (!r || !r->pResource) {
+      if (!r || !r->core.pResource) {
          TR_LOG("RotateResourceIdentities: buffer %u has no backing; "
                 "flip chain left unrotated", i);
          return S_OK;
@@ -384,10 +384,10 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
     * take the full GPU wait and never consult this. */
    {
       PTRITON_RESOURCE r0 = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[0];
-      if (r0->IsPresentable && pD->lastFlipChainLength != n) {
+      if (r0->km.IsPresentable && pD->km.lastFlipChainLength != n) {
          TR_LOG("RotateResourceIdentities: presentable flip chain length %u (%ux%u)",
-                n, r0->Width, r0->Height);
-         pD->lastFlipChainLength = n;
+                n, r0->core.Width, r0->core.Height);
+         pD->km.lastFlipChainLength = n;
       }
    }
 
@@ -402,48 +402,48 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
     * allocations by. */
    {
       PTRITON_RESOURCE r0 = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[0];
-      ID3D11Resource *tmpRes    = r0->pResource;
-      ID3D11Resource *tmpComp   = r0->pPresentCompanion;
-      D3DKMT_HANDLE   tmpAlloc  = r0->hKMAllocation;
-      BOOL            tmpShared = r0->IsShared;
+      ID3D11Resource *tmpRes    = r0->core.pResource;
+      ID3D11Resource *tmpComp   = r0->km.pPresentCompanion;
+      D3DKMT_HANDLE   tmpAlloc  = r0->km.hKMAllocation;
+      BOOL            tmpShared = r0->km.IsShared;
       for (i = 0; i + 1 < n; ++i) {
          PTRITON_RESOURCE a = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i];
          PTRITON_RESOURCE b = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i + 1];
-         a->pResource     = b->pResource;
-         a->pPresentCompanion = b->pPresentCompanion;
-         a->hKMAllocation = b->hKMAllocation;
-         a->IsShared      = b->IsShared;
+         a->core.pResource     = b->core.pResource;
+         a->km.pPresentCompanion = b->km.pPresentCompanion;
+         a->km.hKMAllocation = b->km.hKMAllocation;
+         a->km.IsShared      = b->km.IsShared;
       }
       {
          PTRITON_RESOURCE last =
             (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[n - 1];
-         last->pResource     = tmpRes;
-         last->pPresentCompanion = tmpComp;
-         last->hKMAllocation = tmpAlloc;
-         last->IsShared      = tmpShared;
+         last->core.pResource     = tmpRes;
+         last->km.pPresentCompanion = tmpComp;
+         last->km.hKMAllocation = tmpAlloc;
+         last->km.IsShared      = tmpShared;
       }
    }
 
    /* Host views wrapping these resources still target the pre-rotation
     * textures; rebuild them in place. */
    for (i = 0; i < n; ++i)
-      tritonResourceRecreateViews(pD,
+      tritonResourceRecreateViews(&pD->core,
          (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i]);
 
    /* Have the runtime replay current bindings through the DDI so the
     * host context picks up the recreated views ("the driver might be
     * required to reapply currently bound views" — MSDN). */
    {
-      const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->pUMCallbacks;
+      const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->core.pUMCallbacks;
       const UINT srvs = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
-      cb->pfnStateVsSrvCb(pD->hRTCoreLayer, 0, srvs);
-      cb->pfnStateGsSrvCb(pD->hRTCoreLayer, 0, srvs);
-      cb->pfnStatePsSrvCb(pD->hRTCoreLayer, 0, srvs);
-      cb->pfnStateHsSrvCb(pD->hRTCoreLayer, 0, srvs);
-      cb->pfnStateDsSrvCb(pD->hRTCoreLayer, 0, srvs);
-      cb->pfnStateCsSrvCb(pD->hRTCoreLayer, 0, srvs);
-      cb->pfnStateCsUavCb(pD->hRTCoreLayer, 0, D3D11_1_UAV_SLOT_COUNT);
-      cb->pfnStateOmRenderTargetsCb(pD->hRTCoreLayer);
+      cb->pfnStateVsSrvCb(pD->core.hRTCoreLayer, 0, srvs);
+      cb->pfnStateGsSrvCb(pD->core.hRTCoreLayer, 0, srvs);
+      cb->pfnStatePsSrvCb(pD->core.hRTCoreLayer, 0, srvs);
+      cb->pfnStateHsSrvCb(pD->core.hRTCoreLayer, 0, srvs);
+      cb->pfnStateDsSrvCb(pD->core.hRTCoreLayer, 0, srvs);
+      cb->pfnStateCsSrvCb(pD->core.hRTCoreLayer, 0, srvs);
+      cb->pfnStateCsUavCb(pD->core.hRTCoreLayer, 0, D3D11_1_UAV_SLOT_COUNT);
+      cb->pfnStateOmRenderTargetsCb(pD->core.hRTCoreLayer);
    }
    return S_OK;
 }
@@ -455,25 +455,25 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
 static BOOL
 tritonBlitEnsureLocked(PTRITON_DEVICE pD)
 {
-   if (pD->pBlitVS && pD->pBlitPS && pD->pBlitSampler && pD->pBlitCB)
+   if (pD->km.pBlitVS && pD->km.pBlitPS && pD->km.pBlitSampler && pD->km.pBlitCB)
       return TRUE;
-   if (pD->blitInitFailed)
+   if (pD->km.blitInitFailed)
       return FALSE;
-   pD->blitInitFailed = TRUE;
+   pD->km.blitInitFailed = TRUE;
 
-   HRESULT hr = ID3D11Device5_CreateVertexShader(pD->pDev,
+   HRESULT hr = ID3D11Device5_CreateVertexShader(pD->core.pDev,
                                                  g_tritonBlitVS,
                                                  sizeof(g_tritonBlitVS),
-                                                 NULL, &pD->pBlitVS);
-   if (FAILED(hr) || !pD->pBlitVS) {
+                                                 NULL, &pD->km.pBlitVS);
+   if (FAILED(hr) || !pD->km.pBlitVS) {
       TR_LOG("blit: CreateVertexShader failed 0x%08lx", hr);
       return FALSE;
    }
-   hr = ID3D11Device5_CreatePixelShader(pD->pDev,
+   hr = ID3D11Device5_CreatePixelShader(pD->core.pDev,
                                         g_tritonBlitPS,
                                         sizeof(g_tritonBlitPS),
-                                        NULL, &pD->pBlitPS);
-   if (FAILED(hr) || !pD->pBlitPS) {
+                                        NULL, &pD->km.pBlitPS);
+   if (FAILED(hr) || !pD->km.pBlitPS) {
       TR_LOG("blit: CreatePixelShader failed 0x%08lx", hr);
       return FALSE;
    }
@@ -484,8 +484,8 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
    sd.MaxLOD   = D3D11_FLOAT32_MAX;
-   hr = ID3D11Device5_CreateSamplerState(pD->pDev, &sd, &pD->pBlitSampler);
-   if (FAILED(hr) || !pD->pBlitSampler) {
+   hr = ID3D11Device5_CreateSamplerState(pD->core.pDev, &sd, &pD->km.pBlitSampler);
+   if (FAILED(hr) || !pD->km.pBlitSampler) {
       TR_LOG("blit: CreateSamplerState failed 0x%08lx", hr);
       return FALSE;
    }
@@ -494,12 +494,12 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
    bd.ByteWidth = 16;
    bd.Usage     = D3D11_USAGE_DEFAULT;
    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-   hr = ID3D11Device5_CreateBuffer(pD->pDev, &bd, NULL, &pD->pBlitCB);
-   if (FAILED(hr) || !pD->pBlitCB) {
+   hr = ID3D11Device5_CreateBuffer(pD->core.pDev, &bd, NULL, &pD->km.pBlitCB);
+   if (FAILED(hr) || !pD->km.pBlitCB) {
       TR_LOG("blit: CreateBuffer(cb) failed 0x%08lx", hr);
       return FALSE;
    }
-   pD->blitInitFailed = FALSE;
+   pD->km.blitInitFailed = FALSE;
    TR_LOG("blit: stretch/convert pipeline created");
    return TRUE;
 }
@@ -543,8 +543,8 @@ tritonBltEncodeFormat(DXGI_FORMAT srcHost, DXGI_FORMAT dstHost)
 static DXGI_FORMAT
 tritonBltHostFormat(const TRITON_RESOURCE *r)
 {
-   return r->IsPresentable
-      ? (DXGI_FORMAT)npt_shared_texture_host_format(r->Format) : r->Format;
+   return r->km.IsPresentable
+      ? (DXGI_FORMAT)npt_shared_texture_host_format(r->core.Format) : r->core.Format;
 }
 
 /* GPU stretch/convert blit: draw the source box into the dst rect through a
@@ -572,10 +572,10 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
    ID3D11RenderTargetView   *rtv = NULL;
    HRESULT hr;
 
-   const UINT srcMips  = src->MipLevels ? src->MipLevels : 1;
+   const UINT srcMips  = src->core.MipLevels ? src->core.MipLevels : 1;
    const UINT srcMip   = SrcSubresource % srcMips;
    const UINT srcSlice = SrcSubresource / srcMips;
-   const UINT dstMips  = dst->MipLevels ? dst->MipLevels : 1;
+   const UINT dstMips  = dst->core.MipLevels ? dst->core.MipLevels : 1;
    const UINT dstMip   = DstSubresource % dstMips;
    const UINT dstSlice = DstSubresource / dstMips;
 
@@ -583,13 +583,13 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
     * inherit the host texture's real format -- primaries are created with
     * a host-normalised format that can differ from dst->Format. */
    if (SrcSubresource == 0) {
-      hr = ID3D11Device5_CreateShaderResourceView(pD->pDev, src->pResource,
+      hr = ID3D11Device5_CreateShaderResourceView(pD->core.pDev, src->core.pResource,
                                                   NULL, &srv);
    } else {
       D3D11_SHADER_RESOURCE_VIEW_DESC sdc;
       memset(&sdc, 0, sizeof(sdc));
       sdc.Format = tritonBltHostFormat(src);
-      if (src->ArraySize > 1) {
+      if (src->core.ArraySize > 1) {
          sdc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
          sdc.Texture2DArray.MostDetailedMip  = srcMip;
          sdc.Texture2DArray.MipLevels        = 1;
@@ -600,7 +600,7 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
          sdc.Texture2D.MostDetailedMip = srcMip;
          sdc.Texture2D.MipLevels       = 1;
       }
-      hr = ID3D11Device5_CreateShaderResourceView(pD->pDev, src->pResource,
+      hr = ID3D11Device5_CreateShaderResourceView(pD->core.pDev, src->core.pResource,
                                                   &sdc, &srv);
    }
    if (FAILED(hr) || !srv) {
@@ -608,24 +608,24 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
       LONG n = InterlockedIncrement(&svN);
       if (n == 1 || (n & 255) == 0)
          TR_LOG("blit: CreateShaderResourceView failed 0x%08lx #%ld (fmt=%d bind=0x%x)",
-                hr, n, (int)src->Format, src->BindFlags);
+                hr, n, (int)src->core.Format, src->core.BindFlags);
       return FAILED(hr) ? hr : E_FAIL;
    }
 
    const DXGI_FORMAT dstHost = tritonBltHostFormat(dst);
    /* An sRGB view of a UNORM texture needs the mutable-format storage the
     * shared and presentable textures are created with. */
-   const DXGI_FORMAT encodeFmt = (dst->IsShared || dst->IsPresentable)
+   const DXGI_FORMAT encodeFmt = (dst->km.IsShared || dst->km.IsPresentable)
       ? tritonBltEncodeFormat(tritonBltHostFormat(src), dstHost)
       : DXGI_FORMAT_UNKNOWN;
    if (DstSubresource == 0 && encodeFmt == DXGI_FORMAT_UNKNOWN) {
-      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
+      hr = ID3D11Device5_CreateRenderTargetView(pD->core.pDev, dst->core.pResource,
                                                 NULL, &rtv);
    } else {
       D3D11_RENDER_TARGET_VIEW_DESC rdc;
       memset(&rdc, 0, sizeof(rdc));
       rdc.Format = encodeFmt != DXGI_FORMAT_UNKNOWN ? encodeFmt : dstHost;
-      if (dst->ArraySize > 1) {
+      if (dst->core.ArraySize > 1) {
          rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
          rdc.Texture2DArray.MipSlice        = dstMip;
          rdc.Texture2DArray.FirstArraySlice = dstSlice;
@@ -634,7 +634,7 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
          rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
          rdc.Texture2D.MipSlice = dstMip;
       }
-      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
+      hr = ID3D11Device5_CreateRenderTargetView(pD->core.pDev, dst->core.pResource,
                                                 &rdc, &rtv);
    }
    if (FAILED(hr) || !rtv) {
@@ -642,14 +642,14 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
       LONG n = InterlockedIncrement(&rvN);
       if (n == 1 || (n & 255) == 0)
          TR_LOG("blit: CreateRenderTargetView failed 0x%08lx #%ld (fmt=%d bind=0x%x)",
-                hr, n, (int)dst->Format, dst->BindFlags);
+                hr, n, (int)dst->core.Format, dst->core.BindFlags);
       ID3D11ShaderResourceView_Release(srv);
       return FAILED(hr) ? hr : E_FAIL;
    }
 
    /* Quad UV [0,1]^2 -> source box in normalised source-texture coords. */
-   UINT sw = src->Width  >> srcMip;  if (!sw) sw = 1;
-   UINT sh = src->Height >> srcMip;  if (!sh) sh = 1;
+   UINT sw = src->core.Width  >> srcMip;  if (!sw) sw = 1;
+   UINT sh = src->core.Height >> srcMip;  if (!sh) sh = 1;
    FLOAT consts[4];
    consts[0] = (FLOAT)(box->right - box->left) / (FLOAT)sw;
    consts[1] = (FLOAT)(box->bottom - box->top) / (FLOAT)sh;
@@ -663,8 +663,8 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
       ID3D11RenderTargetView_Release(rtv);
       return E_FAIL;
    }
-   ID3D11DeviceContext4 *c = pD->pCtx;
-   ID3D11DeviceContext4_UpdateSubresource(c, (ID3D11Resource *)pD->pBlitCB,
+   ID3D11DeviceContext4 *c = pD->core.pCtx;
+   ID3D11DeviceContext4_UpdateSubresource(c, (ID3D11Resource *)pD->km.pBlitCB,
                                           0, NULL, consts, 0, 0);
    ID3D11DeviceContext4_OMSetRenderTargets(c, 1, &rtv, NULL);
    ID3D11DeviceContext4_OMSetBlendState(c, NULL, NULL, 0xFFFFFFFFu);
@@ -682,14 +682,14 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
    }
    ID3D11DeviceContext4_IASetInputLayout(c, NULL);
    ID3D11DeviceContext4_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-   ID3D11DeviceContext4_VSSetShader(c, pD->pBlitVS, NULL, 0);
-   ID3D11DeviceContext4_PSSetShader(c, pD->pBlitPS, NULL, 0);
+   ID3D11DeviceContext4_VSSetShader(c, pD->km.pBlitVS, NULL, 0);
+   ID3D11DeviceContext4_PSSetShader(c, pD->km.pBlitPS, NULL, 0);
    ID3D11DeviceContext4_GSSetShader(c, NULL, NULL, 0);
    ID3D11DeviceContext4_HSSetShader(c, NULL, NULL, 0);
    ID3D11DeviceContext4_DSSetShader(c, NULL, NULL, 0);
    ID3D11DeviceContext4_PSSetShaderResources(c, 0, 1, &srv);
-   ID3D11DeviceContext4_PSSetSamplers(c, 0, 1, &pD->pBlitSampler);
-   ID3D11DeviceContext4_PSSetConstantBuffers(c, 0, 1, &pD->pBlitCB);
+   ID3D11DeviceContext4_PSSetSamplers(c, 0, 1, &pD->km.pBlitSampler);
+   ID3D11DeviceContext4_PSSetConstantBuffers(c, 0, 1, &pD->km.pBlitCB);
    ID3D11DeviceContext4_Draw(c, 3, 0);
    {
       /* Unbind our views before the runtime replays app state, so the
@@ -707,22 +707,22 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
 
    /* Have the runtime replay the app's bindings for everything touched. */
    {
-      const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->pUMCallbacks;
-      cb->pfnStateOmRenderTargetsCb(pD->hRTCoreLayer);
-      cb->pfnStateOmBlendStateCb(pD->hRTCoreLayer);
-      cb->pfnStateOmDepthStateCb(pD->hRTCoreLayer);
-      cb->pfnStateRsRastStateCb(pD->hRTCoreLayer);
-      cb->pfnStateRsViewportsCb(pD->hRTCoreLayer);
-      cb->pfnStateIaInputLayoutCb(pD->hRTCoreLayer);
-      cb->pfnStateIaPrimitiveTopologyCb(pD->hRTCoreLayer);
-      cb->pfnStateVsShaderCb(pD->hRTCoreLayer);
-      cb->pfnStatePsShaderCb(pD->hRTCoreLayer);
-      cb->pfnStateGsShaderCb(pD->hRTCoreLayer);
-      cb->pfnStateHsShaderCb(pD->hRTCoreLayer);
-      cb->pfnStateDsShaderCb(pD->hRTCoreLayer);
-      cb->pfnStatePsSrvCb(pD->hRTCoreLayer, 0, 1);
-      cb->pfnStatePsSamplerCb(pD->hRTCoreLayer, 0, 1);
-      cb->pfnStatePsConstBufCb(pD->hRTCoreLayer, 0, 1);
+      const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->core.pUMCallbacks;
+      cb->pfnStateOmRenderTargetsCb(pD->core.hRTCoreLayer);
+      cb->pfnStateOmBlendStateCb(pD->core.hRTCoreLayer);
+      cb->pfnStateOmDepthStateCb(pD->core.hRTCoreLayer);
+      cb->pfnStateRsRastStateCb(pD->core.hRTCoreLayer);
+      cb->pfnStateRsViewportsCb(pD->core.hRTCoreLayer);
+      cb->pfnStateIaInputLayoutCb(pD->core.hRTCoreLayer);
+      cb->pfnStateIaPrimitiveTopologyCb(pD->core.hRTCoreLayer);
+      cb->pfnStateVsShaderCb(pD->core.hRTCoreLayer);
+      cb->pfnStatePsShaderCb(pD->core.hRTCoreLayer);
+      cb->pfnStateGsShaderCb(pD->core.hRTCoreLayer);
+      cb->pfnStateHsShaderCb(pD->core.hRTCoreLayer);
+      cb->pfnStateDsShaderCb(pD->core.hRTCoreLayer);
+      cb->pfnStatePsSrvCb(pD->core.hRTCoreLayer, 0, 1);
+      cb->pfnStatePsSamplerCb(pD->core.hRTCoreLayer, 0, 1);
+      cb->pfnStatePsConstBufCb(pD->core.hRTCoreLayer, 0, 1);
    }
    return S_OK;
 }
@@ -731,9 +731,9 @@ tritonDxgiBltStretch(PTRITON_DEVICE pD,
 static void
 tritonDxgiSubresourceExtent(PTRITON_RESOURCE r, UINT Subresource, UINT *pW, UINT *pH)
 {
-   const UINT mip = Subresource % (r->MipLevels ? r->MipLevels : 1);
-   *pW = r->Width  >> mip ? r->Width  >> mip : 1;
-   *pH = r->Height >> mip ? r->Height >> mip : 1;
+   const UINT mip = Subresource % (r->core.MipLevels ? r->core.MipLevels : 1);
+   *pW = r->core.Width  >> mip ? r->core.Width  >> mip : 1;
+   *pH = r->core.Height >> mip ? r->core.Height >> mip : 1;
 }
 
 /* Shared body for Blt and Blt1.  Blt has no explicit source rectangle
@@ -749,7 +749,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    PTRITON_DEVICE   pD  = (PTRITON_DEVICE)(uintptr_t)hDevice;
    PTRITON_RESOURCE dst = (PTRITON_RESOURCE)(uintptr_t)hDst;
    PTRITON_RESOURCE src = (PTRITON_RESOURCE)(uintptr_t)hSrc;
-   if (!pD || !pD->pCtx || !dst || !src || !dst->pResource || !src->pResource)
+   if (!pD || !pD->core.pCtx || !dst || !src || !dst->core.pResource || !src->core.pResource)
       return E_INVALIDARG;
 
    /* Keep both rectangles inside their subresources: an inverted or
@@ -770,19 +770,19 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    /* Pin the device for the whole blt (see presentInFlight in triton.h): this
     * runs on the DXGI DDI alongside the present threads, and drives the same
     * immediate context DestroyDevice releases. */
-   InterlockedIncrement(&pD->presentInFlight);
+   InterlockedIncrement(&pD->km.presentInFlight);
 
    /* MSAA resolve blt. */
    if (Flags.Resolve) {
       tritonPresentLock(pD);
-      ID3D11DeviceContext4_ResolveSubresource(pD->pCtx,
-                                              dst->pResource, DstSubresource,
-                                              src->pResource, SrcSubresource,
-                                              (DXGI_FORMAT)dst->Format);
+      ID3D11DeviceContext4_ResolveSubresource(pD->core.pCtx,
+                                              dst->core.pResource, DstSubresource,
+                                              src->core.pResource, SrcSubresource,
+                                              (DXGI_FORMAT)dst->core.Format);
       tritonPresentUnlock(pD);
       if (Flags.Present)
          tritonPresentFlushAndGate(pD, FALSE /* arm */);
-      InterlockedDecrement(&pD->presentInFlight);
+      InterlockedDecrement(&pD->km.presentInFlight);
       return S_OK;
    }
 
@@ -809,9 +809,9 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
       const BOOL needStretch = Flags.Stretch || Flags.Convert ||
                                (dstW && bw != dstW) ||
                                (dstH && bh != dstH) ||
-                               src->Format != dst->Format;
+                               src->core.Format != dst->core.Format;
       if (needStretch && dstW && dstH && bw && bh &&
-          src->SampleDesc.Count <= 1 && dst->SampleDesc.Count <= 1) {
+          src->core.SampleDesc.Count <= 1 && dst->core.SampleDesc.Count <= 1) {
          HRESULT shr = tritonDxgiBltStretch(pD, dst, DstSubresource,
                                             DstLeft, DstTop,
                                             DstRight, DstBottom,
@@ -819,7 +819,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
          if (SUCCEEDED(shr)) {
             if (Flags.Present)
                tritonPresentFlushAndGate(pD, FALSE /* arm */);
-            InterlockedDecrement(&pD->presentInFlight);
+            InterlockedDecrement(&pD->km.presentInFlight);
             return S_OK;
          }
          /* Fall through to the clamped copy as a last resort. */
@@ -849,17 +849,17 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
       if (box.bottom - box.top > dh - DstTop)
          box.bottom = box.top + (dh - DstTop);
       tritonPresentLock(pD);
-      ID3D11DeviceContext4_CopySubresourceRegion(pD->pCtx,
-                                                 dst->pResource, DstSubresource,
+      ID3D11DeviceContext4_CopySubresourceRegion(pD->core.pCtx,
+                                                 dst->core.pResource, DstSubresource,
                                                  DstLeft, DstTop, 0,
-                                                 src->pResource, SrcSubresource,
+                                                 src->core.pResource, SrcSubresource,
                                                  &box);
       tritonPresentUnlock(pD);
    }
    /* A presentation blt is the present: nothing later submits it. */
    if (Flags.Present)
       tritonPresentFlushAndGate(pD, FALSE /* arm */);
-   InterlockedDecrement(&pD->presentInFlight);
+   InterlockedDecrement(&pD->km.presentInFlight);
    return S_OK;
 }
 
@@ -968,38 +968,38 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
    if (!src) return E_INVALIDARG;
    /* The host worker is gone: DXGI hands the app DEVICE_REMOVED (as
     * tritonDxgiPresent; flip-model swap chains present through here). */
-   if (npt_device_lost(pD->pNptDevice))
+   if (npt_device_lost(pD->km.pNptDevice))
       return D3DDDIERR_DEVICEREMOVED;
-   InterlockedIncrement(&pD->presentInFlight);   /* see tritonDxgiPresent */
-   if (!pD->hKMContext || !src->hKMAllocation) {
+   InterlockedIncrement(&pD->km.presentInFlight);   /* see tritonDxgiPresent */
+   if (!pD->km.hKMContext || !src->km.hKMAllocation) {
       static LONG dropCount1;
       LONG n = InterlockedIncrement(&dropCount1);
       if (n == 1 || (n & 1023) == 0)
          TR_LOG("Present1 dropped #%ld (kmalloc=0x%x %ux%u)",
-                n, src->hKMAllocation, src->Width, src->Height);
-      InterlockedDecrement(&pD->presentInFlight);
+                n, src->km.hKMAllocation, src->core.Width, src->core.Height);
+      InterlockedDecrement(&pD->km.presentInFlight);
       return S_OK;
    }
    /* See tritonDxgiPresent: the frame must be submitted or it never reaches
     * the shared dmabuf.  Arm always -- the KMD's flip gate is keyed on the
     * token the arm submits; wait only for composited (non-primary)
     * surfaces. */
-   if (src->pPresentCompanion) {
+   if (src->km.pPresentCompanion) {
       tritonPresentLock(pD);
-      tritonResourceSyncPresentCompanion(pD, src);
+      tritonResourceSyncPresentCompanion(&pD->core, src);
       tritonPresentUnlock(pD);
    }
    tritonPresentFlushAndGate(pD, TRUE /* arm */);
 
    DXGIDDICB_PRESENT cb;
    memset(&cb, 0, sizeof(cb));
-   cb.hSrcAllocation = src->hKMAllocation;
-   cb.hDstAllocation = dst ? dst->hKMAllocation : 0;
+   cb.hSrcAllocation = src->km.hKMAllocation;
+   cb.hDstAllocation = dst ? dst->km.hKMAllocation : 0;
    cb.pDXGIContext   = pArgs->pDXGIContext;
-   cb.hContext       = pD->hKMContext;
+   cb.hContext       = pD->km.hKMContext;
    HRESULT hr = tritonPresentSubmitCb(pD, &cb);
-   tritonPresentAmortize(pD);
-   InterlockedDecrement(&pD->presentInFlight);
+   tritonPresentAmortize(&pD->core);
+   InterlockedDecrement(&pD->km.presentInFlight);
    return hr;
 }
 
@@ -1154,7 +1154,7 @@ tritonInstallDXGIFuncs(PTRITON_DEVICE pD,
     * (with the kernel context) to submit the flip/blit to dxgkrnl, which
     * drives the KMD's scanout. The base callbacks pointer is an IN field
     * the runtime asks us to retain (dxgiddi.h DXGI_DDI_BASE_ARGS). */
-   pD->pfnPresentCb = pArgs->DXGIBaseDDI.pDXGIBaseCallbacks->pfnPresentCb;
+   pD->km.pfnPresentCb = pArgs->DXGIBaseDDI.pDXGIBaseCallbacks->pfnPresentCb;
 
    /* Pick the tier matching the runtime-requested DDI interface.  The
     * SDK overlays the version-specific pointers as a union inside

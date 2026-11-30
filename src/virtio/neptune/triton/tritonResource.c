@@ -18,7 +18,7 @@
 
 /* tritonQuery.c; the DDI table in tritonDDI.c carries the same prototype. */
 void APIENTRY tritonCheckFormatSupport(D3D10DDI_HDEVICE, DXGI_FORMAT, UINT *);
-BOOL tritonFormatCreatable(PTRITON_DEVICE pD, DXGI_FORMAT Format);
+BOOL tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format);
 
 
 
@@ -69,13 +69,13 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     const BOOL primary = pPrimary != NULL;
     TRITON_KM_SHARED_DESC d;
     memset(&d, 0, sizeof(d));
-    d.Width          = r->Width;
-    d.Height         = r->Height;
+    d.Width          = r->core.Width;
+    d.Height         = r->core.Height;
     d.Format         = hostFmt;
-    if (pTex == r->pResource) {
-        d.MipLevels   = r->MipLevels;
-        d.ArraySize   = r->ArraySize;
-        d.SampleCount = r->SampleDesc.Count;
+    if (pTex == r->core.pResource) {
+        d.MipLevels   = r->core.MipLevels;
+        d.ArraySize   = r->core.ArraySize;
+        d.SampleCount = r->core.SampleDesc.Count;
     }
     d.Is2D           = TRUE;
     d.Usage          = d3d11Usage;
@@ -104,19 +104,19 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     memset(&cb, 0, sizeof(cb));
     cb.pPrivateDriverData    = &resPriv;
     cb.PrivateDriverDataSize = sizeof(resPriv);
-    cb.hResource        = r->hRTResource.handle;
+    cb.hResource        = r->core.hRTResource.handle;
     cb.NumAllocations   = 1;
     cb.pAllocationInfo2 = &ai;
 
-    HRESULT hr = pD->KTCallbacks.pfnAllocateCb(pD->hRTDevice.handle, &cb);
+    HRESULT hr = pD->km.KTCallbacks.pfnAllocateCb(pD->core.hRTDevice.handle, &cb);
     if (FAILED(hr) || !ai.hAllocation) {
         TR_LOG("shared: pfnAllocateCb failed hr=0x%08lx", hr);
         return FALSE;
     }
-    r->hKMAllocation = ai.hAllocation;
-    r->AllocMinted   = TRUE;
-    r->IsShared      = pTex == r->pResource;
-    tritonKmRequestResidency(&pD->Km, ai.hAllocation);
+    r->km.hKMAllocation = ai.hAllocation;
+    r->km.AllocMinted   = TRUE;
+    r->km.IsShared      = pTex == r->core.pResource;
+    tritonKmRequestResidency(&pD->km.Km, ai.hAllocation);
     TR_LOG_HOT("shared: exporter blob_id=0x%llx res_id=%u alloc=0x%x %ux%u primary=%d",
                (unsigned long long)ap.Kmd.base.blob.id, ap.Kmd.res_id,
                ai.hAllocation, r->Width, r->Height, primary);
@@ -136,30 +136,30 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         return;
     }
 
-    r->hRTResource = hRTResource;
-    r->Format      = pArgs->Format;
-    r->MipLevels   = pArgs->MipLevels;
-    r->ArraySize   = pArgs->ArraySize;
-    r->BindFlags   = pArgs->BindFlags;
-    r->MiscFlags   = pArgs->MiscFlags;
-    r->MapFlags    = pArgs->MapFlags;
-    r->Usage       = pArgs->Usage;
-    r->SampleDesc  = pArgs->SampleDesc;
-    r->ByteStride  = pArgs->ByteStride;
-    r->pResource        = NULL;
-    r->pPresentCompanion = NULL;
-    r->pViewList        = NULL;
+    r->core.hRTResource = hRTResource;
+    r->core.Format      = pArgs->Format;
+    r->core.MipLevels   = pArgs->MipLevels;
+    r->core.ArraySize   = pArgs->ArraySize;
+    r->core.BindFlags   = pArgs->BindFlags;
+    r->core.MiscFlags   = pArgs->MiscFlags;
+    r->core.MapFlags    = pArgs->MapFlags;
+    r->core.Usage       = pArgs->Usage;
+    r->core.SampleDesc  = pArgs->SampleDesc;
+    r->core.ByteStride  = pArgs->ByteStride;
+    r->core.pResource        = NULL;
+    r->km.pPresentCompanion = NULL;
+    r->core.pViewList        = NULL;
     /* A resource is a display primary only when the runtime supplies
      * pPrimaryDesc (d3d10umddi.h: "If pPrimaryDesc absent, blt/copy style
      * is implied when used with Present").  BIND_PRESENT alone marks any
      * swapchain back buffer, including windowed ones that DWM composites
      * as ordinary shared textures and that must never claim the scanout. */
-    r->IsPresentable    = !!(pArgs->BindFlags & D3D10_DDI_BIND_PRESENT) &&
+    r->km.IsPresentable    = !!(pArgs->BindFlags & D3D10_DDI_BIND_PRESENT) &&
                           pArgs->pPrimaryDesc != NULL;
-    r->hKMAllocation    = 0;
-    r->AllocMinted      = FALSE;
-    r->IsShared         = FALSE;
-    r->IsOpened         = FALSE;
+    r->km.hKMAllocation    = 0;
+    r->km.AllocMinted      = FALSE;
+    r->km.IsShared         = FALSE;
+    r->km.IsOpened         = FALSE;
 
     /* Non-primary TEXTURE2D with MISC_SHARED: emulate the shared handle.
      * Display primaries take the host-swapchain route below.
@@ -177,7 +177,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
      * textures.  A back buffer of any other shape keeps its own storage and
      * presents through a shared companion of that shape instead, filled at
      * present time (tritonResourceSyncPresentCompanion). */
-    const BOOL is2D = !r->IsPresentable &&
+    const BOOL is2D = !r->km.IsPresentable &&
                       pArgs->ResourceDimension == D3D10DDIRESOURCE_TEXTURE2D;
     const BOOL presentOnly = is2D &&
         (pArgs->MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED) == 0 &&
@@ -193,11 +193,11 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
 
     /* Top-level dimensions come from the mip-0 entry of pMipInfoList. */
     if (pArgs->pMipInfoList) {
-        r->Width  = pArgs->pMipInfoList[0].TexelWidth;
-        r->Height = pArgs->pMipInfoList[0].TexelHeight;
-        r->Depth  = pArgs->pMipInfoList[0].TexelDepth;
+        r->core.Width  = pArgs->pMipInfoList[0].TexelWidth;
+        r->core.Height = pArgs->pMipInfoList[0].TexelHeight;
+        r->core.Depth  = pArgs->pMipInfoList[0].TexelDepth;
     } else {
-        r->Width = r->Height = r->Depth = 0;
+        r->core.Width = r->core.Height = r->core.Depth = 0;
     }
 
     /* A host create is asynchronous and reports nothing back, so a texture
@@ -209,34 +209,34 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
      * E_OUTOFMEMORY is the create error the runtime hands back to the app. */
     if (pArgs->ResourceDimension != D3D10DDIRESOURCE_BUFFER &&
         pArgs->Format != DXGI_FORMAT_UNKNOWN) {
-        if (!tritonFormatCreatable(pD, pArgs->Format)) {
+        if (!tritonFormatCreatable(&pD->core, pArgs->Format)) {
             TR_LOG("CreateResource: format %u has no host support; refused",
                    (UINT)pArgs->Format);
-            tritonSetError(pD, E_OUTOFMEMORY);
+            tritonSetError(&pD->core, E_OUTOFMEMORY);
             return;
         }
     }
 
     /* Display primaries are ordinary host textures with a linear dmabuf
      * export, bound to a virtio-gpu blob the KMD scans out directly. */
-    if (r->IsPresentable && pArgs->ResourceDimension == D3D10DDIRESOURCE_TEXTURE2D) {
-        if (r->Width == 0 || r->Height == 0) {
-            tritonSetCreateError(pD, E_INVALIDARG);
+    if (r->km.IsPresentable && pArgs->ResourceDimension == D3D10DDIRESOURCE_TEXTURE2D) {
+        if (r->core.Width == 0 || r->core.Height == 0) {
+            tritonSetCreateError(&pD->core, E_INVALIDARG);
             return;
         }
         /* Shared textures reject *_SRGB and TYPELESS formats; primaries
          * for SRGB backbuffers must be created with the UNORM base
          * (gamma is applied through SRGB views, which dxvk permits on
          * UNORM textures via its mutable view-format list). */
-        DXGI_FORMAT scFmt = (DXGI_FORMAT)npt_shared_texture_host_format(r->Format);
+        DXGI_FORMAT scFmt = (DXGI_FORMAT)npt_shared_texture_host_format(r->core.Format);
 
         /* MISC_SHARED gives the texture exportable dedicated storage;
          * the vendor LINEAR_EXPORT bit forces DRM_FORMAT_MOD_LINEAR so
          * the scanout consumer (QEMU, no modifier plumbing) can import
          * it.  SHADER_RESOURCE lets copy/composite paths sample it. */
         D3D11_TEXTURE2D_DESC d = {};
-        d.Width            = r->Width;
-        d.Height           = r->Height;
+        d.Width            = r->core.Width;
+        d.Height           = r->core.Height;
         d.MipLevels        = 1;
         d.ArraySize        = 1;
         d.Format           = scFmt;
@@ -246,22 +246,22 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.MiscFlags        = D3D11_RESOURCE_MISC_SHARED |
                              TRITON_D3D11_MISC_LINEAR_EXPORT;
         ID3D11Texture2D *tex = NULL;
-        HRESULT phr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, NULL, &tex);
+        HRESULT phr = ID3D11Device5_CreateTexture2D(pD->core.pDev, &d, NULL, &tex);
         if (FAILED(phr) || !tex) {
             TR_LOG("present: primary CreateTexture2D failed hr=0x%08lx", phr);
-            tritonSetCreateError(pD, FAILED(phr) ? phr : E_FAIL);
+            tritonSetCreateError(&pD->core, FAILED(phr) ? phr : E_FAIL);
             return;
         }
-        r->pResource = (ID3D11Resource *)tex;
+        r->core.pResource = (ID3D11Resource *)tex;
 
-        if (!tritonRegisterSharedBlob(pD, r, r->pResource, D3D11_USAGE_DEFAULT,
+        if (!tritonRegisterSharedBlob(pD, r, r->core.pResource, D3D11_USAGE_DEFAULT,
                                       D3D11_BIND_RENDER_TARGET |
                                       D3D11_BIND_SHADER_RESOURCE,
                                       0, D3D11_RESOURCE_MISC_SHARED,
                                       scFmt, pArgs->pPrimaryDesc)) {
-            ID3D11Resource_Release(r->pResource);
-            r->pResource = NULL;
-            tritonSetCreateError(pD, E_FAIL);
+            ID3D11Resource_Release(r->core.pResource);
+            r->core.pResource = NULL;
+            tritonSetCreateError(&pD->core, E_FAIL);
         }
         return;
     }
@@ -279,7 +279,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
     BOOL initOom;
     D3D11_SUBRESOURCE_DATA *initData = tritonBuildInitData(pArgs, &initOom);
     if (initOom) {
-        tritonSetCreateError(pD, E_OUTOFMEMORY);
+        tritonSetCreateError(&pD->core, E_OUTOFMEMORY);
         return;
     }
     HRESULT hr = E_NOTIMPL;
@@ -293,40 +293,40 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
             tex2d.MiscFlags |= D3D11_RESOURCE_MISC_SHARED;
         }
         ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &tex2d, initData, &tex);
+        hr = ID3D11Device5_CreateTexture2D(pD->core.pDev, &tex2d, initData, &tex);
         if (SUCCEEDED(hr) && tex)
-            r->pResource = (ID3D11Resource *)tex;
+            r->core.pResource = (ID3D11Resource *)tex;
         break;
     }
     case D3D10DDIRESOURCE_BUFFER:
     case D3D11DDIRESOURCE_BUFFEREX: {
         CONVERT(BUFFER_DESC, D3D11DDIARG, D3D11, pArgs, d);
         ID3D11Buffer *buf = NULL;
-        hr = ID3D11Device5_CreateBuffer(pD->pDev, &d, initData, &buf);
+        hr = ID3D11Device5_CreateBuffer(pD->core.pDev, &d, initData, &buf);
         if (SUCCEEDED(hr) && buf)
-            r->pResource = (ID3D11Resource *)buf;
+            r->core.pResource = (ID3D11Resource *)buf;
         break;
     }
     case D3D10DDIRESOURCE_TEXTURE1D: {
         CONVERT(TEXTURE1D_DESC, D3D11DDIARG, D3D11, pArgs, d);
         ID3D11Texture1D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture1D(pD->pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        hr = ID3D11Device5_CreateTexture1D(pD->core.pDev, &d, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->core.pResource = (ID3D11Resource *)tex;
         break;
     }
     case D3D10DDIRESOURCE_TEXTURE3D: {
         CONVERT(TEXTURE3D_DESC, D3D11DDIARG, D3D11, pArgs, d);
         ID3D11Texture3D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture3D(pD->pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        hr = ID3D11Device5_CreateTexture3D(pD->core.pDev, &d, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->core.pResource = (ID3D11Resource *)tex;
         break;
     }
     case D3D10DDIRESOURCE_TEXTURECUBE: {
         D3D11_TEXTURE2D_DESC d = {};
         CONVERT_DISPATCH(TEXTURECUBE_DESC, D3D11DDIARG, D3D11, pArgs, &d);
         ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        hr = ID3D11Device5_CreateTexture2D(pD->core.pDev, &d, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->core.pResource = (ID3D11Resource *)tex;
         break;
     }
     default:
@@ -337,40 +337,40 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
 
     if (initData) HeapFree(GetProcessHeap(), 0, initData);
 
-    if (FAILED(hr) || !r->pResource) {
+    if (FAILED(hr) || !r->core.pResource) {
         TR_LOG("CreateResource: failed dim=%d hr=0x%08lx", pArgs->ResourceDimension, hr);
-        tritonSetCreateError(pD, FAILED(hr) ? hr : E_OUTOFMEMORY);
+        tritonSetCreateError(&pD->core, FAILED(hr) ? hr : E_OUTOFMEMORY);
         return;
     }
 
     if (isShared) {
-        if (!tritonRegisterSharedBlob(pD, r, r->pResource, (UINT)tex2d.Usage,
+        if (!tritonRegisterSharedBlob(pD, r, r->core.pResource, (UINT)tex2d.Usage,
                                       tex2d.BindFlags, tex2d.CPUAccessFlags,
-                                      tex2d.MiscFlags, r->Format, NULL))
+                                      tex2d.MiscFlags, r->core.Format, NULL))
             TR_LOG("shared: registration failed; texture stays process-local");
     } else if (needCompanion) {
         D3D11_TEXTURE2D_DESC cd = {};
-        cd.Width            = r->Width;
-        cd.Height           = r->Height;
+        cd.Width            = r->core.Width;
+        cd.Height           = r->core.Height;
         cd.MipLevels        = 1;
         cd.ArraySize        = 1;
-        cd.Format           = r->Format;
+        cd.Format           = r->core.Format;
         cd.SampleDesc.Count = 1;
         cd.Usage            = D3D11_USAGE_DEFAULT;
         cd.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         cd.MiscFlags        = D3D11_RESOURCE_MISC_SHARED;
         ID3D11Texture2D *comp = NULL;
-        if (SUCCEEDED(ID3D11Device5_CreateTexture2D(pD->pDev, &cd, NULL, &comp)) &&
+        if (SUCCEEDED(ID3D11Device5_CreateTexture2D(pD->core.pDev, &cd, NULL, &comp)) &&
             comp) {
-            r->pPresentCompanion = (ID3D11Resource *)comp;
-            if (!tritonRegisterSharedBlob(pD, r, r->pPresentCompanion,
+            r->km.pPresentCompanion = (ID3D11Resource *)comp;
+            if (!tritonRegisterSharedBlob(pD, r, r->km.pPresentCompanion,
                                           D3D11_USAGE_DEFAULT, cd.BindFlags, 0,
-                                          cd.MiscFlags, r->Format, NULL)) {
-                ID3D11Resource_Release(r->pPresentCompanion);
-                r->pPresentCompanion = NULL;
+                                          cd.MiscFlags, r->core.Format, NULL)) {
+                ID3D11Resource_Release(r->km.pPresentCompanion);
+                r->km.pPresentCompanion = NULL;
             }
         }
-        if (!r->pPresentCompanion)
+        if (!r->km.pPresentCompanion)
             TR_LOG("shared: present companion failed; back buffer cannot present");
     }
 }
@@ -380,16 +380,16 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
  * otherwise.  Caller holds presentLock (the immediate context is shared with
  * the present threads). */
 void
-tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
+tritonResourceSyncPresentCompanion(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE r)
 {
-    if (!r->pPresentCompanion || !r->pResource)
+    if (!r->km.pPresentCompanion || !r->core.pResource)
         return;
-    if (r->SampleDesc.Count > 1)
-        ID3D11DeviceContext4_ResolveSubresource(pD->pCtx, r->pPresentCompanion, 0,
-                                                r->pResource, 0, r->Format);
+    if (r->core.SampleDesc.Count > 1)
+        ID3D11DeviceContext4_ResolveSubresource(pD->pCtx, r->km.pPresentCompanion, 0,
+                                                r->core.pResource, 0, r->core.Format);
     else
-        ID3D11DeviceContext4_CopySubresourceRegion(pD->pCtx, r->pPresentCompanion,
-                                                   0, 0, 0, 0, r->pResource, 0,
+        ID3D11DeviceContext4_CopySubresourceRegion(pD->pCtx, r->km.pPresentCompanion,
+                                                   0, 0, 0, 0, r->core.pResource, 0,
                                                    NULL);
 }
 
@@ -401,18 +401,18 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
 
 
-    if (r->pResource) {
-        ID3D11Resource_Release(r->pResource);
-        r->pResource = NULL;
+    if (r->core.pResource) {
+        ID3D11Resource_Release(r->core.pResource);
+        r->core.pResource = NULL;
     }
-    if (r->pPresentCompanion) {
-        ID3D11Resource_Release(r->pPresentCompanion);
-        r->pPresentCompanion = NULL;
+    if (r->km.pPresentCompanion) {
+        ID3D11Resource_Release(r->km.pPresentCompanion);
+        r->km.pPresentCompanion = NULL;
     }
 
     /* Exporter: the KM allocation owns the virtio blob; deallocating it
      * unrefs the host resource once every opener has closed. */
-    if (r->AllocMinted) {
+    if (r->km.AllocMinted) {
         /* The allocation was minted against the runtime resource
          * (ALLOCATE.hResource, tritonRegisterSharedBlob), and the runtime
          * refuses to free those by HandleList (E_INVALIDARG; they stayed
@@ -431,14 +431,14 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
          * lets one go -- whether or not every member has an allocation. */
         D3DDDICB_DEALLOCATE da;
         memset(&da, 0, sizeof(da));
-        da.hResource = r->hRTResource.handle;
-        HRESULT hr = pD->KTCallbacks.pfnDeallocateCb(pD->hRTDevice.handle, &da);
+        da.hResource = r->core.hRTResource.handle;
+        HRESULT hr = pD->km.KTCallbacks.pfnDeallocateCb(pD->core.hRTDevice.handle, &da);
         if (FAILED(hr))
             TR_LOG("dealloc: pfnDeallocateCb(alloc=0x%x) failed 0x%08lx",
-                   r->hKMAllocation, (unsigned long)hr);
-        r->AllocMinted = FALSE;
+                   r->km.hKMAllocation, (unsigned long)hr);
+        r->km.AllocMinted = FALSE;
     }
-    r->hKMAllocation = 0;
+    r->km.hKMAllocation = 0;
 
     /* Consumer: the open put the exporter's allocation on this runtime
      * device (DxgkDdiOpenAllocation, which attaches the blob to the
@@ -447,15 +447,15 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
      * opener lets go instead of when this process exits (#20).
      * D3DDDICB_DEALLOCATE: a non-NULL hResource releases the resource's
      * associated allocations; NumAllocations and HandleList are ignored. */
-    if (r->IsOpened) {
+    if (r->km.IsOpened) {
         D3DDDICB_DEALLOCATE da;
         memset(&da, 0, sizeof(da));
-        da.hResource = r->hRTResource.handle;
-        HRESULT hr = pD->KTCallbacks.pfnDeallocateCb(pD->hRTDevice.handle, &da);
+        da.hResource = r->core.hRTResource.handle;
+        HRESULT hr = pD->km.KTCallbacks.pfnDeallocateCb(pD->core.hRTDevice.handle, &da);
         if (FAILED(hr))
             TR_LOG("dealloc: opened resource %p: pfnDeallocateCb failed 0x%08lx",
-                   (void *)r->hRTResource.handle, (unsigned long)hr);
-        r->IsOpened = FALSE;
+                   (void *)r->core.hRTResource.handle, (unsigned long)hr);
+        r->km.IsOpened = FALSE;
     }
 }
 
@@ -476,17 +476,17 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
     if (!pD || !r) {
-        tritonSetCreateError(pD, E_INVALIDARG);
+        tritonSetCreateError(&pD->core, E_INVALIDARG);
         return;
     }
     /* Set before any failure return: DestroyResource keys the close of the
      * opened allocation on it, and the fields below are only cleared once
      * the open has got further. */
-    r->IsOpened = FALSE;
+    r->km.IsOpened = FALSE;
 
     if (pArgs->NumAllocations < 1 || !pArgs->pOpenAllocationInfo) {
         TR_STUB("OpenResource: no allocation info");
-        tritonSetCreateError(pD, E_NOTIMPL);
+        tritonSetCreateError(&pD->core, E_NOTIMPL);
         return;
     }
     /* Two kinds of allocation can be opened as a texture: one Triton made
@@ -550,7 +550,7 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
         default:
             TR_LOG("OpenResource: 3D allocation with unmapped virgl format %u",
                    (unsigned)k->base._3d.format);
-            tritonSetCreateError(pD, E_NOTIMPL);
+            tritonSetCreateError(&pD->core, E_NOTIMPL);
             return;
         }
         const UINT64 stride3d =
@@ -576,23 +576,23 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
     } else {
         TR_LOG("OpenResource: not an openable texture (%u bytes of private data)",
                privSize);
-        tritonSetCreateError(pD, E_NOTIMPL);
+        tritonSetCreateError(&pD->core, E_NOTIMPL);
         return;
     }
 
     memset(r, 0, sizeof(*r));
-    r->hRTResource        = hRTResource;
-    r->Format             = (DXGI_FORMAT)desc.format;
-    r->Width              = desc.width;
-    r->Height             = desc.height;
-    r->Depth              = 1;
-    r->MipLevels          = desc.mip_levels ? desc.mip_levels : 1;
-    r->ArraySize          = desc.array_size ? desc.array_size : 1;
-    r->BindFlags          = desc.bind_flags;
-    r->MiscFlags          = desc.misc_flags;
-    r->SampleDesc.Count   = desc.sample_count ? desc.sample_count : 1;
-    r->SampleDesc.Quality = 0;
-    r->IsShared           = TRUE;
+    r->core.hRTResource        = hRTResource;
+    r->core.Format             = (DXGI_FORMAT)desc.format;
+    r->core.Width              = desc.width;
+    r->core.Height             = desc.height;
+    r->core.Depth              = 1;
+    r->core.MipLevels          = desc.mip_levels ? desc.mip_levels : 1;
+    r->core.ArraySize          = desc.array_size ? desc.array_size : 1;
+    r->core.BindFlags          = desc.bind_flags;
+    r->core.MiscFlags          = desc.misc_flags;
+    r->core.SampleDesc.Count   = desc.sample_count ? desc.sample_count : 1;
+    r->core.SampleDesc.Quality = 0;
+    r->km.IsShared           = TRUE;
     /* Consumer: hKMAllocation stays 0 (the exporter frees the blob's
      * allocation); this device's open of it is closed by resource at
      * DestroyResource once the open has succeeded (IsOpened, set below). */
@@ -600,21 +600,21 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
     if (!res_id) {
         TR_LOG("OpenResource: no resource id for allocation 0x%x",
                pArgs->pOpenAllocationInfo[0].hAllocation);
-        tritonSetCreateError(pD, E_FAIL);
+        tritonSetCreateError(&pD->core, E_FAIL);
         return;
     }
 
-    void *imported = tritonSharedBridgeOpenRes(pD->pDev, res_id, &desc);
+    void *imported = tritonSharedBridgeOpenRes(pD->core.pDev, res_id, &desc);
     if (!imported) {
         TR_LOG("shared: open res_id=%u failed", res_id);
-        tritonSetCreateError(pD, E_FAIL);
+        tritonSetCreateError(&pD->core, E_FAIL);
         return;
     }
-    r->pResource = (ID3D11Resource *)imported;
-    r->IsOpened  = TRUE;
+    r->core.pResource = (ID3D11Resource *)imported;
+    r->km.IsOpened  = TRUE;
     /* Residency is per device under WDDM 2.0: the creator's does not cover
      * this one. */
-    tritonKmRequestResidency(&pD->Km, pArgs->pOpenAllocationInfo[0].hAllocation);
+    tritonKmRequestResidency(&pD->km.Km, pArgs->pOpenAllocationInfo[0].hAllocation);
     TR_LOG_HOT("shared: consumer opened res_id=%u %ux%u", res_id,
                r->Width, r->Height);
 }
@@ -629,15 +629,15 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
                   UINT Subresource, D3D10_DDI_MAP DDIMap, UINT Flags,
                   D3D10DDI_MAPPED_SUBRESOURCE *pMapped)
 {
-    PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *  pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
-    if (!pD || !r || !r->pResource || !pMapped) return;
+    if (!pD || !r || !r->core.pResource || !pMapped) return;
 
     UINT mapFlags = 0;
     if (Flags & D3D10_DDI_MAP_FLAG_DONOTWAIT) mapFlags |= D3D11_MAP_FLAG_DO_NOT_WAIT;
 
     D3D11_MAPPED_SUBRESOURCE m = {};
-    HRESULT hr = ID3D11DeviceContext4_Map(pD->pCtx, r->pResource, Subresource,
+    HRESULT hr = ID3D11DeviceContext4_Map(pD->pCtx, r->core.pResource, Subresource,
                                           (D3D11_MAP)DDIMap, mapFlags, &m);
     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         /* DO_NOT_WAIT + GPU busy: propagate to runtime so the app gets the
@@ -744,7 +744,7 @@ tritonAcquireResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
 void APIENTRY
 tritonReleaseResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)(hDev.pDrvPrivate);
     (void)hRes;
     (void)h;
     if (pD && pD->pCtx)

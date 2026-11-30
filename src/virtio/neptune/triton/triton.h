@@ -65,26 +65,19 @@ typedef struct TRITON_ADAPTER {
 struct TRITON_SHADER;
 struct TRITON_ELEMENTLAYOUT;
 
-typedef struct TRITON_DEVICE {
+/* The device, in the three parts its users are in.  The runtime's handle
+ * points at the whole, which begins with the core.
+ *
+ * The core: what translating a DDI call into a D3D11 call needs. */
+typedef struct TRITON_DEVICE_CORE {
     D3D10DDI_HRTDEVICE              hRTDevice;
     UINT                            uIfVersion;
-    PTRITON_ADAPTER                 pAdapter;
-    D3DDDI_DEVICECALLBACKS          KTCallbacks;
 
     /* The Neptune device and its immediate context, at the newest
      * interfaces (D3D11.4).  Every DDI generation is translated to them;
      * without them there is no device. */
     ID3D11Device5                  *pDev;
     ID3D11DeviceContext4           *pCtx;
-    /* A reference to the transport pDev runs on, dropped at DestroyDevice
-     * (npt_device_unref_runtime_destroyed): wrappers which outlive this
-     * runtime device must not reach it afterwards. */
-    struct npt_device              *pNptDevice;
-    /* Signature entries for input-layout resolution and stream-output
-     * declarations (TRITON_SIG_SCRATCH of them, tritonSigScratch): too big
-     * for the stack of an application thread, and the device is not
-     * free-threaded, so one per device does. */
-    struct TritonDxbcSig           *pSigScratch;
 
     /* Currently-bound VS and element layout. Used to lazily create the
      * ID3D11InputLayout the first time both are known. Weak refs: the
@@ -92,6 +85,22 @@ typedef struct TRITON_DEVICE {
      * still referenced here; we clear from those destroy paths. */
     struct TRITON_SHADER           *pCurrentVS;
     struct TRITON_ELEMENTLAYOUT    *pCurrentLayout;
+
+    /* Runtime callback handle + table. The DDI is mostly VOID-returning;
+     * to signal asynchronous failures we route through pfnSetErrorCb. */
+    D3D10DDI_HRTCORELAYER                            hRTCoreLayer;
+    const D3D11DDI_CORELAYER_DEVICECALLBACKS        *pUMCallbacks;
+    /* The workaround state below, for the code which is given the core. */
+    struct TRITON_WA_DEVICE        *pWa;
+} TRITON_DEVICE_CORE;
+
+/* What working around the host's back end keeps. */
+typedef struct TRITON_WA_DEVICE {
+    /* Signature entries for input-layout resolution and stream-output
+     * declarations (TRITON_SIG_SCRATCH of them, tritonSigScratch): too big
+     * for the stack of an application thread, and the device is not
+     * free-threaded, so one per device does. */
+    struct TritonDxbcSig           *pSigScratch;
     /* Bound GS and DS, for a stream-output-only GS (tritonShader.c): its
      * host object is made from the DS's, else the VS's, bytecode, so a change
      * of either stage rebinds it. Weak refs, cleared from the destroy path. */
@@ -132,11 +141,17 @@ typedef struct TRITON_DEVICE {
      * freed VS bytecode pointer reused at the same heap address cannot
      * alias a layout built against the old VS's input signature. */
     UINT64                          nextShaderCookie;
+} TRITON_WA_DEVICE;
 
-    /* Runtime callback handle + table. The DDI is mostly VOID-returning;
-     * to signal asynchronous failures we route through pfnSetErrorCb. */
-    D3D10DDI_HRTCORELAYER                            hRTCoreLayer;
-    const D3D11DDI_CORELAYER_DEVICECALLBACKS        *pUMCallbacks;
+/* The kernel side: the runtime's kernel device, the transport on it and
+ * presentation. */
+typedef struct TRITON_KMD_DEVICE {
+    PTRITON_ADAPTER                 pAdapter;
+    D3DDDI_DEVICECALLBACKS          KTCallbacks;
+    /* A reference to the transport pDev runs on, dropped at DestroyDevice
+     * (npt_device_unref_runtime_destroyed): wrappers which outlive this
+     * runtime device must not reach it afterwards. */
+    struct npt_device              *pNptDevice;
 
     /* Kernel context for present submission, created with the device
      * (tritonPresentCreateKernelContext). pfnPresentCb (recorded from
@@ -181,6 +196,17 @@ typedef struct TRITON_DEVICE {
     HANDLE                          presentEventPool[TRITON_PRESENT_EVENT_POOL];
     UINT                            presentEventPoolCount;
     BOOL                            presentEventPoolArmed[TRITON_PRESENT_EVENT_POOL];
+    /* Stretch/convert blit rig for the DXGI Blt DDI (tritonDxgiBltStretch):
+     * a plain CopySubresourceRegion cannot stretch and the host silently
+     * copies ZEROS across formats, so Convert/Stretch blts draw a
+     * fullscreen triangle instead.  Lazily created under presentLock;
+     * released by DestroyDevice.  blitInitFailed latches a failed init so
+     * it is attempted once, falling back to the clamped copy. */
+    ID3D11VertexShader             *pBlitVS;
+    ID3D11PixelShader              *pBlitPS;
+    ID3D11SamplerState             *pBlitSampler;
+    ID3D11Buffer                   *pBlitCB;
+    BOOL                            blitInitFailed;
     /* Serialises the present-fence protocol and every use of the shared
      * internal immediate context (lazy fence init/teardown, the fence-value
      * increment, Signal/Flush, SetEventOnCompletion, the event pool): DWM
@@ -206,18 +232,12 @@ typedef struct TRITON_DEVICE {
      * so DestroyDevice must wait for this to reach zero before touching
      * anything it uses. */
     volatile LONG                   presentInFlight;
+} TRITON_KMD_DEVICE;
 
-    /* Stretch/convert blit rig for the DXGI Blt DDI (tritonDxgiBltStretch):
-     * a plain CopySubresourceRegion cannot stretch and the host silently
-     * copies ZEROS across formats, so Convert/Stretch blts draw a
-     * fullscreen triangle instead.  Lazily created under presentLock;
-     * released by DestroyDevice.  blitInitFailed latches a failed init so
-     * it is attempted once, falling back to the clamped copy. */
-    ID3D11VertexShader             *pBlitVS;
-    ID3D11PixelShader              *pBlitPS;
-    ID3D11SamplerState             *pBlitSampler;
-    ID3D11Buffer                   *pBlitCB;
-    BOOL                            blitInitFailed;
+typedef struct TRITON_DEVICE {
+    TRITON_DEVICE_CORE              core;
+    TRITON_WA_DEVICE                wa;
+    TRITON_KMD_DEVICE               km;
 } TRITON_DEVICE, *PTRITON_DEVICE;
 
 /* Present GPU-done gate timing.  DestroyDevice's drain must outlast the gate's
@@ -266,9 +286,9 @@ typedef struct TRITON_DEVICE {
 
 /* Binds the geometry shader the host makes of the bound vertex or domain
  * shader when stream output is bound with none (tritonShader.c). */
-void tritonBindSoOnlyGS(PTRITON_DEVICE pD);
+void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD);
 
-static inline void tritonSetError(PTRITON_DEVICE pD, HRESULT hr)
+static inline void tritonSetError(TRITON_DEVICE_CORE *pD, HRESULT hr)
 {
     pD->pUMCallbacks->pfnSetErrorCb(pD->hRTCoreLayer, hr);
 }
@@ -278,9 +298,9 @@ static inline void tritonSetError(PTRITON_DEVICE pD, HRESULT hr)
  * timeouts against a device which is gone.  TRUE when it was lost. */
 static inline BOOL tritonReportLost(PTRITON_DEVICE pD)
 {
-    if (!npt_device_lost(pD->pNptDevice))
+    if (!npt_device_lost(pD->km.pNptDevice))
         return FALSE;
-    tritonSetError(pD, D3DDDIERR_DEVICEREMOVED);
+    tritonSetError(&pD->core, D3DDDIERR_DEVICEREMOVED);
     return TRUE;
 }
 
@@ -288,7 +308,7 @@ static inline BOOL tritonReportLost(PTRITON_DEVICE pD)
  * D3DDDIERR_DEVICEREMOVED; the runtime treats any other code as a driver bug
  * and removes the device.  E_OUTOFMEMORY is what the app's create then
  * returns.  The runtime does not call the matching Destroy after either. */
-static inline void tritonSetCreateError(PTRITON_DEVICE pD, HRESULT hr)
+static inline void tritonSetCreateError(TRITON_DEVICE_CORE *pD, HRESULT hr)
 {
     tritonSetError(pD, hr == D3DDDIERR_DEVICEREMOVED ? hr : E_OUTOFMEMORY);
 }
@@ -314,7 +334,8 @@ typedef struct TRITON_VIEWLINK {
     TRITON_VIEW_KIND         kind;
 } TRITON_VIEWLINK;
 
-typedef struct TRITON_RESOURCE {
+/* TRITON_RESOURCE: what translating a DDI call needs. */
+typedef struct TRITON_RESOURCE_CORE {
     D3D10DDI_HRTRESOURCE   hRTResource;
     DXGI_FORMAT            Format;
     UINT                   Width;
@@ -329,6 +350,14 @@ typedef struct TRITON_RESOURCE {
     DXGI_SAMPLE_DESC       SampleDesc;
     UINT                   ByteStride;
 
+    ID3D11Resource        *pResource;
+
+    /* Head of the intrusive list of live views wrapping this resource. */
+    TRITON_VIEWLINK       *pViewList;
+} TRITON_RESOURCE_CORE;
+
+/* TRITON_RESOURCE: the kernel side. */
+typedef struct TRITON_RESOURCE_KM {
     /* TRUE when this resource is a display primary (BIND_PRESENT with
      * pPrimaryDesc): its host texture is a linear dmabuf export and its
      * KM allocation is a flippable scanout primary the KMD scans out
@@ -355,15 +384,15 @@ typedef struct TRITON_RESOURCE {
      * the runtime resource's opened allocations by hRTResource. */
     BOOL                   IsOpened;
 
-    ID3D11Resource        *pResource;
-
     /* Single-sample, single-mip, single-slice shared texture a back buffer of
      * any other shape presents through (the host exports only that shape);
      * hKMAllocation then names its blob.  NULL otherwise. */
     ID3D11Resource        *pPresentCompanion;
+} TRITON_RESOURCE_KM;
 
-    /* Head of the intrusive list of live views wrapping this resource. */
-    TRITON_VIEWLINK       *pViewList;
+typedef struct TRITON_RESOURCE {
+    TRITON_RESOURCE_CORE         core;
+    TRITON_RESOURCE_KM           km;
 } TRITON_RESOURCE, *PTRITON_RESOURCE;
 
 /* Views keep the host desc they were created with, so recreating them after
@@ -455,11 +484,9 @@ typedef struct TRITON_QUERY {
     BOOL               Stats10;
 } TRITON_QUERY, *PTRITON_QUERY;
 
-typedef struct TRITON_SHADER {
+/* TRITON_SHADER: what translating a DDI call needs. */
+typedef struct TRITON_SHADER_CORE {
     TRITON_SHADER_KIND     kind;
-    void                  *pBytecode;   /* heap copy; freed on destroy */
-    SIZE_T                 cbBytecode;
-    UINT64                 cookie;       /* unique instance id; input-layout cache key */
     union {
         ID3D11DeviceChild       *pDeviceChild;
         ID3D11VertexShader      *pVS;
@@ -469,6 +496,13 @@ typedef struct TRITON_SHADER {
         ID3D11DomainShader      *pDS;
         ID3D11ComputeShader     *pCS;
     } u;
+} TRITON_SHADER_CORE;
+
+typedef struct TRITON_SHADER {
+    TRITON_SHADER_CORE           core;
+    void                  *pBytecode;   /* heap copy; freed on destroy */
+    SIZE_T                 cbBytecode;
+    UINT64                 cookie;       /* unique instance id; input-layout cache key */
     /* Stream-output-only GS (created without bytecode): no GS runs, the
      * bound VS/DS output is streamed. The DDI declaration is kept as given;
      * the host object is made from the source stage's bytecode once both are
@@ -494,10 +528,10 @@ typedef struct TRITON_SHADER {
 void tritonResourceLinkView(PTRITON_RESOURCE r, TRITON_VIEWLINK *l,
                             TRITON_VIEW_KIND kind);
 void tritonViewUnlink(TRITON_VIEWLINK *l);
-HRESULT tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r);
+HRESULT tritonResourceRecreateViews(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE r);
 
 /* Send the tracked blend state to the host (tritonState.c). */
-void tritonApplyBlendState(PTRITON_DEVICE pD);
+void tritonApplyBlendState(TRITON_DEVICE_CORE *pD);
 
 /* The coverage patch for target-independent rasterization, for a device
  * whose host asks for it: puts the entry points which keep the patched
@@ -514,7 +548,7 @@ void APIENTRY tritonSetRenderTargets(D3D10DDI_HDEVICE,
                                      const UINT *, UINT, UINT, UINT, UINT);
 
 /* Fill r's present companion, if any (tritonResource.c). */
-void tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r);
+void tritonResourceSyncPresentCompanion(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE r);
 
 /* The entry points' prototypes, each from the type of its DDI table slot,
  * and the table fills (generated, gen/triton_ddi_gen.py). */

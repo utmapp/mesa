@@ -28,10 +28,10 @@ import re
 # carry a NULL pDrvPrivate (the runtime unbinds with one).
 # ---------------------------------------------------------------------------
 UNWRAPS = [
-    ("D3D10DDI_HDEVICE", "ID3D11DeviceContext4", "TRITON_DEVICE", "p->pCtx", False),
-    ("D3D10DDI_HDEVICE", "ID3D11Device5", "TRITON_DEVICE", "p->pDev", False),
-    ("D3D10DDI_HRESOURCE", "ID3D11Buffer", "TRITON_RESOURCE", "(ID3D11Buffer *)p->pResource", True),
-    ("D3D10DDI_HRESOURCE", "ID3D11Resource", "TRITON_RESOURCE", "p->pResource", True),
+    ("D3D10DDI_HDEVICE", "ID3D11DeviceContext4", "TRITON_DEVICE_CORE", "p->pCtx", False),
+    ("D3D10DDI_HDEVICE", "ID3D11Device5", "TRITON_DEVICE_CORE", "p->pDev", False),
+    ("D3D10DDI_HRESOURCE", "ID3D11Buffer", "TRITON_RESOURCE_CORE", "(ID3D11Buffer *)p->pResource", True),
+    ("D3D10DDI_HRESOURCE", "ID3D11Resource", "TRITON_RESOURCE_CORE", "p->pResource", True),
     ("D3D10DDI_HRENDERTARGETVIEW", "ID3D11RenderTargetView", "TRITON_RTVIEW", "p->pRTV", True),
     ("D3D10DDI_HDEPTHSTENCILVIEW", "ID3D11DepthStencilView", "TRITON_DSVIEW", "p->pDSV", True),
     ("D3D10DDI_HSHADERRESOURCEVIEW", "ID3D11ShaderResourceView", "TRITON_SRVIEW", "p->pSRV", True),
@@ -41,9 +41,9 @@ UNWRAPS = [
     ("D3D10DDI_HQUERY", "ID3D11Predicate", "TRITON_QUERY", "(ID3D11Predicate *)p->pQuery", True),
     ("D3D10DDI_HDEPTHSTENCILSTATE", "ID3D11DepthStencilState", "TRITON_DEPTHSTENCILSTATE",
      "p->pState", True),
-    ("D3D10DDI_HSHADER", "ID3D11HullShader", "TRITON_SHADER", "p->u.pHS", True),
-    ("D3D10DDI_HSHADER", "ID3D11DomainShader", "TRITON_SHADER", "p->u.pDS", True),
-    ("D3D10DDI_HSHADER", "ID3D11ComputeShader", "TRITON_SHADER", "p->u.pCS", True),
+    ("D3D10DDI_HSHADER", "ID3D11HullShader", "TRITON_SHADER_CORE", "p->u.pHS", True),
+    ("D3D10DDI_HSHADER", "ID3D11DomainShader", "TRITON_SHADER_CORE", "p->u.pDS", True),
+    ("D3D10DDI_HSHADER", "ID3D11ComputeShader", "TRITON_SHADER_CORE", "p->u.pCS", True),
 ]
 
 # ---------------------------------------------------------------------------
@@ -622,7 +622,7 @@ VIEW_PARAMS12 = "PTRITON12_RESOURCE r"
 ARRAY12_1 = "triton12ArrayView(r, in->Tex1D.ArraySize, in->Tex1D.FirstArraySlice)"
 ARRAY12_2 = "triton12ArrayView(r, in->Tex2D.ArraySize, in->Tex2D.FirstArraySlice)"
 CUBES12 = "triton12CubeArrayView(r, in->TexCube.NumCubes, in->TexCube.First2DArrayFace)"
-MS12 = "r && r->Desc.SampleDesc.Count > 1"
+MS12 = "r && r->core.Desc.SampleDesc.Count > 1"
 
 VIEWS12 = {
     "RENDER_TARGET_VIEW_DESC": {
@@ -930,8 +930,8 @@ FUNCS += [
     # when stream output is bound with none (tritonShader.c).
     ("DsSetShader",
      [HDEV, "hShader"],
-     [("call", "PTRITON_DEVICE pD = (PTRITON_DEVICE)hDevice.pDrvPrivate"),
-      ("call", "pD->pCurrentDS = (PTRITON_SHADER)hShader.pDrvPrivate"),
+     [("call", "TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate"),
+      ("call", "pD->pWa->pCurrentDS = (PTRITON_SHADER)hShader.pDrvPrivate"),
       ("unwrap", "D3D10DDI_HSHADER", "ID3D11DomainShader", "hShader", "Shader"),
       ("invoke", CTX, "hDevice", "DSSetShader", ["Shader", "NULL", "0"]),
       ("call", "tritonBindSoOnlyGS(pD)")]),
@@ -1065,8 +1065,8 @@ for ddi, api in STAGES:
 # ---------------------------------------------------------------------------
 UNWRAPS12 = [
     ("D3D12DDI_HCOMMANDLIST", "ID3D12GraphicsCommandList10", "TRITON12_LIST", "p->pList", False),
-    ("D3D12DDI_HDEVICE", "ID3D12Device14", "TRITON12_DEVICE", "p->pDev", False),
-    ("D3D12DDI_HRESOURCE", "ID3D12Resource", "TRITON12_RESOURCE", "p->pResource", True),
+    ("D3D12DDI_HDEVICE", "ID3D12Device14", "TRITON12_DEVICE_CORE", "p->pDev", False),
+    ("D3D12DDI_HRESOURCE", "ID3D12Resource", "TRITON12_RESOURCE_CORE", "p->pResource", True),
     ("D3D12DDI_HQUERYHEAP", "ID3D12QueryHeap", "TRITON12_QUERYHEAP", "p->pHeap", True),
     # Their driver structures are private to tritonPipeline12.c.
     ("D3D12DDI_HPIPELINESTATE", "ID3D12PipelineState", None, "triton12Pso(h)", True),
@@ -2649,7 +2649,7 @@ def gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs):
                     obj = step[2]
                     out.append('    if (FAILED(hr) || !%s) {\n        TR_LOG("%s: failed 0x%%08lx", hr);\n'
                                '        %s = NULL;\n'
-                               '        tritonSetCreateError((PTRITON_DEVICE)hDevice.pDrvPrivate,\n'
+                               '        tritonSetCreateError((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate,\n'
                                '                             FAILED(hr) ? hr : E_FAIL);\n'
                                '    }' % (obj, name, obj))
                 elif step[1] == "log":

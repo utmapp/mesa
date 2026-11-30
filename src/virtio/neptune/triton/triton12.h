@@ -66,34 +66,19 @@ typedef struct TRITON12_ADAPTER
 
 struct npt_ring;
 
-typedef struct TRITON12_DEVICE
-{
-    PTRITON12_ADAPTER            pAdapter;
+/* TRITON12_DEVICE: what translating a DDI call needs. */
+typedef struct TRITON12_DEVICE_CORE {
     D3D12DDI_HRTDEVICE           hRTDevice;
-    D3DDDI_DEVICECALLBACKS       KTCallbacks;
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *pUMCallbacks;
     /* The same table when the runtime speaks 0050 or later, which adds
      * pfnCreateHwQueueCb; NULL below that version, which a host without
      * DXIL gets (triton12GetSupportedVersions). */
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0050 *pUMCallbacks50;
-    /* Rings set aside for hardware-queue submissions: 0 not asked yet,
-     * 1 yes, -1 the host has none to spare (t12HwQueueEnabled). */
-    int                          HwQueueRings;
-    /* The host queue which lets the batches of every command queue start,
-     * one after the other has ended (npt_d3d12_queue_gate_submit).  Made
-     * with the first texture made for simultaneous access, under QueueLock
-     * (triton12SerialBatchesOn). */
-    ID3D12CommandQueue          *pSerialQueue;
-    /* Set once pSerialQueue exists, for good (read with ReadAcquire): from
-     * then on the batches go through it. */
-    BOOL                         SerialBatches;
 
     /* Neptune COM wrappers (host-side ID3D12Device behind the wrapper
      * vtbl layer).  Populated by tritonCreateDevice12 via
      * npt_d3d12_create_device_internal. */
     ID3D12Device14                *pDev;
-    /* As TRITON_DEVICE.pNptDevice. */
-    struct npt_device           *pNptDevice;
     /* Host TiledResourcesTier (D3D12_OPTIONS on the inner device),
      * probed once at device create.  >= 1 means the host backs reserved
      * resources sparsely and honours UpdateTileMappings, so
@@ -116,6 +101,25 @@ typedef struct TRITON12_DEVICE
      * memory does not grow with every list the application makes. */
     UINT                         ScratchUsers[TRITON12_POOL_TYPES];
     UINT                         ScratchCreated[TRITON12_POOL_TYPES];
+} TRITON12_DEVICE_CORE;
+
+/* TRITON12_DEVICE: the kernel side. */
+typedef struct TRITON12_DEVICE_KM {
+    PTRITON12_ADAPTER            pAdapter;
+    D3DDDI_DEVICECALLBACKS       KTCallbacks;
+    /* Rings set aside for hardware-queue submissions: 0 not asked yet,
+     * 1 yes, -1 the host has none to spare (t12HwQueueEnabled). */
+    int                          HwQueueRings;
+    /* The host queue which lets the batches of every command queue start,
+     * one after the other has ended (npt_d3d12_queue_gate_submit).  Made
+     * with the first texture made for simultaneous access, under QueueLock
+     * (triton12SerialBatchesOn). */
+    ID3D12CommandQueue          *pSerialQueue;
+    /* Set once pSerialQueue exists, for good (read with ReadAcquire): from
+     * then on the batches go through it. */
+    BOOL                         SerialBatches;
+    /* As TRITON_DEVICE.pNptDevice. */
+    struct npt_device           *pNptDevice;
     /* Serialises triton12RegisterSharedBlob: the present thread and the
      * runtime's CheckResourceAllocationHandle can both replace the same
      * resource's placeholder, and the replacement frees by resource, so
@@ -164,6 +168,11 @@ typedef struct TRITON12_DEVICE
      * QueueLock; cleared when the owning queue goes away. */
     struct npt_ring             *TileMapRing;
     UINT32                       TileMapSeqno;
+} TRITON12_DEVICE_KM;
+
+typedef struct TRITON12_DEVICE {
+    TRITON12_DEVICE_CORE         core;
+    TRITON12_DEVICE_KM           km;
 } TRITON12_DEVICE, *PTRITON12_DEVICE;
 
 static inline PTRITON12_DEVICE
@@ -203,8 +212,8 @@ typedef struct TRITON12_SHARE_KEY
 } TRITON12_SHARE_KEY;
 #pragma pack(pop)
 
-typedef struct TRITON12_HEAP
-{
+/* TRITON12_HEAP: what translating a DDI call needs. */
+typedef struct TRITON12_HEAP_CORE {
     ID3D12Heap                  *pHeap;      /* standalone heap, or NULL */
     ID3D12Resource              *pResource;  /* committed create: the resource
                                               * owning the implicit heap, so
@@ -213,6 +222,10 @@ typedef struct TRITON12_HEAP
      * placed-resource create in this heap can rebuild inner-API
      * arguments without a wire GetDesc round-trip. */
     D3D12_HEAP_DESC              Desc;
+} TRITON12_HEAP_CORE;
+
+/* TRITON12_HEAP: the kernel side. */
+typedef struct TRITON12_HEAP_KM {
     /* Residency-only placeholder for a heap created without a covering
      * buffer; 0 when the heap+buffer shape carried the allocation on the
      * buffer resource instead. */
@@ -223,10 +236,15 @@ typedef struct TRITON12_HEAP
     /* The share entry of this heap; the same one as its resource's, when
      * it was created or opened with one. */
     TRITON12_SHARE_REF           Share;
+} TRITON12_HEAP_KM;
+
+typedef struct TRITON12_HEAP {
+    TRITON12_HEAP_CORE           core;
+    TRITON12_HEAP_KM             km;
 } TRITON12_HEAP, *PTRITON12_HEAP;
 
-typedef struct TRITON12_RESOURCE
-{
+/* TRITON12_RESOURCE: what translating a DDI call needs. */
+typedef struct TRITON12_RESOURCE_CORE {
     ID3D12Resource              *pResource;
     /* Create-time DDI desc, kept for CheckSubresourceInfo /
      * footprint math without a wire GetDesc round-trip. */
@@ -242,6 +260,17 @@ typedef struct TRITON12_RESOURCE
     /* Runtime resource handle + the shared-blob KM allocation the
      * runtime's kernel present flips.  Presentable resources only. */
     D3D12DDI_HRTRESOURCE         hRTResource;
+    /* Cached host GPU VA (pfnCheckResourceVirtualAddress). */
+    UINT64                       GpuVa;
+    /* Reserved (tiled) resource created on the host with
+     * CreateReservedResource: the tile-mapping and CopyTiles DDIs are
+     * forwarded for it.  FALSE means committed backing, where the
+     * mapping DDIs have nothing to do. */
+    BOOL                         TiledHost;
+} TRITON12_RESOURCE_CORE;
+
+/* TRITON12_RESOURCE: the kernel side. */
+typedef struct TRITON12_RESOURCE_KM {
     D3DKMT_HANDLE                hKMAllocation;
     /* Present-copy companion.  Simple-2D render targets are created as
      * NATIVE host textures; hKMAllocation names this same-desc SHARED
@@ -257,13 +286,6 @@ typedef struct TRITON12_RESOURCE
      * shape has no shared surface, or the host refused the create.  Not
      * retried; any other failure is retried at the next present. */
     BOOL                         CompanionFailed;
-    /* Cached host GPU VA (pfnCheckResourceVirtualAddress). */
-    UINT64                       GpuVa;
-    /* Reserved (tiled) resource created on the host with
-     * CreateReservedResource: the tile-mapping and CopyTiles DDIs are
-     * forwarded for it.  FALSE means committed backing, where the
-     * mapping DDIs have nothing to do. */
-    BOOL                         TiledHost;
     /* hKMAllocation is the residency-only placeholder from
      * triton12RegisterResidencyAlloc rather than a shared blob: it names no
      * memory, so a kernel present of it copies nothing.  t12Present gives
@@ -274,6 +296,11 @@ typedef struct TRITON12_RESOURCE
      * to close, and nothing to replace with an export. */
     BOOL                         OpenedAlloc;
     TRITON12_SHARE_REF           Share;
+} TRITON12_RESOURCE_KM;
+
+typedef struct TRITON12_RESOURCE {
+    TRITON12_RESOURCE_CORE       core;
+    TRITON12_RESOURCE_KM         km;
 } TRITON12_RESOURCE, *PTRITON12_RESOURCE;
 
 typedef struct TRITON12_QUERYHEAP
@@ -286,8 +313,8 @@ typedef struct TRITON12_FENCE
     ID3D12Fence                 *pFence;
 } TRITON12_FENCE, *PTRITON12_FENCE;
 
-typedef struct TRITON12_QUEUE
-{
+/* TRITON12_QUEUE: what translating a DDI call needs. */
+typedef struct TRITON12_QUEUE_CORE {
     ID3D12CommandQueue          *pQueue;
     PTRITON12_DEVICE             pDev;
     /* Per-queue kernel context (pfnCreateContextVirtualCb): the runtime
@@ -295,6 +322,10 @@ typedef struct TRITON12_QUEUE
      * signals/waits against it -- without one, Queue::Signal throws
      * STATUS_INVALID_PARAMETER. */
     D3D12DDI_HRTCOMMANDQUEUE     hRTCommandQueue;
+} TRITON12_QUEUE_CORE;
+
+/* TRITON12_QUEUE: the kernel side. */
+typedef struct TRITON12_QUEUE_KM {
     HANDLE                       hKMContext;
     /* With a runtime of DDI 0050 or later, hKMContext is a context of the
      * scheduler's hardware node and HwQueue its hardware queue: the fence
@@ -367,6 +398,11 @@ typedef struct TRITON12_QUEUE
     ID3D12GraphicsCommandList10   *pCopyList;
     UINT                         CopyIdx;
     BOOL                         CopyRigDead; /* build failed; don't retry */
+} TRITON12_QUEUE_KM;
+
+typedef struct TRITON12_QUEUE {
+    TRITON12_QUEUE_CORE          core;
+    TRITON12_QUEUE_KM            km;
 } TRITON12_QUEUE, *PTRITON12_QUEUE;
 
 /* A 64-bit value another thread updates: a plain load can tear on x86.
@@ -391,12 +427,12 @@ t12Load64(volatile const UINT64 *p)
 static __inline HRESULT
 t12DrainSignal(PTRITON12_QUEUE q, UINT64 *pValue)
 {
-    AcquireSRWLockExclusive(&q->DrainLock);
-    const UINT64 v = ++q->DrainValue;
-    const HRESULT hr = ID3D12CommandQueue_Signal(q->pQueue, q->pDrainFence, v);
+    AcquireSRWLockExclusive(&q->km.DrainLock);
+    const UINT64 v = ++q->km.DrainValue;
+    const HRESULT hr = ID3D12CommandQueue_Signal(q->core.pQueue, q->km.pDrainFence, v);
     if (SUCCEEDED(hr))
-        InterlockedExchange64((volatile LONG64 *)&q->DrainVisible, (LONG64)v);
-    ReleaseSRWLockExclusive(&q->DrainLock);
+        InterlockedExchange64((volatile LONG64 *)&q->km.DrainVisible, (LONG64)v);
+    ReleaseSRWLockExclusive(&q->km.DrainLock);
     *pValue = v;
     return hr;
 }
@@ -453,9 +489,9 @@ BOOL triton12QueueGate(PTRITON12_QUEUE q);
 static inline BOOL
 triton12ReportLost(PTRITON12_DEVICE p)
 {
-    if (!npt_device_lost(p->pNptDevice))
+    if (!npt_device_lost(p->km.pNptDevice))
         return FALSE;
-    p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, D3DDDIERR_DEVICEREMOVED);
+    p->core.pUMCallbacks->pfnSetErrorCb(p->core.hRTDevice, D3DDDIERR_DEVICEREMOVED);
     return TRUE;
 }
 void triton12SerialBatchesOn(PTRITON12_DEVICE p);
@@ -650,8 +686,8 @@ void t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
 static inline BOOL
 triton12ArrayView(PTRITON12_RESOURCE r, UINT viewArraySize, UINT firstSlice)
 {
-    if (r && r->pResource)
-        return r->Desc.DepthOrArraySize > 1;
+    if (r && r->core.pResource)
+        return r->core.Desc.DepthOrArraySize > 1;
     return viewArraySize > 1 || firstSlice;
 }
 
@@ -659,8 +695,8 @@ triton12ArrayView(PTRITON12_RESOURCE r, UINT viewArraySize, UINT firstSlice)
 static inline BOOL
 triton12CubeArrayView(PTRITON12_RESOURCE r, UINT numCubes, UINT firstFace)
 {
-    if (r && r->pResource)
-        return r->Desc.DepthOrArraySize > 6;
+    if (r && r->core.pResource)
+        return r->core.Desc.DepthOrArraySize > 6;
     return numCubes > 1 || firstFace;
 }
 

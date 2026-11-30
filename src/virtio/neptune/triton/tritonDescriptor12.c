@@ -79,7 +79,7 @@ t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
     /* A NULL resource is a null view, which is how an app clears a heap
      * slot.  It must still be written: skipping it leaves the slot naming
      * whatever it named before, which may since have been destroyed. */
-    ID3D12Device14_CreateRenderTargetView(p->pDev, r ? r->pResource : NULL,
+    ID3D12Device14_CreateRenderTargetView(p->core.pDev, r ? r->core.pResource : NULL,
                                         &vd, dst);
 }
 
@@ -100,7 +100,7 @@ t12CreateShaderResourceView(D3D12DDI_HDEVICE hDevice,
     D3D12_SHADER_RESOURCE_VIEW_DESC vd;
     convert_SHADER_RESOURCE_VIEW_DESC(pArgs, r, &vd);
     ID3D12Device14_CreateShaderResourceView(
-        p->pDev, r ? r->pResource : NULL, &vd, dst);
+        p->core.pDev, r ? r->core.pResource : NULL, &vd, dst);
 }
 
 VOID APIENTRY
@@ -116,7 +116,7 @@ t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
     D3D12_CONSTANT_BUFFER_VIEW_DESC vd;
     vd.BufferLocation = pDesc->BufferLocation; /* host VA, verbatim */
     vd.SizeInBytes = pDesc->SizeInBytes;
-    ID3D12Device14_CreateConstantBufferView(p->pDev, &vd, dst);
+    ID3D12Device14_CreateConstantBufferView(p->core.pDev, &vd, dst);
 }
 
 VOID APIENTRY
@@ -136,10 +136,10 @@ t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
     if (pArgs->ResourceDimension == D3D12DDI_RD_BUFFER) {
         PTRITON12_RESOURCE c =
             (PTRITON12_RESOURCE)pArgs->Buffer.hDrvCounterResource.pDrvPrivate;
-        counter = (c && c->pResource) ? c->pResource : NULL;
+        counter = (c && c->core.pResource) ? c->core.pResource : NULL;
     }
     ID3D12Device14_CreateUnorderedAccessView(
-        p->pDev, r ? r->pResource : NULL, counter, &vd, dst);
+        p->core.pDev, r ? r->core.pResource : NULL, counter, &vd, dst);
 }
 
 VOID APIENTRY
@@ -156,7 +156,7 @@ t12CreateDepthStencilView(D3D12DDI_HDEVICE hDevice,
     D3D12_DEPTH_STENCIL_VIEW_DESC vd;
     convert_DEPTH_STENCIL_VIEW_DESC(pArgs, r, &vd);
     /* NULL resource is a null view, as for render targets above. */
-    ID3D12Device14_CreateDepthStencilView(p->pDev, r ? r->pResource : NULL,
+    ID3D12Device14_CreateDepthStencilView(p->core.pDev, r ? r->core.pResource : NULL,
                                         &vd, dst);
 }
 
@@ -166,12 +166,12 @@ t12CheckResourceVirtualAddress(D3D12DDI_HDEVICE hDevice,
 {
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
     (void)hDevice;
-    if (!r || !r->pResource)
+    if (!r || !r->core.pResource)
         return 0;
     /* Host VAs pass through verbatim.  Cached because the wrapper call
      * is a wire round trip. */
-    if (!r->GpuVa)
-        r->GpuVa = ID3D12Resource_GetGPUVirtualAddress(r->pResource);
-    return r->GpuVa;
+    if (!r->core.GpuVa)
+        r->core.GpuVa = ID3D12Resource_GetGPUVirtualAddress(r->core.pResource);
+    return r->core.GpuVa;
 }
 

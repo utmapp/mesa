@@ -44,14 +44,14 @@ static bool tritonQueryIsPredicate(D3D11_QUERY q)
  * query exists and its GetData never completes.  E_OUTOFMEMORY is a
  * create error the runtime hands back to the app instead of removing
  * the device.  Both create entry points call this. */
-static void tritonQueryCreateFailed(PTRITON_DEVICE pD, D3D11_QUERY q,
+static void tritonQueryCreateFailed(TRITON_DEVICE_CORE *pD, D3D11_QUERY q,
                                     HRESULT hr)
 {
     TR_LOG("CreateQuery: type %d failed 0x%08lx; refused", (int)q, hr);
     tritonSetCreateError(pD, hr);
 }
 
-static void tritonCreateQueryCommon(PTRITON_DEVICE pD, PTRITON_QUERY q,
+static void tritonCreateQueryCommon(TRITON_DEVICE_CORE *pD, PTRITON_QUERY q,
                                     const D3DWDDM2_0DDIARG_CREATEQUERY *a);
 
 void APIENTRY
@@ -66,7 +66,7 @@ void APIENTRY
 tritonQueryGetData(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery,
                    VOID *pData, UINT DataSize, UINT Flags)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_QUERY  q  = (PTRITON_QUERY)(hQuery.pDrvPrivate);
     if (!pD || !q || !q->pQuery) return;
     /* DDI's D3D10_DDI_GET_DATA_FLAG values match D3D11_ASYNC_GETDATA_DONOTFLUSH.
@@ -158,7 +158,7 @@ static BOOL tritonHostAnswered(HRESULT hr)
 static volatile LONG64 s_hostFmtCache[256];
 
 static HRESULT
-tritonHostFormatSupport(PTRITON_DEVICE pD, DXGI_FORMAT Format, UINT *pSupport)
+tritonHostFormatSupport(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format, UINT *pSupport)
 {
     *pSupport = 0;
     if ((UINT)Format < 256u) {
@@ -188,7 +188,7 @@ tritonHostFormatSupport(PTRITON_DEVICE pD, DXGI_FORMAT Format, UINT *pSupport)
  * multisampling.  Only the host's answer refuses one: a query which failed
  * in the transport lets the create through. */
 BOOL
-tritonFormatCreatable(PTRITON_DEVICE pD, DXGI_FORMAT Format)
+tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format)
 {
     if ((UINT)Format >= 256u)
         return TRUE;
@@ -317,7 +317,7 @@ static BOOL tritonMsaaForbidden(DXGI_FORMAT Format)
  * without this gate it would report MSAA quality for integer / non-target
  * formats; requiring the host's MULTISAMPLE_RENDERTARGET bit first keeps the
  * per-format quality truthful for DXVK, DXMT and D3DMetal alike. */
-static UINT tritonNativeMsaaQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
+static UINT tritonNativeMsaaQuality(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format,
                                     UINT SampleCount, BOOL *pAnswered)
 {
     UINT support = 0;
@@ -340,7 +340,7 @@ static UINT tritonNativeMsaaQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
  * the members that must be lifted to the family value; a member that is not a
  * render target (an SRV-only or otherwise non-renderable format) is exempt and
  * stays at zero. */
-static BOOL tritonHostRenderTargetable(PTRITON_DEVICE pD, DXGI_FORMAT Format,
+static BOOL tritonHostRenderTargetable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format,
                                        BOOL *pAnswered)
 {
     UINT support = 0;
@@ -353,7 +353,7 @@ static BOOL tritonHostRenderTargetable(PTRITON_DEVICE pD, DXGI_FORMAT Format,
                        D3D11_FORMAT_SUPPORT_DEPTH_STENCIL)) != 0;
 }
 
-static UINT tritonMsaaQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
+static UINT tritonMsaaQuality(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format,
                               UINT SampleCount, BOOL *pAnswered)
 {
     if ((UINT)Format < 256u && SampleCount <= 32u) {
@@ -427,7 +427,7 @@ static UINT tritonMsaaQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
  * for MULTISAMPLE_LOAD -- they can never BE an MSAA target (they report 0
  * from tritonMsaaQuality), but they are the only way to READ one, so
  * their load capability follows the family. */
-static UINT tritonMsaaFamilyQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
+static UINT tritonMsaaFamilyQuality(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format,
                                     UINT SampleCount, BOOL *pAnswered)
 {
     const DXGI_FORMAT *group = tritonMsaaGroup(Format);
@@ -468,7 +468,7 @@ static UINT tritonTranslateFormatSupport(UINT s1, UINT s2)
 void APIENTRY
 tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOut)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     if (!pD || !pOut) { if (pOut) *pOut = 0; return; }
     *pOut = 0;
     if ((UINT)Format < 256u) {
@@ -583,7 +583,7 @@ void APIENTRY
 tritonCheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format,
                                     UINT SampleCount, UINT *pNumQualityLevels)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     if (!pD || !pNumQualityLevels) { if (pNumQualityLevels) *pNumQualityLevels = 0; return; }
     /* Answer from the same cached mask CheckFormatSupport builds, so quality
      * and the MULTISAMPLE_RENDERTARGET bit cannot diverge: D3DMetal reports
@@ -638,14 +638,14 @@ void APIENTRY
 tritonDiscard(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
               VOID *hResourceOrView, const D3D10_DDI_RECT *pRects, UINT NumRects)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     if (!pD || !hResourceOrView) return;
     ID3D11View *pView = NULL;
     switch (HandleType) {
     case D3D10DDI_HT_RESOURCE: {
         PTRITON_RESOURCE r = (PTRITON_RESOURCE)(hResourceOrView);
-        if (r->pResource)
-            ID3D11DeviceContext4_DiscardResource(pD->pCtx, r->pResource);
+        if (r->core.pResource)
+            ID3D11DeviceContext4_DiscardResource(pD->pCtx, r->core.pResource);
         return;
     }
     case D3D10DDI_HT_SHADERRESOURCEVIEW:
@@ -679,7 +679,7 @@ tritonClearView(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
                 VOID *hView, const FLOAT Color[4],
                 const D3D10_DDI_RECT *pRect, UINT NumRects)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     if (!pD || !hView) return;
     /* PFND3D11_1DDI_CLEARVIEW: valid types are RTV, UAV, and the video
      * view family. DSV uses pfnClearDepthStencilView instead. */
@@ -720,7 +720,7 @@ tritonCheckMultisampleQualityLevels_1_3(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Fo
                                         UINT SampleCount, UINT Flags,
                                         UINT *pNumQualityLevels)
 {
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     if (!pD || !pNumQualityLevels) { if (pNumQualityLevels) *pNumQualityLevels = 0; return; }
     /* The ordinary (Flags == 0) WDDM 1.3 query has the same contract as the
      * legacy DDI, so route it through the family-normalized 11.x handler.
@@ -785,7 +785,7 @@ tritonSetMarkerMode(D3D10DDI_HDEVICE hDev, D3DWDDM1_3DDI_MARKER_TYPE type, UINT 
  * host.  There is no CreatePredicate1, so predicates take the 11.0 call with
  * ContextType dropped. */
 static void
-tritonCreateQueryCommon(PTRITON_DEVICE pD, PTRITON_QUERY q,
+tritonCreateQueryCommon(TRITON_DEVICE_CORE *pD, PTRITON_QUERY q,
                         const D3DWDDM2_0DDIARG_CREATEQUERY *a)
 {
     if (!pD || !q) return;
@@ -815,6 +815,6 @@ tritonCreateQuery_WDDM2_0(D3D10DDI_HDEVICE hDevice,
                           const D3DWDDM2_0DDIARG_CREATEQUERY *pArgs,
                           D3D10DDI_HQUERY hQuery, D3D10DDI_HRTQUERY hRTQuery)
 {
-    tritonCreateQueryCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
+    tritonCreateQueryCommon((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate,
                             (PTRITON_QUERY)hQuery.pDrvPrivate, pArgs);
 }

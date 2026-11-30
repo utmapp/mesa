@@ -48,7 +48,7 @@ t12KmAllocate(void *data, D3DDDICB_ALLOCATE *pAlloc)
     cb.NumAllocations        = 1;
     cb.pAllocationInfo       = &ai;
 
-    HRESULT hr = p->pUMCallbacks->pfnAllocateCb(p->hRTDevice, &cb);
+    HRESULT hr = p->core.pUMCallbacks->pfnAllocateCb(p->core.hRTDevice, &cb);
     if (SUCCEEDED(hr)) {
         in->hAllocation     = ai.hAllocation;
         pAlloc->hKMResource = cb.hKMResource;
@@ -66,7 +66,7 @@ t12KmDeallocate(void *data, const D3DDDICB_DEALLOCATE *pDealloc)
     da.hResource      = pDealloc->hResource;
     da.NumAllocations = pDealloc->NumAllocations;
     da.HandleList     = pDealloc->HandleList;
-    return p->pUMCallbacks->pfnDeallocateCb(p->hRTDevice, &da);
+    return p->core.pUMCallbacks->pfnDeallocateCb(p->core.hRTDevice, &da);
 }
 
 /* Whether the host's D3D12 back end is one the driver offers D3D12 on:
@@ -175,15 +175,15 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
         return E_FAIL;
 
     memset(p, 0, sizeof(*p));
-    p->pAdapter     = pAdapter;
-    p->hRTDevice    = pArgs->hRTDevice;
-    p->KTCallbacks  = *pArgs->pKTCallbacks;
-    tritonKmInit(&p->Km, pAdapter->hRTAdapter.handle, pArgs->hRTDevice.handle,
-                 pAdapter->pAdapterCallbacks, &p->KTCallbacks);
-    p->pUMCallbacks = pArgs->p12UMCallbacks_0022;
+    p->km.pAdapter     = pAdapter;
+    p->core.hRTDevice    = pArgs->hRTDevice;
+    p->km.KTCallbacks  = *pArgs->pKTCallbacks;
+    tritonKmInit(&p->km.Km, pAdapter->hRTAdapter.handle, pArgs->hRTDevice.handle,
+                 pAdapter->pAdapterCallbacks, &p->km.KTCallbacks);
+    p->core.pUMCallbacks = pArgs->p12UMCallbacks_0022;
     if (pArgs->Interface >= D3D12DDI_INTERFACE_VERSION_R5)
-        p->pUMCallbacks50 = pArgs->p12UMCallbacks_0050;
-    p->Km.Runtime.hooks = (struct wddm_d3dddi_hooks){
+        p->core.pUMCallbacks50 = pArgs->p12UMCallbacks_0050;
+    p->km.Km.Runtime.hooks = (struct wddm_d3dddi_hooks){
         .data       = p,
         .allocate   = t12KmAllocate,
         .deallocate = t12KmDeallocate,
@@ -199,16 +199,16 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     if (!triton12HostTakesD3D12(pAdapter->HostCaps)) {
         TR_LOG("12.CreateDevice: the host has no D3D12 back end which takes "
                "DXIL (caps=0x%08x)", pAdapter->HostCaps);
-        tritonKmDestroy(&p->Km);
+        tritonKmDestroy(&p->km.Km);
         return DXGI_ERROR_UNSUPPORTED;
     }
     HRESULT hr = npt_d3d12_create_device_ddi(
-        &p->Km.Runtime, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device14,
+        &p->km.Km.Runtime, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device14,
         (void **)&dev);
     if (FAILED(hr) || !dev) {
         TR_LOG("12.CreateDevice: host has no ID3D12Device14 (0x%08lx)",
                (unsigned long)hr);
-        tritonKmDestroy(&p->Km);
+        tritonKmDestroy(&p->km.Km);
         return FAILED(hr) ? hr : E_FAIL;
     }
     TR_LOG("12.CreateDevice: inner Neptune ID3D12Device up (%p)", (void *)dev);
@@ -243,15 +243,15 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
             TR_LOG("12.CreateDevice: host has no ID3D12GraphicsCommandList10 "
                    "(0x%08lx)", (unsigned long)hr);
             ID3D12Device14_Release(dev);
-            tritonKmDestroy(&p->Km);
+            tritonKmDestroy(&p->km.Km);
             return hr;
         }
     }
-    p->pDev = dev;
-    p->pNptDevice = npt_device_ref_of_wrapper(dev);
+    p->core.pDev = dev;
+    p->km.pNptDevice = npt_device_ref_of_wrapper(dev);
     /* Before anything on the device arms an event: the queues' gates get
      * rings of their own (GateRings in triton12.h). */
-    p->GateRings = npt_d3d12_reserve_gate_rings(dev);
+    p->km.GateRings = npt_d3d12_reserve_gate_rings(dev);
 
     /* Host tiled-resource support, which picks the reserved-resource
      * path in tritonResource12.c: a nonzero tier means the host honours
@@ -260,25 +260,25 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS opts;
         memset(&opts, 0, sizeof(opts));
-        p->HostTiledTier = 0;
+        p->core.HostTiledTier = 0;
         if (SUCCEEDED(ID3D12Device14_CheckFeatureSupport(
                 dev, D3D12_FEATURE_D3D12_OPTIONS, &opts, sizeof(opts))))
-            p->HostTiledTier = (UINT)opts.TiledResourcesTier;
+            p->core.HostTiledTier = (UINT)opts.TiledResourcesTier;
         TR_LOG("12.CreateDevice: host TiledResourcesTier=%u -> reserved resources %s",
-               p->HostTiledTier,
-               p->HostTiledTier ? "FORWARDED (sparse host backing)"
+               p->core.HostTiledTier,
+               p->core.HostTiledTier ? "FORWARDED (sparse host backing)"
                                 : "committed-backing shim");
     }
 
     /* Queue registry lock, for cross-queue submission ordering.  Initialised
      * here rather than lazily on first queue create: CreateCommandQueue is
      * free-threaded, so a lazy init would race two queues into two locks. */
-    InitializeCriticalSection(&p->QueueLock);
-    InitializeCriticalSection(&p->ScratchLock);
-    InitializeSRWLock(&p->KmAllocLock);
+    InitializeCriticalSection(&p->km.QueueLock);
+    InitializeCriticalSection(&p->core.ScratchLock);
+    InitializeSRWLock(&p->km.KmAllocLock);
     triton12ShareInit(p);
-    p->QueueLockInit = TRUE;
-    p->Km.pLock = &p->QueueLock;
+    p->km.QueueLockInit = TRUE;
+    p->km.Km.pLock = &p->km.QueueLock;
 
     /* Device-funcs tables are not filled here: the runtime requests each
      * one separately through pfnFillDDITable. */
@@ -293,33 +293,33 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
     if (!p)
         return;
     for (UINT i = 0; i < TRITON12_POOL_TYPES; i++) {
-        if (p->pScratchAlloc[i]) {
-            ID3D12CommandAllocator_Release(p->pScratchAlloc[i]);
-            p->pScratchAlloc[i] = NULL;
+        if (p->core.pScratchAlloc[i]) {
+            ID3D12CommandAllocator_Release(p->core.pScratchAlloc[i]);
+            p->core.pScratchAlloc[i] = NULL;
         }
     }
-    if (p->pSerialQueue) {
-        ID3D12CommandQueue_Release(p->pSerialQueue);
-        p->pSerialQueue = NULL;
+    if (p->km.pSerialQueue) {
+        ID3D12CommandQueue_Release(p->km.pSerialQueue);
+        p->km.pSerialQueue = NULL;
     }
     /* Before the device: the entries hold its children. */
     triton12ShareFini(p);
-    if (p->pDev) {
-        ID3D12Device14_Release(p->pDev);
-        p->pDev = NULL;
+    if (p->core.pDev) {
+        ID3D12Device14_Release(p->core.pDev);
+        p->core.pDev = NULL;
     }
-    npt_device_unref_runtime_destroyed(p->pNptDevice);
-    p->pNptDevice = NULL;
+    npt_device_unref_runtime_destroyed(p->km.pNptDevice);
+    p->km.pNptDevice = NULL;
     /* The residency requests the paging queue granted die with this
      * device's allocations. */
-    tritonKmDestroy(&p->Km);
-    if (p->QueueLockInit) {
-        p->QueueLockInit = FALSE;
-        p->QueueCount = 0;
-        DeleteCriticalSection(&p->QueueLock);
-        DeleteCriticalSection(&p->ScratchLock);
+    tritonKmDestroy(&p->km.Km);
+    if (p->km.QueueLockInit) {
+        p->km.QueueLockInit = FALSE;
+        p->km.QueueCount = 0;
+        DeleteCriticalSection(&p->km.QueueLock);
+        DeleteCriticalSection(&p->core.ScratchLock);
     }
-    p->pAdapter = NULL;
+    p->km.pAdapter = NULL;
 }
 
 static HRESULT APIENTRY
@@ -347,7 +347,7 @@ triton12GetSupportedVersions(D3D12DDI_HADAPTER hAdapter,
      * DXIL (D3D12CreateDevice fails DXGI_ERROR_UNSUPPORTED right after its
      * caps sweep), and its queues are hardware queues of the scheduler,
      * which is what orders a queue's work against the application's
-     * fences (tritonQueue12.c).  A host without a D3D12 back end, or
+     * fences (tritonQueueKm12.c).  A host without a D3D12 back end, or
      * whose back end takes no DXIL, gets no D3D12: nothing is offered, as
      * without a host at all (as tritonSelectVersions does for D3D11), and
      * CreateDevice refuses it as well. */
@@ -1110,7 +1110,7 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
     q.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
     q.NumQualityLevels = 0;
     HRESULT hr = ID3D12Device14_CheckFeatureSupport(
-        p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q));
+        p->core.pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q));
     if (SUCCEEDED(hr))
         n = q.NumQualityLevels;
     fromHost = t12HostAnswered(hr);
@@ -1132,7 +1132,7 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
         qd.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
         qd.NumQualityLevels = 0;
         hr = ID3D12Device14_CheckFeatureSupport(
-            p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &qd, sizeof(qd));
+            p->core.pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &qd, sizeof(qd));
         if (SUCCEEDED(hr) && qd.NumQualityLevels > n)
             n = qd.NumQualityLevels;
         if (!t12HostAnswered(hr))
@@ -1171,7 +1171,7 @@ triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
     fs.Support1 = 0;
     fs.Support2 = 0;
     HRESULT hr = ID3D12Device14_CheckFeatureSupport(
-        p->pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof(fs));
+        p->core.pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof(fs));
 
     UINT caps = 0;
     if (SUCCEEDED(hr)) {
