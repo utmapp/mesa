@@ -251,3 +251,50 @@ npt_overrides_d3d11_fence_init(void)
                            sizeof(struct npt_d3d11_fence_aux),
                            npt_d3d11_fence_aux_init);
 }
+
+/* ---- The frame gate, for the D3D11 DDI (tritonDxgi.c) -------------------- */
+
+/* Sets the gate rings of the device behind `device_wrapper` aside, before
+ * any arm on it; returns how many there are (0: no gates). */
+UINT npt_d3d11_reserve_gate_rings(void *device_wrapper);
+
+UINT
+npt_d3d11_reserve_gate_rings(void *device_wrapper)
+{
+   struct npt_device *dev = npt_com_self_device(device_wrapper);
+   return dev ? npt_event_reserve_gate_rings(dev) : 0;
+}
+
+/* The host knows the fence once this returns: a gate's payload names it
+ * and does not travel on the fence's ring. */
+void npt_d3d11_fence_roundtrip(void *fence_wrapper);
+
+void
+npt_d3d11_fence_roundtrip(void *fence_wrapper)
+{
+   (void)npt_call_ID3D11Fence_GetCompletedValue(
+      npt_com_self_ring(fence_wrapper), npt_com_self_id(fence_wrapper));
+}
+
+/* Gate on `fence_wrapper` reaching `value` (npt_event_d3d11_gate). */
+BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
+                          const UINT *primaries, UINT primary_count,
+                          UINT *out_sync, UINT64 *out_sync_value);
+
+BOOL
+npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
+                     const UINT *primaries, UINT primary_count,
+                     UINT *out_sync, UINT64 *out_sync_value)
+{
+   struct npt_device *dev = npt_com_self_device(fence_wrapper);
+   uint32_t sync = 0;
+   uint64_t sync_value = 0;
+   if (!dev ||
+       !npt_event_d3d11_gate(dev, fence_wrapper, value,
+                             (const uint32_t *)primaries, primary_count,
+                             &sync, &sync_value))
+      return 0;
+   *out_sync = sync;
+   *out_sync_value = sync_value;
+   return 1;
+}

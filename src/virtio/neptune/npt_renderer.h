@@ -230,6 +230,18 @@ struct npt_renderer_ops {
    bool (*submit_fence_sync)(struct npt_renderer *renderer, uint32_t ring_idx,
                              uint32_t *out_sync, uint64_t *out_value);
 
+   /* A command to the frame queue (the hardware queue of
+    * submit_fence_sync), with a payload the host runs when the scheduler
+    * lets the command through: a gate wait, which names its own fence, so
+    * the command is answered when that fence is reached and nothing has to
+    * be paired with it.  primaries are the allocation handles of the
+    * primaries the frame ends in.  *out_sync and *out_value as
+    * submit_fence_sync. */
+   bool (*submit_gate)(struct npt_renderer *renderer, uint32_t ring_idx,
+                       const void *cmd, size_t size,
+                       const uint32_t *primaries, unsigned primary_count,
+                       uint32_t *out_sync, uint64_t *out_value);
+
    /* The last value the fence of submit_fence_sync has reached. */
    uint64_t (*fence_sync_completed)(struct npt_renderer *renderer);
 
@@ -581,6 +593,20 @@ npt_renderer_submit_present_fence_direct(struct npt_renderer *renderer,
                                                        direct_ok);
    }
    return npt_renderer_submit_present_fence(renderer, ring_idx);
+}
+
+static inline bool
+npt_renderer_submit_gate(struct npt_renderer *renderer, uint32_t ring_idx,
+                         const void *cmd, size_t size,
+                         const uint32_t *primaries, unsigned primary_count,
+                         uint32_t *out_sync, uint64_t *out_value)
+{
+   if (renderer->ops.submit_gate) {
+      return renderer->ops.submit_gate(renderer, ring_idx, cmd, size,
+                                       primaries, primary_count, out_sync,
+                                       out_value);
+   }
+   return false;
 }
 
 static inline bool

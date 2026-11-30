@@ -185,6 +185,9 @@ struct npt_capset {
  * with single-sample targets (target-independent rasterization) by itself,
  * so nothing needs NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR. */
 #define NPT_CAPSET_CAP_D3D11_TIR                 (1u << 8)
+/* The host's gate wait takes an ID3D11Fence as well as an ID3D12Fence; a
+ * host without the bit goes fatal on one. */
+#define NPT_CAPSET_CAP_GATE_D3D11                (1u << 9)
 
 #ifdef __WINE__
 void npt_log_impl(const char *fmt, ...);

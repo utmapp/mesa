@@ -62,6 +62,19 @@ bool npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
                                 uint64_t value, uint32_t *out_sync,
                                 uint64_t *out_sync_value);
 
+/* The gate of a D3D11 frame: one submission to the transport's frame queue
+ * whose payload is a gate wait on (fence, value), so the submission is
+ * answered when the GPU has reached the value -- no reply to wait for and
+ * no token to pair.  *out_sync reaches *out_sync_value then; a kernel
+ * context made to wait for that is held behind the frame.  primaries are
+ * the allocation handles of the primaries the frame ends in.  False where
+ * the host's gate does not take a D3D11 fence (NPT_CAPSET_CAP_GATE_D3D11),
+ * the transport has no frame queue, or the device kept no gate rings
+ * (npt_event_reserve_gate_rings). */
+bool npt_event_d3d11_gate(struct npt_device *dev, void *fence, uint64_t value,
+                          const uint32_t *primaries, unsigned primary_count,
+                          uint32_t *out_sync, uint64_t *out_sync_value);
+
 /* Sets the upper half of the device's event rings aside for gates, before
  * its first arm, and returns how many there are (0: no gates).  Callers may
  * share a gate ring: a gate carries its own arm. */

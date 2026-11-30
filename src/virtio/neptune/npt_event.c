@@ -694,6 +694,45 @@ npt_event_d3d11_fence_sync(struct npt_device *dev, void *fence,
    return ok;
 }
 
+struct d3d11_gate_submit {
+   struct npt_renderer *renderer;
+   const uint32_t *primaries;
+   unsigned primary_count;
+   uint32_t *out_sync;
+   uint64_t *out_sync_value;
+};
+
+static bool
+d3d11_gate_submit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
+{
+   const struct d3d11_gate_submit *g = data;
+   return npt_renderer_submit_gate(g->renderer, ring_idx, cmd, size,
+                                   g->primaries, g->primary_count,
+                                   g->out_sync, g->out_sync_value);
+}
+
+bool
+npt_event_d3d11_gate(struct npt_device *dev, void *fence, uint64_t value,
+                     const uint32_t *primaries, unsigned primary_count,
+                     uint32_t *out_sync, uint64_t *out_sync_value)
+{
+   if (!dev || !dev->event || !fence ||
+       !(dev->renderer->info.caps_flags & NPT_CAPSET_CAP_GATE_D3D11))
+      return false;
+
+   struct d3d11_gate_submit g = {
+      .renderer = dev->renderer,
+      .primaries = primaries,
+      .primary_count = primary_count,
+      .out_sync = out_sync,
+      .out_sync_value = out_sync_value,
+   };
+   /* One gate ring for the device's frames: they are submitted one at a
+    * time, by the caller's lock, and a gate carries its own arm. */
+   return npt_event_gate_arm(dev, 0, npt_com_self_id(fence), value,
+                             d3d11_gate_submit, &g);
+}
+
 uint32_t
 npt_event_reserve_gate_rings(struct npt_device *dev)
 {

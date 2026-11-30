@@ -146,14 +146,15 @@ npt_vgw32_queue_fini(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue)
 static NTSTATUS
 npt_vgw32_queue_submit(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
                        uint8_t ring_idx, const void *data, size_t size,
+                       const D3DKMT_HANDLE *primaries, unsigned primary_count,
                        uint64_t *id)
 {
    if (npt_renderer_runtime_gone(&gpu->base))
       return STATUS_DEVICE_REMOVED;
    EnterCriticalSection(&queue->cs);
    NTSTATUS status = wddm_virtgpu_submit_hw(gpu->wddm, &queue->q, true,
-                                            ring_idx, data, size, NULL, 0,
-                                            id);
+                                            ring_idx, data, size, primaries,
+                                            primary_count, id);
    LeaveCriticalSection(&queue->cs);
    return status;
 }
@@ -281,7 +282,7 @@ npt_vgw32_submit_cmd_sync(struct npt_renderer *r, const void *data,
 
    uint64_t id = 0;
    NTSTATUS status =
-      npt_vgw32_queue_submit(gpu, &gpu->sync, 0, data, size, &id);
+      npt_vgw32_queue_submit(gpu, &gpu->sync, 0, data, size, NULL, 0, &id);
    if (NT_SUCCESS(status) && npt_vgw32_progress(&gpu->sync) < id) {
       /* In slices, so that a host worker which died under the command (the
        * watchdog marks the renderer lost) ends the wait. */
@@ -320,10 +321,34 @@ npt_vgw32_submit_fence_sync(struct npt_renderer *r, uint32_t ring_idx,
 
    uint64_t id = 0;
    NTSTATUS status = npt_vgw32_queue_submit(gpu, &gpu->frame,
-                                            (uint8_t)ring_idx, NULL, 0, &id);
+                                            (uint8_t)ring_idx, NULL, 0, NULL,
+                                            0, &id);
    if (!NT_SUCCESS(status)) {
       npt_log("virtgpu: submit_fence_sync (ring %u) failed 0x%lx", ring_idx,
               status);
+      npt_vgw32_check_lost(gpu, status);
+      return false;
+   }
+   *out_sync = gpu->frame.q.hw.progress_fence.handle;
+   *out_value = id;
+   return true;
+}
+
+static bool
+npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
+                      const void *cmd, size_t size,
+                      const uint32_t *primaries, unsigned primary_count,
+                      uint32_t *out_sync, uint64_t *out_value)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+
+   uint64_t id = 0;
+   NTSTATUS status =
+      npt_vgw32_queue_submit(gpu, &gpu->frame, (uint8_t)ring_idx, cmd, size,
+                             (const D3DKMT_HANDLE *)primaries, primary_count,
+                             &id);
+   if (!NT_SUCCESS(status)) {
+      npt_log("virtgpu: submit_gate (ring %u) failed 0x%lx", ring_idx, status);
       npt_vgw32_check_lost(gpu, status);
       return false;
    }
@@ -513,6 +538,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    gpu->base.ops.submit_cmd_sync = npt_vgw32_submit_cmd_sync;
    if (gpu->frame.has_queue) {
       gpu->base.ops.submit_fence_sync = npt_vgw32_submit_fence_sync;
+      gpu->base.ops.submit_gate = npt_vgw32_submit_gate;
       gpu->base.ops.fence_sync_completed = npt_vgw32_fence_sync_completed;
       gpu->base.ops.fence_sync_wait = npt_vgw32_fence_sync_wait;
    }
