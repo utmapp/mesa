@@ -24,35 +24,6 @@
 #include "tritonHostCaps.h"
 #include "tritonNeptuneKm.h"
 
-/* WDDM 2.2 shader-cache-session stubs.  The runtime only drives these when
- * the driver requests a runtime cache (D3DWDDM2_2DDICAPS_SHADERCACHE,
- * answered FALSE -- compilation happens host-side and both backends keep
- * their own caches), but the entries must be callable-safe regardless. */
-SIZE_T APIENTRY tritonCalcPrivateShaderCacheSessionSize(D3D10DDI_HDEVICE hDevice)
-{
-    (void)hDevice;
-    return sizeof(void *); /* smallest non-zero private size */
-}
-
-VOID APIENTRY tritonCreateShaderCacheSession(D3D10DDI_HDEVICE hDevice,
-                                                    D3DWDDM2_2DDI_HCACHESESSION hSession,
-                                                    D3DWDDM2_2DDI_HRTCACHESESSION hRTSession)
-{
-    (void)hDevice; (void)hSession; (void)hRTSession;
-}
-
-VOID APIENTRY tritonDestroyShaderCacheSession(D3D10DDI_HDEVICE hDevice,
-                                                     D3DWDDM2_2DDI_HCACHESESSION hSession)
-{
-    (void)hDevice; (void)hSession;
-}
-
-VOID APIENTRY tritonSetShaderCacheSession(D3D10DDI_HDEVICE hDevice,
-                                                 D3DWDDM2_2DDI_HCACHESESSION hSession)
-{
-    (void)hDevice; (void)hSession;
-}
-
 /* ---------- DestroyDevice ---------- */
 
 void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)

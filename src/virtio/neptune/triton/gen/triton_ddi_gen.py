@@ -985,6 +985,17 @@ FUNCS += [
     size_of("CalcPrivateRasterizerStateSize_WDDM2_0", "TRITON_RASTERIZERSTATE"),
     size_of("CalcPrivateSamplerSize", "TRITON_SAMPLER"),
 
+    # Shader cache sessions.  The runtime drives them only when the driver
+    # asks for a cache of the runtime's (D3DWDDM2_2DDICAPS_SHADERCACHE, which
+    # is answered FALSE: the host compiles the shaders and keeps its own
+    # caches), but the slots are called all the same.  The size is the
+    # smallest which is not zero.
+    ("CalcPrivateShaderCacheSessionSize", None,
+     [("unused_all",), ("return", "sizeof(void *)")]),
+    ("CreateShaderCacheSession", None, [("unused_all",)]),
+    ("DestroyShaderCacheSession", None, [("unused_all",)]),
+    ("SetShaderCacheSession", None, [("unused_all",)]),
+
     # Its destruction is by hand: the device remembers the bound one.
     ("CreateBlendState", [HDEV, "pDesc", "hState", "hRTState"],
      [("unused", "hRTState"), ("construct", "TRITON_BLENDSTATE", "hState", "s"),
@@ -1337,6 +1348,17 @@ FUNCS12 += [
       ("convert_desc", "SAMPLER_DESC", "pArgs->pSamplerDesc", "Desc"),
       ("invoke", DEV12, "hDevice", "CreateSampler", ["&Desc", "ApiDest"])]),
 
+    size_of("CalcPrivateShaderSize", "TRITON12_SHADER"),
+    size_of("CalcPrivateMeshShaderSize", "TRITON12_SHADER"),
+    size_of("CalcPrivateGsWithSoSize", "TRITON12_SHADER"),
+    size_of("CalcPrivateGsWithSoSize0026", "TRITON12_SHADER"),
+    size_of("CalcPrivateElementLayoutSize", "TRITON12_ELAYOUT"),
+    size_of("CalcPrivateBlendStateSize", "TRITON12_BLEND"),
+    size_of("CalcPrivateDepthStencilStateSize", "TRITON12_DS"),
+    size_of("CalcPrivateDepthStencilStateSize0025", "TRITON12_DS"),
+    size_of("CalcPrivateRasterizerStateSize", "TRITON12_RASTER"),
+    size_of("CalcPrivateRootSignatureSize", "TRITON12_ROOTSIG"),
+    size_of("CalcPrivatePipelineStateSize", "TRITON12_PSO"),
     size_of("CalcPrivateCommandAllocatorSize", "TRITON12_ALLOCATOR"),
     size_of("CalcPrivateCommandPoolSize", "TRITON12_POOL"),
     size_of("CalcPrivateCommandRecorderSize", "TRITON12_RECORDER"),
@@ -1437,7 +1459,21 @@ SLOTS.update({
     "CalcPrivateRasterizerStateSize_WDDM2_0": (None, "pfnCalcPrivateRasterizerStateSize"),
     "CreateRasterizerState_WDDM2_0": (None, "pfnCreateRasterizerState"),
 })
+OLD12 = "D3D12DDI_DEVICE_FUNCS_CORE_0022"
 SLOTS12.update({
+    "CalcPrivateShaderSize": (OLD12, "pfnCalcPrivateShaderSize"),
+    "CalcPrivateMeshShaderSize": (TABLE12_DEVICE, "pfnCalcPrivateMeshShaderSize"),
+    "CalcPrivateGsWithSoSize": (OLD12, "pfnCalcPrivateGeometryShaderWithStreamOutput"),
+    "CalcPrivateGsWithSoSize0026": (TABLE12_DEVICE,
+                                    "pfnCalcPrivateGeometryShaderWithStreamOutput"),
+    "CalcPrivateElementLayoutSize": (TABLE12_DEVICE, "pfnCalcPrivateElementLayoutSize"),
+    "CalcPrivateBlendStateSize": (TABLE12_DEVICE, "pfnCalcPrivateBlendStateSize"),
+    "CalcPrivateDepthStencilStateSize": (OLD12, "pfnCalcPrivateDepthStencilStateSize"),
+    "CalcPrivateDepthStencilStateSize0025": (TABLE12_DEVICE,
+                                             "pfnCalcPrivateDepthStencilStateSize"),
+    "CalcPrivateRasterizerStateSize": (TABLE12_DEVICE, "pfnCalcPrivateRasterizerStateSize"),
+    "CalcPrivateRootSignatureSize": (TABLE12_DEVICE, "pfnCalcPrivateRootSignatureSize"),
+    "CalcPrivatePipelineStateSize": (OLD12, "pfnCalcPrivatePipelineStateSize"),
     "CalcPrivateCommandAllocatorSize": ("D3D12DDI_DEVICE_FUNCS_CORE_0022",
                                         "pfnCalcPrivateCommandAllocatorSize"),
     "CalcPrivateCommandListSize": ("D3D12DDI_DEVICE_FUNCS_CORE_0022",
@@ -2050,7 +2086,7 @@ def stub_body(ret, nparams, hit):
     return "{ %s %s;%s }\n" % (unused, hit, tail)
 
 
-def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit):
+def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit, gen_pfn):
     """The stubs, the fills and the prototypes of the hand-written entry
     points of one family: (header text, source text)."""
     CAST_LAYOUTS.clear()
@@ -2077,6 +2113,12 @@ def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit):
                         # begins, which is checked here, field by field.
                         prefix_compatible(ddi, detail, protos[detail], pfn)
                         value = "(%s)%s" % (types[table][slot], detail)
+                elif detail in gen_pfn and (gen_pfn[detail]["ret"], gen_pfn[detail]["params"]) != \
+                        (pfn["ret"], pfn["params"]):
+                    # The same of a generated entry point, whose type is that
+                    # of the slot its table entry names.
+                    prefix_compatible(ddi, detail, gen_pfn[detail], pfn)
+                    value = "(%s)%s" % (types[table][slot], detail)
             elif kind == "stub":
                 key = (slot, pfn["ret"], tuple(pfn["params"]))
                 if key not in stubs:
@@ -2701,16 +2743,21 @@ def main():
     classes11 = classify(ddi, tables11, generated11, STUBBED, LEFT_NULL)
     classes12 = classify(ddi, tables12, generated12, STUBBED12, {},
                          all_stubbed={TABLE12_DXGI: D3D12_NO_DXGI})
+    families = [(sfx, prefix, include, unwraps, structs,
+                 typed(ddi, table, funcs, SLOTS12 if sfx else SLOTS))
+                for sfx, prefix, include, unwraps, structs, funcs, table in FAMILIES]
+    gen_pfn = {sfx: {prefix + name: {"ret": ret, "params": [t for t, _ in args]}
+                     for name, args, _, ret in funcs}
+               for sfx, prefix, _, _, _, funcs in families}
     tables = {
         "": gen_tables(ddi, "", tables11, classes11, generated11, "tritonStub",
-                       'TR_STUB("%s")'),
+                       'TR_STUB("%s")', gen_pfn[""]),
         "12": gen_tables(ddi, "12", tables12, classes12, generated12, "t12stub_",
-                         'T12_STUB_HIT("%s")'),
+                         'T12_STUB_HIT("%s")', gen_pfn["12"]),
     }
     with open(os.path.join(a.outdir, "triton_ddi_coverage.txt"), "w") as f:
         f.write(gen_coverage([classes11, classes12]))
-    for sfx, prefix, include, unwraps, structs, funcs, table in FAMILIES:
-        funcs = typed(ddi, table, funcs, SLOTS12 if sfx else SLOTS)
+    for sfx, prefix, include, unwraps, structs, funcs in families:
         head, body = tables[sfx]
         for fname, text in (("tritonUnwrap%s.h" % sfx, gen_unwrap(sfx, unwraps)),
                             ("tritonConvert%s.h" % sfx, gen_convert(ddi, sfx, structs)),

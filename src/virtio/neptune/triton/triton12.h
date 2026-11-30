@@ -17,6 +17,9 @@
 #include <d3d12.h>
 #include <d3d12umddi.h>
 
+#include "tritonDxbc.h"
+#include "tritonDxil.h"
+
 struct triton_host_caps12;
 
 /* Command-list types a command pool can back: DIRECT, BUNDLE, COMPUTE,
@@ -659,6 +662,46 @@ t12TileShape(DXGI_FORMAT fmt, TRITON12_TILE_SHAPE *out)
     out->TexelH = out->ElemH * blockEdge;
     out->RowBytes = out->ElemW * elemBytes;
 }
+
+/* ---------- shaders and pipeline state (tritonPipeline12.c) ----------
+ *
+ * The DDI creates the parts of a pipeline one by one and names them when it
+ * creates the pipeline, where the API takes them all at once: each is kept
+ * as the DDI gave it. */
+typedef struct TRITON12_SHADER
+{
+    void   *pDxbc;   /* full container: rebuilt DXBC, or verbatim DXIL */
+    SIZE_T  cbDxbc;
+    BOOL    IsDxil;  /* container carries a DXIL part (forwarded verbatim) */
+    /* DXIL vertex shaders: the input signature, read once at create; NULL
+     * when the program could not be read. */
+    TritonDxilInputSig *pDxilInputs;
+    /* A geometry shader made with stream output: the DDI's declaration,
+     * which names output registers.  The API names semantics, which come
+     * from the shader's output signature at pipeline creation
+     * (t12StreamOutputDesc). */
+    BOOL    HasSo;
+    D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pSoDecl;
+    UINT    cSoDecl;
+    UINT    SoStrides[D3D12_SO_BUFFER_SLOT_COUNT];
+    UINT    cSoStrides;
+    UINT    SoRasterizedStream;
+} TRITON12_SHADER, *PTRITON12_SHADER;
+
+#define T12_SO_DECL_MAX (D3D12_SO_STREAM_COUNT * D3D12_SO_OUTPUT_COMPONENT_COUNT)
+
+typedef struct TRITON12_BLEND    { D3D12DDI_BLEND_DESC_0010 d; }        TRITON12_BLEND;
+/* _0025 layout: the _0010 desc with DepthBoundsTestEnable appended.  The
+ * R3 (_0022) table hands the shorter desc, which leaves the flag clear. */
+typedef struct TRITON12_DS       { D3D12DDI_DEPTH_STENCIL_DESC_0025 d; } TRITON12_DS;
+typedef struct TRITON12_RASTER   { D3D12DDI_RASTERIZER_DESC_0010 d; }   TRITON12_RASTER;
+typedef struct TRITON12_ROOTSIG  { ID3D12RootSignature *pRS; }          TRITON12_ROOTSIG;
+typedef struct TRITON12_PSO      { ID3D12PipelineState *pPSO; }         TRITON12_PSO;
+typedef struct TRITON12_ELAYOUT
+{
+    UINT NumElements;
+    D3D12DDIARG_INPUT_ELEMENT_DESC Elements[32];
+} TRITON12_ELAYOUT;
 
 /* The entry points' prototypes, each from the type of its DDI table slot,
  * and the table fills (generated, gen/triton_ddi_gen.py). */

@@ -31,50 +31,7 @@ npt_D3D12SerializeVersionedRootSignature(
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *pRootSignature,
     ID3DBlob **ppBlob, ID3DBlob **ppErrorBlob);
 
-typedef struct TRITON12_SHADER
-{
-    void   *pDxbc;   /* full container: rebuilt DXBC, or verbatim DXIL */
-    SIZE_T  cbDxbc;
-    BOOL    IsDxil;  /* container carries a DXIL part (forwarded verbatim) */
-    /* DXIL vertex shaders: the input signature, read once at create; NULL
-     * when the program could not be read. */
-    TritonDxilInputSig *pDxilInputs;
-    /* A geometry shader made with stream output: the DDI's declaration,
-     * which names output registers.  The API names semantics, which come
-     * from the shader's output signature at pipeline creation
-     * (t12StreamOutputDesc). */
-    BOOL    HasSo;
-    D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pSoDecl;
-    UINT    cSoDecl;
-    UINT    SoStrides[D3D12_SO_BUFFER_SLOT_COUNT];
-    UINT    cSoStrides;
-    UINT    SoRasterizedStream;
-} TRITON12_SHADER, *PTRITON12_SHADER;
-
-#define T12_SO_DECL_MAX (D3D12_SO_STREAM_COUNT * D3D12_SO_OUTPUT_COMPONENT_COUNT)
-
-typedef struct TRITON12_BLEND    { D3D12DDI_BLEND_DESC_0010 d; }        TRITON12_BLEND;
-/* _0025 layout: the _0010 desc with DepthBoundsTestEnable appended.  The
- * R3 (_0022) table hands the shorter desc, which leaves the flag clear. */
-typedef struct TRITON12_DS       { D3D12DDI_DEPTH_STENCIL_DESC_0025 d; } TRITON12_DS;
-typedef struct TRITON12_RASTER   { D3D12DDI_RASTERIZER_DESC_0010 d; }   TRITON12_RASTER;
-typedef struct TRITON12_ROOTSIG  { ID3D12RootSignature *pRS; }          TRITON12_ROOTSIG;
-typedef struct TRITON12_PSO      { ID3D12PipelineState *pPSO; }         TRITON12_PSO;
-typedef struct TRITON12_ELAYOUT
-{
-    UINT NumElements;
-    D3D12DDIARG_INPUT_ELEMENT_DESC Elements[32];
-} TRITON12_ELAYOUT;
-
 /* ---------- shaders ---------- */
-
-SIZE_T APIENTRY
-t12CalcPrivateShaderSize(D3D12DDI_HDEVICE hDevice,
-                         const D3D12DDIARG_CREATE_SHADER_0010 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_SHADER);
-}
 
 static VOID
 t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
@@ -319,10 +276,6 @@ t12DestroyShader(D3D12DDI_HDEVICE hDevice, D3D12DDI_HSHADER hShader)
 
 /* ---------- fixed-function state objects (desc stores) ---------- */
 
-SIZE_T APIENTRY
-t12CalcPrivateElementLayoutSize(D3D12DDI_HDEVICE hDevice,
-                                const D3D12DDIARG_CREATEELEMENTLAYOUT_0010 *pArgs)
-{ (void)hDevice; (void)pArgs; return sizeof(TRITON12_ELAYOUT); }
 
 VOID APIENTRY
 t12CreateElementLayout(D3D12DDI_HDEVICE hDevice,
@@ -348,10 +301,6 @@ VOID APIENTRY
 t12DestroyElementLayout(D3D12DDI_HDEVICE hDevice, D3D12DDI_HELEMENTLAYOUT h)
 { (void)hDevice; (void)h; }
 
-SIZE_T APIENTRY
-t12CalcPrivateBlendStateSize(D3D12DDI_HDEVICE hDevice,
-                             const D3D12DDI_BLEND_DESC_0010 *pDesc)
-{ (void)hDevice; (void)pDesc; return sizeof(TRITON12_BLEND); }
 
 VOID APIENTRY
 t12CreateBlendState(D3D12DDI_HDEVICE hDevice,
@@ -368,10 +317,6 @@ VOID APIENTRY
 t12DestroyBlendState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HBLENDSTATE h)
 { (void)hDevice; (void)h; }
 
-SIZE_T APIENTRY
-t12CalcPrivateDepthStencilStateSize(D3D12DDI_HDEVICE hDevice,
-                                    const D3D12DDI_DEPTH_STENCIL_DESC_0010 *pDesc)
-{ (void)hDevice; (void)pDesc; return sizeof(TRITON12_DS); }
 
 VOID APIENTRY
 t12CreateDepthStencilState(D3D12DDI_HDEVICE hDevice,
@@ -387,10 +332,6 @@ t12CreateDepthStencilState(D3D12DDI_HDEVICE hDevice,
         upconvert_DEPTH_STENCIL_DESC_0025(pDesc, &s->d);
 }
 
-SIZE_T APIENTRY
-t12CalcPrivateDepthStencilStateSize0025(D3D12DDI_HDEVICE hDevice,
-                                        const D3D12DDI_DEPTH_STENCIL_DESC_0025 *pDesc)
-{ (void)hDevice; (void)pDesc; return sizeof(TRITON12_DS); }
 
 VOID APIENTRY
 t12CreateDepthStencilState0025(D3D12DDI_HDEVICE hDevice,
@@ -407,10 +348,6 @@ VOID APIENTRY
 t12DestroyDepthStencilState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HDEPTHSTENCILSTATE h)
 { (void)hDevice; (void)h; }
 
-SIZE_T APIENTRY
-t12CalcPrivateRasterizerStateSize(D3D12DDI_HDEVICE hDevice,
-                                  const D3D12DDI_RASTERIZER_DESC_0010 *pDesc)
-{ (void)hDevice; (void)pDesc; return sizeof(TRITON12_RASTER); }
 
 VOID APIENTRY
 t12CreateRasterizerState(D3D12DDI_HDEVICE hDevice,
@@ -429,10 +366,6 @@ t12DestroyRasterizerState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRASTERIZERSTATE h)
 
 /* ---------- root signature ---------- */
 
-SIZE_T APIENTRY
-t12CalcPrivateRootSignatureSize(D3D12DDI_HDEVICE hDevice,
-                                const D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 *pArgs)
-{ (void)hDevice; (void)pArgs; return sizeof(TRITON12_ROOTSIG); }
 
 /* Serialize vdesc over the wire and create the host root signature from
  * the blob, so the blob the host sees is always one it produced itself. */
@@ -579,10 +512,6 @@ triton12Pso(D3D12DDI_HPIPELINESTATE h)
 
 /* ---------- PSO ---------- */
 
-SIZE_T APIENTRY
-t12CalcPrivatePipelineStateSize(D3D12DDI_HDEVICE hDevice,
-                                const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *pArgs)
-{ (void)hDevice; (void)pArgs; return sizeof(TRITON12_PSO); }
 
 static void
 t12ShaderBytecode(D3D12DDI_HSHADER h, D3D12_SHADER_BYTECODE *out)
@@ -1009,10 +938,6 @@ t12CreateAmplificationShader(D3D12DDI_HDEVICE hDevice,
                           hShader, "as", 0);
 }
 
-SIZE_T APIENTRY
-t12CalcPrivateMeshShaderSize(D3D12DDI_HDEVICE hDevice,
-                             const D3D12DDIARG_CREATE_SHADER_0026 *pArgs)
-{ (void)hDevice; (void)pArgs; return sizeof(TRITON12_SHADER); }
 
 /* A geometry shader with stream output: the shader itself as any other
  * (none for a stream-output-only one), and the declaration kept for the
@@ -1058,10 +983,6 @@ t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
     s->HasSo = TRUE;
 }
 
-SIZE_T APIENTRY
-t12CalcPrivateGsWithSoSize(D3D12DDI_HDEVICE hDevice,
-                           const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0010 *pArgs)
-{ (void)hDevice; (void)pArgs; return sizeof(TRITON12_SHADER); }
 
 VOID APIENTRY
 t12CreateGsWithSo(D3D12DDI_HDEVICE hDevice,
@@ -1073,8 +994,4 @@ t12CreateGsWithSo(D3D12DDI_HDEVICE hDevice,
                             pArgs->NumStrides, pArgs->RasterizedStream, hShader);
 }
 
-SIZE_T APIENTRY
-t12CalcPrivateGsWithSoSize0026(D3D12DDI_HDEVICE hDevice,
-                               const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0026 *pArgs)
-{ (void)hDevice; (void)pArgs; return sizeof(TRITON12_SHADER); }
 
