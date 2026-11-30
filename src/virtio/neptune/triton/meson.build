@@ -26,14 +26,33 @@ triton_src = files(
   'tritonHostCaps.c',
 )
 
+# The DDI as the generator of the translation layer knows it: gen/ddi.json,
+# extracted from the kit's headers by gen/ddi_extract.py and checked in, so
+# that the generator runs where there is no kit.  Where there is one, which
+# is wherever this is built, the headers are read again and the build fails
+# if they no longer say what the file says (the driver depends on the check).
+# The headers are read with the defines the driver is compiled with, and the
+# check runs again whenever one of the headers it read changes.
+triton_ddi_preprocess = meson.get_compiler('c').cmd_array()
+triton_ddi_preprocess += meson.get_compiler('c').get_argument_syntax() == 'msvc' ? ['/nologo', '/E'] : ['-E']
+triton_ddi_preprocess += pre_args
+triton_ddi_check = custom_target(
+  'triton_ddi_check',
+  input : ['gen/ddi_extract.py', 'gen/ddi.json'],
+  output : 'ddi.check',
+  depfile : 'ddi.check.d',
+  command : [prog_python, '@INPUT0@', '--check', '@INPUT1@', '--stamp', '@OUTPUT@',
+             '--depfile', '@DEPFILE@', '--', triton_ddi_preprocess],
+)
+
 # The entry points which only convert their arguments and call the host API,
 # with the conversions and the unwrapping of handles they use.
 triton_ddi_gen = custom_target(
   'triton_ddi_gen',
-  input : 'gen/triton_ddi_gen.py',
+  input : ['gen/triton_ddi_gen.py', 'gen/ddi.json'],
   output : ['tritonUnwrap.h', 'tritonConvert.h', 'tritonDdiGen.h', 'tritonDdiGen.c',
             'tritonUnwrap12.h', 'tritonConvert12.h', 'tritonDdiGen12.h', 'tritonDdiGen12.c'],
-  command : [prog_python, '@INPUT@', '--outdir', '@OUTDIR@'],
+  command : [prog_python, '@INPUT0@', '--ddi', '@INPUT1@', '--outdir', '@OUTDIR@'],
 )
 
 # DXBC containers, signatures and shader code are read and written by
@@ -62,7 +81,7 @@ umd_version_rc = import('windows').compile_resources(
 
 libneptune_umd = shared_library(
   'neptune_umd',
-  [npt_common_src, triton_src, triton_ddi_gen, umd_version_rc,
+  [npt_common_src, triton_src, triton_ddi_gen, triton_ddi_check, umd_version_rc,
    files('../npt_entry_d3d11.c', '../npt_entry_dxgi.c',
          '../npt_entry_d3d12.c')],
   include_directories : triton_incs,
