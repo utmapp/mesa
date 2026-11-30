@@ -92,14 +92,14 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
     TR_LOG_HOT("12.CreateShader(%s): tok0=0x%08x tok1=0x%08x tok2=0x%08x "
            "tok3=0x%08x", tag, tok[0], tok[1], tok[2], tok[3]);
 
-    if (tok[0] == 0x43425844u /* 'DXBC' container magic */) {
+    const SIZE_T cbContainer = tritonDxbcContainerSizeFromHeader(tok);
+    if (cbContainer) {
         /* Full container -- what the runtime hands a DXIL-consumer driver
-         * for a DXIL app (a DXIL container reuses the DXBC magic).  The
-         * length is ContainerSizeInBytes at byte offset 24; tok[1] is
-         * digest bytes here, not a length.  Forward verbatim: the host
+         * for a DXIL app (a DXIL container reuses the DXBC magic).  Its
+         * length is the one its header states.  Forward verbatim: the host
          * (Metal Shader Converter) takes DXIL natively, and D3DMetal
          * detects DXBC-vs-DXIL from the container itself. */
-        UINT cb = tok[6];
+        UINT cb = (UINT)cbContainer;
         if (cb < 32 || cb > (128u << 20)) {
             TR_LOG("12.CreateShader(%s): container size %u INSANE", tag, cb);
             return;
@@ -130,7 +130,7 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
          * The host compiles and executes a wrapped part correctly --
          * signatures come from the module's own metadata -- while a bare
          * part crashes it, so the wrap is mandatory. */
-        SIZE_T cbPart = (SIZE_T)tok[1] * sizeof(UINT);
+        SIZE_T cbPart = tritonDxbcTokenBytes(tok);
         if (cbPart < 16 || cbPart > (128u << 20)) {
             TR_LOG("12.CreateShader(%s): DXIL part size %zu INSANE", tag,
                    (size_t)cbPart);
@@ -149,7 +149,7 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
         return;
     }
 
-    SIZE_T cbTok = (SIZE_T)tok[1] * sizeof(UINT);
+    SIZE_T cbTok = tritonDxbcTokenBytes(tok);
 
     const void *pIn = NULL, *pOut = NULL, *pPatch = NULL;
     UINT nIn = 0, nOut = 0, nPatch = 0;

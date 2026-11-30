@@ -34,11 +34,6 @@ tritonSigScratch(PTRITON_DEVICE pD)
 /* Declared early so tritonVsSetShader can call it. */
 BOOL tritonResolveInputLayout(PTRITON_DEVICE pD);
 
-static SIZE_T tritonShaderTokenBytes(const UINT *pShaderCode)
-{
-    return (SIZE_T)pShaderCode[1] * sizeof(UINT);
-}
-
 /* Choose the DDI signature-entry stride based on interface version: 10.0
  * and 11.0 tables pass D3D10DDIARG_SIGNATURE_ENTRY (12 B); the 11.1 table
  * passes D3D11_1DDIARG_SIGNATURE_ENTRY (20 B, adds RegisterComponentType
@@ -151,7 +146,7 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
     memset(s->apTirPS, 0, sizeof(s->apTirPS));
     s->TirTried       = 0;
 
-    const SIZE_T cbTokens = tritonShaderTokenBytes(pShaderCode);
+    const SIZE_T cbTokens = tritonDxbcTokenBytes(pShaderCode);
     /* Compute shaders have no input/output signature; HS/DS carry an
      * additional patch-constant signature. */
     const BOOL fTess = (kind == TRITON_SHADER_HS || kind == TRITON_SHADER_DS);
@@ -608,7 +603,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
         return;
     }
 
-    const SIZE_T cbTokens = tritonShaderTokenBytes(pArgs->pShaderCode);
+    const SIZE_T cbTokens = tritonDxbcTokenBytes(pArgs->pShaderCode);
     TritonStageSigs sigs;
     tritonUnpackSigs(pSigsRaw, FALSE, &sigs);
 

@@ -1,7 +1,7 @@
 [wrap-git]
 directory = dxbc-spirv
-url = https://github.com/UTMapp-bot/dxbc-spirv.git
-revision = 02ae1b8e516a27100243a823005a88862c1dc469
+url = https://github.com/utmapp/dxbc-spirv.git
+revision = 65f180fe4bc2eed94cdb4a23a93b3404b65439a2
 depth = 1
 patch_directory = dxbc-spirv
 

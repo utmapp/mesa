@@ -918,14 +918,15 @@ bool rebuildContainer(const std::vector<dxbc::RawChunk>& chunks,
     return buildContainer(info, out);
 }
 
-/* The size the container itself states, when it fits the buffer */
+/* The size the container itself states, when it is one and fits the
+ * buffer */
 size_t containerSize(const void *pDxbc, SIZE_T cbDxbc)
 {
-    if (!pDxbc || cbDxbc < 32)
+    if (!pDxbc)
         return 0;
-    uint32_t cbTotal;
-    memcpy(&cbTotal, (const unsigned char *)pDxbc + 24, sizeof(cbTotal));
-    return (cbTotal >= 32 && cbTotal <= cbDxbc) ? cbTotal : 0;
+    LibraryLog log;
+    dxbc::Container container(pDxbc, cbDxbc);
+    return container ? container.getFileSize() : 0;
 }
 
 } /* namespace */
@@ -956,8 +957,10 @@ void *tritonBuildDxbc(const UINT *pTokens, SIZE_T cbTokens,
 
         LibraryLog log;
 
-        const dxbc::ShaderType stage = dxbc::ShaderType((pTokens[0] >> 16) & 0xFFFFu);
-        const UINT verMajor = (pTokens[0] >> 4) & 0xFu;
+        util::ByteReader infoReader(pTokens, dxbc::ShaderInfo::DwordCount * sizeof(uint32_t));
+        const dxbc::ShaderInfo shaderInfo(infoReader);
+        const dxbc::ShaderType stage = shaderInfo.getType();
+        const UINT verMajor = shaderInfo.getVersion().first;
 
         /* Scratch for the scan and the three merged entry sets; ~25 KiB which
          * do not belong on the caller's stack. */
@@ -1128,20 +1131,35 @@ void *tritonBuildInputSigDxbc(const char *const *pNames,
 
 BOOL tritonDxbcSign(void *pContainer, SIZE_T cbContainer)
 {
-    if (!pContainer || cbContainer < 32)
+    if (!pContainer || cbContainer < sizeof(dxbc::FileHeader))
         return FALSE;
-    uint8_t *c = (uint8_t *)pContainer;
     /* The old digest goes first: a container which cannot be signed keeps
      * a zero one, never another program's. */
-    memset(c + 4, 0, 16);
-    uint32_t magic = 0, total = 0;
-    memcpy(&magic, c, sizeof(magic));
-    memcpy(&total, c + 24, sizeof(total));
-    if (magic != 0x43425844u /* 'DXBC' */ || total != cbContainer)
-        return FALSE;
-    const auto digest = dxbc::hashDxbcBinary(pContainer, cbContainer);
-    memcpy(c + 4, digest.data.data(), 16);
-    return TRUE;
+    memset((uint8_t *)pContainer + offsetof(dxbc::FileHeader, hash), 0,
+           sizeof(dxbc::FileHeader::hash));
+    return dxbc::signContainer(pContainer, cbContainer) ? TRUE : FALSE;
+}
+
+/* The size a container states in its header, for a caller the DDI hands a
+ * pointer and no length: 0 when what is there is no container header.
+ * Reads the header's 32 bytes and nothing behind them; the size is the
+ * shader's own word and is checked by whoever reads the rest. */
+SIZE_T tritonDxbcContainerSizeFromHeader(const void *pContainer)
+{
+    dxbc::FileHeader header = { };
+    if (!pContainer ||
+        !dxbc::Container::readFileHeader(
+            util::ByteReader(pContainer, sizeof(dxbc::FileHeader)), header))
+        return 0;
+    return header.fileSize;
+}
+
+/* The length in bytes of the token stream the DDI hands a shader create,
+ * which it states in its second token. */
+SIZE_T tritonDxbcTokenBytes(const UINT *pTokens)
+{
+    util::ByteReader reader(pTokens, dxbc::ShaderInfo::DwordCount * sizeof(uint32_t));
+    return (SIZE_T)dxbc::ShaderInfo(reader).getDwordCount() * sizeof(uint32_t);
 }
 
 void *tritonBuildDxbcFromParts(const TritonDxbcPart *pParts, UINT cParts,

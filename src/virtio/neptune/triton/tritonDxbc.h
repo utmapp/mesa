@@ -93,6 +93,12 @@ UINT tritonDxbcParseSig(const void *pBytecode, SIZE_T cbBytecode, BOOL fInput,
  * program's; FALSE then. */
 BOOL tritonDxbcSign(void *pContainer, SIZE_T cbContainer);
 
+/* What the DDI hands a shader create is a pointer without a length; the
+ * shader states its own.  The size of a container from its header (0 when
+ * it is not one), and the length of a token stream from its second token. */
+SIZE_T tritonDxbcContainerSizeFromHeader(const void *pContainer);
+SIZE_T tritonDxbcTokenBytes(const UINT *pTokens);
+
 /* Resolves one DDI stream-output declaration entry, which names an output
  * register and a component mask of it, against an output signature: returns
  * the element it writes (NULL when none covers it) and, in *pStart and
