@@ -264,13 +264,9 @@ typedef struct TRITON_DEVICE {
  * import it.  Value is ABI with the host dxvk build. */
 #define TRITON_D3D11_MISC_LINEAR_EXPORT 0x40000000u
 
-/* Defines a CalcPrivate*Size DDI whose private object has a fixed size. */
-#define TR_CALC_PRIVATE_SIZE(name, type, ...)                          \
-    SIZE_T APIENTRY name(D3D10DDI_HDEVICE hDevice, __VA_ARGS__)         \
-    {                                                                   \
-        (void)hDevice;                                                  \
-        return sizeof(type);                                            \
-    }
+/* Binds the geometry shader the host makes of the bound vertex or domain
+ * shader when stream output is bound with none (tritonShader.c). */
+void tritonBindSoOnlyGS(PTRITON_DEVICE pD);
 
 static inline void tritonSetError(PTRITON_DEVICE pD, HRESULT hr)
 {
@@ -300,7 +296,6 @@ static inline void tritonSetCreateError(PTRITON_DEVICE pD, HRESULT hr)
 /* Map the DDI's D3DWDDM2_0DDI_CONTEXTTYPE_FLAG bit flag to the sequential
  * D3D11_CONTEXT_TYPE enum (they diverge at COPY/VIDEO). Defined in
  * tritonQuery.c; shared with the WDDM 2.0 Flush path in tritonView.c. */
-D3D11_CONTEXT_TYPE tritonContextFlagToEnum(UINT flag);
 
 /* Intrusive per-resource view list.  RotateResourceIdentities must
  * recreate every host view wrapping a rotated resource, so each view

@@ -20,6 +20,7 @@ DDI (FAMILIES at the end).
 import argparse
 import json
 import os
+import re
 
 # ---------------------------------------------------------------------------
 # Handles: (DDI handle type, unwrapped type) -> (driver structure, expression).
@@ -28,6 +29,7 @@ import os
 # ---------------------------------------------------------------------------
 UNWRAPS = [
     ("D3D10DDI_HDEVICE", "ID3D11DeviceContext4", "TRITON_DEVICE", "p->pCtx", False),
+    ("D3D10DDI_HDEVICE", "ID3D11Device5", "TRITON_DEVICE", "p->pDev", False),
     ("D3D10DDI_HRESOURCE", "ID3D11Buffer", "TRITON_RESOURCE", "(ID3D11Buffer *)p->pResource", True),
     ("D3D10DDI_HRESOURCE", "ID3D11Resource", "TRITON_RESOURCE", "p->pResource", True),
     ("D3D10DDI_HRENDERTARGETVIEW", "ID3D11RenderTargetView", "TRITON_RTVIEW", "p->pRTV", True),
@@ -40,6 +42,7 @@ UNWRAPS = [
     ("D3D10DDI_HDEPTHSTENCILSTATE", "ID3D11DepthStencilState", "TRITON_DEPTHSTENCILSTATE",
      "p->pState", True),
     ("D3D10DDI_HSHADER", "ID3D11HullShader", "TRITON_SHADER", "p->u.pHS", True),
+    ("D3D10DDI_HSHADER", "ID3D11DomainShader", "TRITON_SHADER", "p->u.pDS", True),
     ("D3D10DDI_HSHADER", "ID3D11ComputeShader", "TRITON_SHADER", "p->u.pCS", True),
 ]
 
@@ -75,7 +78,622 @@ STRUCTS = {
 #   ("return", expression)                  the last step of an entry point with a value
 #   ("convert", SUFFIX, in, out)            in is a structure passed by value
 #   ("call", statement)                     a call into the hand-written driver
+#   ("convert_enum", SUFFIX, in, out)       in is an enumeration passed by value
+#   ("unused_all",)                         every argument
+#   ("construct", PRIVATE, handle, name)    the driver structure of a new object, zeroed
+#   ("convert_desc", SUFFIX, in, out)       in points to a descriptor structure
+#   ("invoke_hr", OUT_TYPE, handle, method, [args])   as "invoke", keeping the result as hr
+#   ("on_fail", "create_error", object)     a failed call, or no object after it: log,
+#                                           and tell the runtime the creation failed
+#   ("on_fail", "log")                      log a failed call
+#   ("release", PRIVATE, handle, member, INTERFACE)   let go of an object's host object
+#   ("prefix", OLD_STRUCT, in, out)         in points to a later revision of
+#                                           OLD_STRUCT, which begins as it does;
+#                                           out reads it as OLD_STRUCT.  A fifth
+#                                           element names in's structure when
+#                                           in is not an argument.
 # ---------------------------------------------------------------------------
+NO_TILED = "tiled resources are not offered (TiledResourcesTier 0)"
+
+# ---------------------------------------------------------------------------
+# Enumerations the DDI and the API number alike: the conversion is a cast,
+# and an assertion for every member that the two do number it alike.  Members
+# are paired by name, the DDI's prefix (D3D10_DDI_, D3D11_1DDI_, ...) against
+# the API's, or as the last element says where the two spell one differently.
+# type suffix -> (DDI enumeration, API enumeration, the type the DDI stores
+# one as when that is not the enumeration, {DDI member: API member, or None
+# for a member the API header does not name})
+# ---------------------------------------------------------------------------
+ENUMS = {
+    "USAGE": ("D3D10_DDI_RESOURCE_USAGE", "D3D11_USAGE", "UINT", {}),
+    "BLEND": ("D3D10_DDI_BLEND", "D3D11_BLEND", None, {
+        "D3D10_DDI_BLEND_SRC_ALPHASAT": "D3D11_BLEND_SRC_ALPHA_SAT",
+        "D3D10_DDI_BLEND_BLEND_FACTOR": "D3D11_BLEND_BLEND_FACTOR",
+        "D3D10_DDI_BLEND_INVBLEND_FACTOR": "D3D11_BLEND_INV_BLEND_FACTOR",
+        # The kit's d3d11.h has no name for these two; their values go to
+        # the host as they are, like the rest.
+        "D3D10_DDI_BLEND_ALPHA_FACTOR": None,
+        "D3D10_DDI_BLEND_INVALPHA_FACTOR": None,
+    }),
+    "BLEND_OP": ("D3D10_DDI_BLEND_OP", "D3D11_BLEND_OP", None, {}),
+    "LOGIC_OP": ("D3D11_1_DDI_LOGIC_OP", "D3D11_LOGIC_OP", None, {}),
+    "COMPARISON_FUNC": ("D3D10_DDI_COMPARISON_FUNC", "D3D11_COMPARISON_FUNC", None, {}),
+    "DEPTH_WRITE_MASK": ("D3D10_DDI_DEPTH_WRITE_MASK", "D3D11_DEPTH_WRITE_MASK", None, {}),
+    "STENCIL_OP": ("D3D10_DDI_STENCIL_OP", "D3D11_STENCIL_OP", None, {}),
+    "FILL_MODE": ("D3D10_DDI_FILL_MODE", "D3D11_FILL_MODE", None, {}),
+    "CULL_MODE": ("D3D10_DDI_CULL_MODE", "D3D11_CULL_MODE", None, {}),
+    "CONSERVATIVE_RASTERIZATION_MODE": (
+        "D3DWDDM2_0DDI_CONSERVATIVE_RASTERIZATION_MODE",
+        "D3D11_CONSERVATIVE_RASTERIZATION_MODE", None, {
+            "D3DWDDM2_0DDI_CONSERVATIVE_RASTERIZATION_OFF":
+                "D3D11_CONSERVATIVE_RASTERIZATION_MODE_OFF",
+            "D3DWDDM2_0DDI_CONSERVATIVE_RASTERIZATION_ON":
+                "D3D11_CONSERVATIVE_RASTERIZATION_MODE_ON",
+        }),
+    "FILTER": ("D3D10_DDI_FILTER", "D3D11_FILTER", None, {
+        # A D3D10 filter which D3D11 dropped.
+        "D3D10_DDI_FILTER_TEXT_1BIT": None,
+    }),
+    "TEXTURE_ADDRESS_MODE": ("D3D10_DDI_TEXTURE_ADDRESS_MODE", "D3D11_TEXTURE_ADDRESS_MODE",
+                             None, {"D3D10_DDI_TEXTURE_ADDRESS_MIRRORONCE":
+                                    "D3D11_TEXTURE_ADDRESS_MIRROR_ONCE"}),
+}
+
+NO_HOST_MEANING = "no meaning for the host"
+NO_VIDEO = "video is not offered"
+FLAGS12 = {
+    "RESOURCE_FLAGS": ("D3D12DDI_RESOURCE_FLAGS_0003", "D3D12_RESOURCE_FLAGS", {
+        "types": ("D3D12DDI_RESOURCE_FLAGS_0003", "D3D12_RESOURCE_FLAGS"),
+        "alias": {
+            "D3D12DDI_RESOURCE_FLAG_0003_NONE": "D3D12_RESOURCE_FLAG_NONE",
+            "D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET":
+                "D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET",
+            "D3D12DDI_RESOURCE_FLAG_0003_DEPTH_STENCIL":
+                "D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL",
+            "D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER":
+                "D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER",
+            "D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS":
+                "D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS",
+            "D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS":
+                "D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS",
+        },
+        "dropped": {
+            "D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE":
+                "the API says the opposite, DENY_SHADER_RESOURCE, and only of a depth "
+                "stencil: the description's conversion sets it",
+            "D3D12DDI_RESOURCE_FLAG_0020_VIDEO_DECODE_REFERENCE_ONLY": NO_VIDEO,
+            "D3D12DDI_RESOURCE_FLAG_0020_CONTENT_PROTECTION":
+                "protected content is not offered",
+            "D3D12DDI_RESOURCE_FLAG_0041_ONLY_NON_RT_DS_TEXTURE_PLACEMENT": NO_HOST_MEANING,
+            "D3D12DDI_RESOURCE_FLAG_0041_ONLY_RT_DS_TEXTURE_PLACEMENT": NO_HOST_MEANING,
+            "D3D12DDI_RESOURCE_FLAG_0041_4MB_ALIGNED": NO_HOST_MEANING,
+            "D3D12DDI_RESOURCE_FLAG_0073_SAMPLER_FEEDBACK": "sampler feedback is not offered",
+            "D3D12DDI_RESOURCE_FLAG_0080_VIDEO_ENCODE_REFERENCE_ONLY": NO_VIDEO,
+            "D3D12DDI_RESOURCE_FLAG_0088_RAYTRACING_ACCELERATION_STRUCTURE":
+                "raytracing is not offered",
+        }}),
+}
+
+FLAGS12["DESCRIPTOR_HEAP_FLAGS"] = (
+    "D3D12DDI_DESCRIPTOR_HEAP_FLAGS", "D3D12_DESCRIPTOR_HEAP_FLAGS", {
+        "types": ("D3D12DDI_DESCRIPTOR_HEAP_FLAGS", "D3D12_DESCRIPTOR_HEAP_FLAGS"),
+        "dropped": {"D3D12DDI_DESCRIPTOR_HEAP_FLAG_CPU_VISIBLE":
+                    "the API has no word for it: the host lets every heap be read"}})
+
+# The host's serializer is given the flags of the first root signature
+# version and the two which let a shader index the heaps.
+NOT_SERIALIZED = "not given to the host's serializer"
+FLAGS12["ROOT_SIGNATURE_FLAGS"] = (
+    "D3D12DDI_ROOT_SIGNATURE_FLAGS", "D3D12_ROOT_SIGNATURE_FLAGS", {
+        "types": ("D3D12DDI_ROOT_SIGNATURE_FLAGS", "D3D12_ROOT_SIGNATURE_FLAGS"),
+        "dropped": {
+            "D3D12DDI_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE": "raytracing is not offered",
+            "D3D12DDI_ROOT_SIGNATURE_FLAG_DENY_AMPLIFICATION_SHADER_ROOT_ACCESS": NOT_SERIALIZED,
+            "D3D12DDI_ROOT_SIGNATURE_FLAG_DENY_MESH_SHADER_ROOT_ACCESS": NOT_SERIALIZED,
+        }})
+
+ENUMS12 = {
+    "ROOT_PARAMETER_TYPE": ("D3D12DDI_ROOT_PARAMETER_TYPE", "D3D12_ROOT_PARAMETER_TYPE",
+                            None, {}),
+    "SHADER_VISIBILITY": ("D3D12DDI_SHADER_VISIBILITY", "D3D12_SHADER_VISIBILITY", None, {}),
+    "DESCRIPTOR_RANGE_TYPE": ("D3D12DDI_DESCRIPTOR_RANGE_TYPE", "D3D12_DESCRIPTOR_RANGE_TYPE",
+                              None, {}),
+    "DESCRIPTOR_RANGE_FLAGS": ("D3D12DDI_DESCRIPTOR_RANGE_FLAGS",
+                               "D3D12_DESCRIPTOR_RANGE_FLAGS", None, {}),
+    "ROOT_DESCRIPTOR_FLAGS": ("D3D12DDI_ROOT_DESCRIPTOR_FLAGS", "D3D12_ROOT_DESCRIPTOR_FLAGS",
+                              None, {}),
+    "STATIC_BORDER_COLOR": ("D3D12DDI_STATIC_BORDER_COLOR", "D3D12_STATIC_BORDER_COLOR",
+                            None, {}),
+    "DESCRIPTOR_HEAP_TYPE": ("D3D12DDI_DESCRIPTOR_HEAP_TYPE", "D3D12_DESCRIPTOR_HEAP_TYPE",
+                             None, {}),
+    "QUERY_HEAP_TYPE": ("D3D12DDI_QUERY_HEAP_TYPE", "D3D12_QUERY_HEAP_TYPE", None, {}),
+    "RESOURCE_DIMENSION": ("D3D12DDI_RESOURCE_TYPE", "D3D12_RESOURCE_DIMENSION", None, {
+        "D3D12DDI_RT_BUFFER": "D3D12_RESOURCE_DIMENSION_BUFFER",
+        "D3D12DDI_RT_TEXTURE1D": "D3D12_RESOURCE_DIMENSION_TEXTURE1D",
+        "D3D12DDI_RT_TEXTURE2D": "D3D12_RESOURCE_DIMENSION_TEXTURE2D",
+        "D3D12DDI_RT_TEXTURE3D": "D3D12_RESOURCE_DIMENSION_TEXTURE3D",
+    }),
+    "BLEND": ("D3D12DDI_BLEND", "D3D12_BLEND", None, {
+        "D3D12DDI_BLEND_SRC_ALPHASAT": "D3D12_BLEND_SRC_ALPHA_SAT",
+        "D3D12DDI_BLEND_INVBLEND_FACTOR": "D3D12_BLEND_INV_BLEND_FACTOR",
+    }),
+    "BLEND_OP": ("D3D12DDI_BLEND_OP", "D3D12_BLEND_OP", None, {}),
+    "LOGIC_OP": ("D3D12DDI_LOGIC_OP", "D3D12_LOGIC_OP", None, {}),
+    "COMPARISON_FUNC": ("D3D12DDI_COMPARISON_FUNC", "D3D12_COMPARISON_FUNC", None, {}),
+    "DEPTH_WRITE_MASK": ("D3D12DDI_DEPTH_WRITE_MASK", "D3D12_DEPTH_WRITE_MASK", None, {}),
+    "STENCIL_OP": ("D3D12DDI_STENCIL_OP", "D3D12_STENCIL_OP", None, {}),
+    "FILL_MODE": ("D3D12DDI_FILL_MODE", "D3D12_FILL_MODE", None, {}),
+    "CULL_MODE": ("D3D12DDI_CULL_MODE", "D3D12_CULL_MODE", None, {}),
+    "CONSERVATIVE_RASTERIZATION_MODE": ("D3D12DDI_CONSERVATIVE_RASTERIZATION_MODE",
+                                        "D3D12_CONSERVATIVE_RASTERIZATION_MODE", None, {}),
+    "FILTER": ("D3D12DDI_FILTER", "D3D12_FILTER", None, {}),
+    "BUFFER_SRV_FLAGS": ("D3D12DDI_BUFFER_SRV_FLAGS", "D3D12_BUFFER_SRV_FLAGS", None, {}),
+    "BUFFER_UAV_FLAGS": ("D3D12DDI_BUFFER_UAV_FLAGS", "D3D12_BUFFER_UAV_FLAGS", None, {}),
+    "DSV_FLAGS": ("D3D12DDI_CREATE_DEPTH_STENCIL_VIEW_FLAGS", "D3D12_DSV_FLAGS", None, {
+        "D3D12DDI_CREATE_DSV_FLAG_NONE": "D3D12_DSV_FLAG_NONE",
+        "D3D12DDI_CREATE_DSV_FLAG_READ_ONLY_DEPTH": "D3D12_DSV_FLAG_READ_ONLY_DEPTH",
+        "D3D12DDI_CREATE_DSV_FLAG_READ_ONLY_STENCIL": "D3D12_DSV_FLAG_READ_ONLY_STENCIL",
+        # Both bits.
+        "D3D12DDI_CREATE_DSV_FLAG_MASK": None,
+    }),
+    "TEXTURE_ADDRESS_MODE": ("D3D12DDI_TEXTURE_ADDRESS_MODE", "D3D12_TEXTURE_ADDRESS_MODE",
+                             None, {"D3D12DDI_TEXTURE_ADDRESS_MODE_MIRRORONCE":
+                                    "D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE"}),
+}
+
+# ---------------------------------------------------------------------------
+# Conversions by table: the DDI and the API number the values differently,
+# or one is a set of flags and the other one value.
+# type suffix -> (the type converted from, the type converted to, how,
+# [(value from, value to)], the value an unlisted one becomes or None)
+#   "value"  the value equal to one listed becomes its counterpart
+#   "first"  the first listed flag which is set decides
+#   "bits"   every listed flag which is set sets its counterpart
+# Every name is checked against the DDI description.
+# ---------------------------------------------------------------------------
+MAPS = {
+    # The D3D10 statistics cover every stream, as the API's of those names.
+    "QUERY": ("D3D10DDI_QUERY", "D3D11_QUERY", "value", [
+        ("D3D10DDI_QUERY_EVENT", "D3D11_QUERY_EVENT"),
+        ("D3D10DDI_QUERY_OCCLUSION", "D3D11_QUERY_OCCLUSION"),
+        ("D3D10DDI_QUERY_TIMESTAMP", "D3D11_QUERY_TIMESTAMP"),
+        ("D3D10DDI_QUERY_TIMESTAMPDISJOINT", "D3D11_QUERY_TIMESTAMP_DISJOINT"),
+        ("D3D10DDI_QUERY_PIPELINESTATS", "D3D11_QUERY_PIPELINE_STATISTICS"),
+        ("D3D11DDI_QUERY_PIPELINESTATS", "D3D11_QUERY_PIPELINE_STATISTICS"),
+        ("D3D10DDI_QUERY_OCCLUSIONPREDICATE", "D3D11_QUERY_OCCLUSION_PREDICATE"),
+        ("D3D10DDI_QUERY_STREAMOUTPUTSTATS", "D3D11_QUERY_SO_STATISTICS"),
+        ("D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE", "D3D11_QUERY_SO_OVERFLOW_PREDICATE"),
+    ] + [("D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM%d" % i,
+          "D3D11_QUERY_SO_STATISTICS_STREAM%d" % i) for i in range(4)]
+      + [("D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM%d" % i,
+          "D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM%d" % i) for i in range(4)],
+              "D3D11_QUERY_EVENT"),
+    # The DDI names the kind of work a query or a flush is of by a flag.
+    "CONTEXT_TYPE": ("UINT", "D3D11_CONTEXT_TYPE", "value", [
+        ("D3DWDDM2_0DDI_CONTEXTTYPE_ALL", "D3D11_CONTEXT_TYPE_ALL"),
+        ("D3DWDDM2_0DDI_CONTEXTTYPE_3D", "D3D11_CONTEXT_TYPE_3D"),
+        ("D3DWDDM2_0DDI_CONTEXTTYPE_COMPUTE", "D3D11_CONTEXT_TYPE_COMPUTE"),
+        ("D3DWDDM2_0DDI_CONTEXTTYPE_COPY", "D3D11_CONTEXT_TYPE_COPY"),
+        ("D3DWDDM2_0DDI_CONTEXTTYPE_VIDEO", "D3D11_CONTEXT_TYPE_VIDEO"),
+    ], "D3D11_CONTEXT_TYPE_ALL"),
+    # What the host says a format can do, in the DDI's words.  Only the bits
+    # which mean the same on both sides: for a depth or typeless format the
+    # API's target and multisample bits are of depth targets and the DDI's of
+    # colour ones, and the caller derives those (tritonCheckFormatSupport).
+    "FORMAT_SUPPORT": ("UINT", "UINT", "bits", [
+        ("D3D11_FORMAT_SUPPORT_SHADER_SAMPLE", "D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE"),
+        ("D3D11_FORMAT_SUPPORT_RENDER_TARGET", "D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET"),
+        ("D3D11_FORMAT_SUPPORT_BLENDABLE", "D3D10_DDI_FORMAT_SUPPORT_BLENDABLE"),
+        ("D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER", "D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER"),
+        ("D3D11_FORMAT_SUPPORT_SHADER_GATHER", "D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER"),
+        ("D3D11_FORMAT_SUPPORT_BUFFER", "D3D11_1DDI_FORMAT_SUPPORT_BUFFER"),
+    ], None),
+    "FORMAT_SUPPORT2": ("UINT", "UINT", "bits", [
+        ("D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD", "D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS"),
+        ("D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE", "D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES"),
+        ("D3D11_FORMAT_SUPPORT2_OUTPUT_MERGER_LOGIC_OP",
+         "D3D11_1DDI_FORMAT_SUPPORT_OUTPUT_MERGER_LOGIC_OP"),
+    ], None),
+}
+
+MAPS12 = {
+    # The API has an UNKNOWN before the DDI's first.
+    "CPU_PAGE_PROPERTY": ("D3D12DDI_CPU_PAGE_PROPERTY", "D3D12_CPU_PAGE_PROPERTY", "value", [
+        ("D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE", "D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE"),
+        ("D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE", "D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE"),
+        ("D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK", "D3D12_CPU_PAGE_PROPERTY_WRITE_BACK"),
+    ], "D3D12_CPU_PAGE_PROPERTY_UNKNOWN"),
+    "MEMORY_POOL": ("D3D12DDI_MEMORY_POOL", "D3D12_MEMORY_POOL", "value", [
+        ("D3D12DDI_MEMORY_POOL_L0", "D3D12_MEMORY_POOL_L0"),
+        ("D3D12DDI_MEMORY_POOL_L1", "D3D12_MEMORY_POOL_L1"),
+    ], "D3D12_MEMORY_POOL_UNKNOWN"),
+    # A queue for 3D work takes compute and copy work too and says all
+    # three: 3D is asked first.  The host hangs when 3D work goes to a
+    # compute queue.
+    "COMMAND_LIST_TYPE": ("D3D12DDI_COMMAND_QUEUE_FLAGS", "D3D12_COMMAND_LIST_TYPE", "first", [
+        ("D3D12DDI_COMMAND_QUEUE_FLAG_3D", "D3D12_COMMAND_LIST_TYPE_DIRECT"),
+        ("D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE", "D3D12_COMMAND_LIST_TYPE_COMPUTE"),
+        ("D3D12DDI_COMMAND_QUEUE_FLAG_COPY", "D3D12_COMMAND_LIST_TYPE_COPY"),
+    ], "D3D12_COMMAND_LIST_TYPE_DIRECT"),
+}
+
+# ---------------------------------------------------------------------------
+# Descriptor structures.  A member of the API's structure takes the DDI
+# member of its name ("rename" says another), converted as its type asks: a
+# scalar is copied, an enumeration goes through its conversion above, a
+# structure through its own, an array member by member.  "override" gives a
+# member an expression of `in` instead.  Every member of the DDI's structure
+# which no member of the API's takes is in "dropped" with the reason; one in
+# neither fails the generation.  "after" is C which adjusts `out` once the
+# members are set.
+# type suffix -> {...}; a structure another holds comes before it.
+# ---------------------------------------------------------------------------
+# The DDI can turn the stencil of one face off, the API cannot: a face which
+# is off never fails and keeps what is there.
+def face_off(api, face, enable):
+    return ["if (in->StencilEnable && !in->%s) {" % enable,
+            "    out->%s.StencilFailOp = out->%s.StencilDepthFailOp =" % (face, face),
+            "        out->%s.StencilPassOp = %s_STENCIL_OP_KEEP;" % (face, api),
+            "    out->%s.StencilFunc = %s_COMPARISON_%sALWAYS;"
+            % (face, api, "FUNC_" if api == "D3D12" else ""),
+            "}"]
+
+
+LIBRARY_REFERENCE = "pipeline libraries are not implemented"
+
+# A sampler's: the API takes 1 to 16 and the runtime hands on what the
+# application gave where the filter does not read it.
+MAX_ANISOTROPY = {"MaxAnisotropy": "in->MaxAnisotropy < 1 ? 1 : "
+                                   "in->MaxAnisotropy > 16 ? 16 : in->MaxAnisotropy"}
+
+DESCS = {
+    "RENDER_TARGET_BLEND_DESC1": {"ddi": "D3D11_1_DDI_RENDER_TARGET_BLEND_DESC",
+                                  "api": "D3D11_RENDER_TARGET_BLEND_DESC1"},
+    "BLEND_DESC1": {"ddi": "D3D11_1_DDI_BLEND_DESC", "api": "D3D11_BLEND_DESC1"},
+    "DEPTH_STENCILOP_DESC": {"ddi": "D3D10_DDI_DEPTH_STENCILOP_DESC",
+                             "api": "D3D11_DEPTH_STENCILOP_DESC"},
+    "DEPTH_STENCIL_DESC": {
+        "ddi": "D3D10_DDI_DEPTH_STENCIL_DESC", "api": "D3D11_DEPTH_STENCIL_DESC",
+        "dropped": {"FrontEnable": "read below", "BackEnable": "read below"},
+        "after": face_off("D3D11", "FrontFace", "FrontEnable") +
+                 face_off("D3D11", "BackFace", "BackEnable")},
+    "RASTERIZER_DESC2": {
+        "ddi": "D3DWDDM2_0DDI_RASTERIZER_DESC", "api": "D3D11_RASTERIZER_DESC2",
+        "rename": {"ConservativeRaster": "ConservativeRasterizationMode"}},
+    "SAMPLER_DESC": {
+        "ddi": "D3D10_DDI_SAMPLER_DESC", "api": "D3D11_SAMPLER_DESC",
+        "override": MAX_ANISOTROPY},
+}
+
+# The descriptions of a resource, one per dimension, from the one structure
+# the DDI creates every resource with.  The size is that of the first mip.
+def mip0(member):
+    return "in->pMipInfoList ? in->pMipInfoList[0].%s : 0" % member
+
+
+RESOURCE_FLAGS11 = {"Usage": ("convert", "USAGE", "Usage"),
+                    "BindFlags": ("convert", "RESOURCE_BIND", "BindFlags"),
+                    "CPUAccessFlags": ("convert", "CPU_ACCESS", "MapFlags"),
+                    "MiscFlags": ("convert", "RESOURCE_MISC", "MiscFlags")}
+NOT_OF_DESC = {"pInitialDataUP": "the creation is given the initial data beside this",
+               "ResourceDimension": "the caller chose this conversion by it",
+               "pPrimaryDesc": "the creation of a primary reads it",
+               "DecoderBufferType": NO_VIDEO,
+               "TextureLayout": "the host lays its textures out itself"}
+NOT_A_BUFFER = "of a buffer"
+NO_SAMPLES = "a texture of this dimension is not multisampled"
+
+
+def resource_desc(api, override, unused):
+    return {"ddi": "D3D11DDIARG_CREATERESOURCE", "api": api,
+            "override": dict(RESOURCE_FLAGS11, **override),
+            "dropped": dict(NOT_OF_DESC, **unused)}
+
+
+# The DDI's one flag of a query is the API's of the same meaning.
+DESCS["QUERY_DESC1"] = {
+    "ddi": "D3DWDDM2_0DDIARG_CREATEQUERY", "api": "D3D11_QUERY_DESC1",
+    "override": {"MiscFlags": "in->MiscFlags & D3D10DDI_QUERY_MISCFLAG_PREDICATEHINT ? "
+                              "D3D11_QUERY_MISC_PREDICATEHINT : 0",
+                 "ContextType": ("convert", "CONTEXT_TYPE", "ContextType")}}
+
+DESCS.update({
+    "BUFFER_DESC": resource_desc(
+        "D3D11_BUFFER_DESC",
+        # A buffer's width is its size in bytes.
+        {"ByteWidth": mip0("TexelWidth"), "StructureByteStride": "in->ByteStride"},
+        {"Format": "a buffer has none", "SampleDesc": "a buffer has none",
+         "MipLevels": "a buffer has none", "ArraySize": "a buffer has none"}),
+    "TEXTURE1D_DESC": resource_desc(
+        "D3D11_TEXTURE1D_DESC", {"Width": mip0("TexelWidth")},
+        {"SampleDesc": NO_SAMPLES, "ByteStride": NOT_A_BUFFER}),
+    "TEXTURE2D_DESC": resource_desc(
+        "D3D11_TEXTURE2D_DESC",
+        {"Width": mip0("TexelWidth"), "Height": mip0("TexelHeight")},
+        {"ByteStride": NOT_A_BUFFER}),
+    "TEXTURE3D_DESC": resource_desc(
+        "D3D11_TEXTURE3D_DESC",
+        {"Width": mip0("TexelWidth"), "Height": mip0("TexelHeight"),
+         "Depth": mip0("TexelDepth")},
+        {"SampleDesc": NO_SAMPLES, "ArraySize": "a volume is not an array",
+         "ByteStride": NOT_A_BUFFER}),
+})
+# A cube is a 2D array which says it is one; six faces when the runtime
+# gives no count.
+DESCS["TEXTURECUBE_DESC"] = dict(
+    resource_desc("D3D11_TEXTURE2D_DESC",
+                  {"Width": mip0("TexelWidth"), "Height": mip0("TexelHeight"),
+                   "ArraySize": "in->ArraySize ? in->ArraySize : 6"},
+                  {"ByteStride": NOT_A_BUFFER}),
+    after=["out->MiscFlags |= D3D11_RESOURCE_MISC_TEXTURECUBE;"])
+
+BUFFER12 = "in->ResourceType == D3D12DDI_RT_BUFFER"
+
+ONE_NODE = "0"      # one adapter behind the device
+
+# Structures the DDI and the API lay out alike, of which arrays are handed
+# on by a cast: an assertion that they are the same size, and the generation
+# fails unless their members are the same.
+CASTS12 = [("D3D12DDI_SAMPLE_POSITION", "D3D12_SAMPLE_POSITION"),
+           ("D3D12DDI_CPU_DESCRIPTOR_HANDLE", "D3D12_CPU_DESCRIPTOR_HANDLE"),
+           ("D3D12DDI_VIEWPORT", "D3D12_VIEWPORT")]
+
+DESCS12 = {
+    # The parts of a root signature.  A parameter is one of three by its
+    # type, and its table points into an array the creation lays out
+    # (tritonPipeline12.c).
+    "DESCRIPTOR_RANGE1": {"ddi": "D3D12DDI_DESCRIPTOR_RANGE_0013",
+                          "api": "D3D12_DESCRIPTOR_RANGE1"},
+    "ROOT_CONSTANTS": {"ddi": "D3D12DDI_ROOT_CONSTANTS", "api": "D3D12_ROOT_CONSTANTS"},
+    "ROOT_DESCRIPTOR1": {"ddi": "D3D12DDI_ROOT_DESCRIPTOR_0013",
+                         "api": "D3D12_ROOT_DESCRIPTOR1"},
+    "STATIC_SAMPLER_DESC": {"ddi": "D3D12DDI_STATIC_SAMPLER",
+                            "api": "D3D12_STATIC_SAMPLER_DESC",
+                            "override": MAX_ANISOTROPY},
+    # Every heap is a custom heap of the host's: the DDI gives the pool and
+    # the page property the runtime worked out of the application's type.
+    "HEAP_PROPERTIES": {
+        "ddi": "D3D12DDIARG_CREATEHEAP_0001", "api": "D3D12_HEAP_PROPERTIES",
+        "rename": {"MemoryPoolPreference": "MemoryPool"},
+        "override": {"Type": "D3D12_HEAP_TYPE_CUSTOM", "CreationNodeMask": ONE_NODE,
+                     "VisibleNodeMask": ONE_NODE},
+        "dropped": {"ByteSize": "the heap's description takes it",
+                    "Alignment": "the heap's description takes it",
+                    "Flags": "the heap's description takes them",
+                    "CreationNodeMask": "one adapter behind the device",
+                    "VisibleNodeMask": "one adapter behind the device"}},
+    # D3D12DDI_RECT and D3D12_RECT are both RECT.
+    "DISCARD_REGION": {"ddi": "D3D12DDIARG_DISCARD_RESOURCE_0003",
+                       "api": "D3D12_DISCARD_REGION",
+                       "override": {"pRects": "in->pRects"}},
+    "QUERY_HEAP_DESC": {"ddi": "D3D12DDIARG_CREATE_QUERY_HEAP_0001",
+                        "api": "D3D12_QUERY_HEAP_DESC", "override": {"NodeMask": ONE_NODE},
+                        "dropped": {"NodeMask": "one adapter behind the device"}},
+    "DESCRIPTOR_HEAP_DESC": {"ddi": "D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001",
+                             "api": "D3D12_DESCRIPTOR_HEAP_DESC",
+                             "override": {"NodeMask": ONE_NODE},
+                             "dropped": {"NodeMask": "one adapter behind the device"}},
+    # A buffer is one row of bytes whatever the runtime left in the members
+    # it does not read for one, and no texture has a zero extent or no
+    # sample.  The host lays a texture out itself unless the runtime asks
+    # for rows: the two 64 KB tiled layouts are a reserved resource's, whose
+    # creation gives the host's description that layout itself.
+    "RESOURCE_DESC": {
+        "ddi": "D3D12DDIARG_CREATERESOURCE_0003", "api": "D3D12_RESOURCE_DESC",
+        "override": {
+            "Dimension": ("convert", "RESOURCE_DIMENSION", "ResourceType"),
+            "Alignment": "0",
+            "Height": BUFFER12 + " || !in->Height ? 1 : in->Height",
+            "DepthOrArraySize": BUFFER12 + " || !in->DepthOrArraySize ? 1 : "
+                                "in->DepthOrArraySize",
+            "MipLevels": BUFFER12 + " ? 1 : in->MipLevels",
+            "Format": BUFFER12 + " ? DXGI_FORMAT_UNKNOWN : in->Format",
+            "Layout": BUFFER12 + " || in->Layout == D3D12DDI_TL_ROW_MAJOR ? "
+                      "D3D12_TEXTURE_LAYOUT_ROW_MAJOR : D3D12_TEXTURE_LAYOUT_UNKNOWN",
+            "Flags": ("convert", "RESOURCE_FLAGS", "Flags"),
+        },
+        "dropped": {
+            "ReuseBufferGPUVA": "the host places its buffers itself",
+            "InitialResourceState": "the creation is given the state beside this",
+            "pRowMajorLayout": "the host lays its textures out itself",
+        },
+        "after": [
+            "if (!out->SampleDesc.Count)",
+            "    out->SampleDesc.Count = 1;",
+            "if ((in->Flags & D3D12DDI_RESOURCE_FLAG_0003_DEPTH_STENCIL) &&",
+            "    !(in->Flags & D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE))",
+            "    out->Flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;",
+        ]},
+    "RENDER_TARGET_BLEND_DESC": {"ddi": "D3D12DDI_RENDER_TARGET_BLEND_DESC",
+                                 "api": "D3D12_RENDER_TARGET_BLEND_DESC"},
+    "BLEND_DESC": {"ddi": "D3D12DDI_BLEND_DESC_0010", "api": "D3D12_BLEND_DESC",
+                   "dropped": {"LibraryReference": LIBRARY_REFERENCE}},
+    "DEPTH_STENCILOP_DESC": {"ddi": "D3D12DDI_DEPTH_STENCILOP_DESC",
+                             "api": "D3D12_DEPTH_STENCILOP_DESC"},
+    "DEPTH_STENCIL_DESC": {
+        "ddi": "D3D12DDI_DEPTH_STENCIL_DESC_0025", "api": "D3D12_DEPTH_STENCIL_DESC",
+        "dropped": {"FrontEnable": "the API's StencilEnable is for both faces",
+                    "BackEnable": "the API's StencilEnable is for both faces",
+                    "LibraryReference": LIBRARY_REFERENCE,
+                    "DepthBoundsTestEnable": "the pipeline's creation reads it"}},
+    "RASTERIZER_DESC": {
+        "ddi": "D3D12DDI_RASTERIZER_DESC_0010", "api": "D3D12_RASTERIZER_DESC",
+        "rename": {"ConservativeRaster": "ConservativeRasterizationMode"},
+        "dropped": {"ScissorEnable": "a D3D12 pipeline always scissors",
+                    "LibraryReference": LIBRARY_REFERENCE}},
+    "SAMPLER_DESC": {"ddi": "D3D12DDI_SAMPLER_DESC", "api": "D3D12_SAMPLER_DESC",
+                     "override": MAX_ANISOTROPY},
+}
+
+# ---------------------------------------------------------------------------
+# View descriptions.  The DDI names the dimension of the resource and has one
+# member of a union per dimension; the API names the dimension of the view
+# and has one member per that.  Which view a resource's dimension makes
+# depends on the resource (an array, multisampled), so a conversion takes
+# what "params" declares besides the two structures, and an arm's condition
+# is C over them and `in`.
+#
+# An arm: (the DDI's dimension, condition or None, the API's dimension, the
+# API's member, the DDI's member, {API member's field: the DDI member's
+# field, or None for one left zero}, [the DDI member's fields this view has
+# no use for]).  A field of the API's member takes the DDI's of its name
+# unless the map says otherwise; one with no source, and one of the DDI's
+# which goes nowhere and is not listed, fail the generation.  The arms of
+# one dimension are tried in order, and its last has no condition.
+# "default" is the dimension an unknown one is read as; without it the
+# conversion returns FALSE for one.
+# ---------------------------------------------------------------------------
+def view_arms(dims, array1, array2, ms, cube_array=None, kind="RTV", plane=True, api12=False):
+    """The arms the four view kinds share.  kind: RTV, DSV, UAV or SRV."""
+    D = dims
+    srv = kind == "SRV"
+    slices = ["FirstArraySlice", "ArraySize"]
+    arms = []
+    arms += [(D["1D"], array1, "TEXTURE1DARRAY", "Texture1DArray", "Tex1D", {}, []),
+             (D["1D"], None, "TEXTURE1D", "Texture1D", "Tex1D", {}, slices)]
+    lod = ["ResourceMinLODClamp"] if srv and api12 else []
+    mips = (["MostDetailedMip", "MipLevels"] if srv else ["MipSlice"])
+    planes = ["PlaneSlice"] if plane else []
+    if ms:
+        arms += [(D["2D"], "(%s) && (%s)" % (ms, array2), "TEXTURE2DMSARRAY",
+                  "Texture2DMSArray", "Tex2D", {}, mips + planes + lod),
+                 (D["2D"], ms, "TEXTURE2DMS", "Texture2DMS", "Tex2D",
+                  {"UnusedField_NothingToDefine": None}, mips + planes + lod + slices)]
+    arms += [(D["2D"], array2, "TEXTURE2DARRAY", "Texture2DArray", "Tex2D", {}, []),
+             (D["2D"], None, "TEXTURE2D", "Texture2D", "Tex2D", {}, slices)]
+    if kind != "DSV":
+        arms += [(D["3D"], None, "TEXTURE3D", "Texture3D", "Tex3D",
+                  {} if srv else {"FirstWSlice": "FirstW"}, [])]
+    if srv:
+        arms += [(D["CUBE"], cube_array, "TEXTURECUBEARRAY", "TextureCubeArray", "TexCube",
+                  {}, []),
+                 (D["CUBE"], None, "TEXTURECUBE", "TextureCube", "TexCube", {},
+                  ["First2DArrayFace", "NumCubes"])]
+    elif kind != "UAV":
+        # There is no cube view of these kinds: the faces are array slices.
+        arms += [(D["CUBE"], None, "TEXTURE2DARRAY", "Texture2DArray", "TexCube",
+                  {"PlaneSlice": None} if plane else {}, [])]
+    return arms
+
+
+DIMS11 = {"1D": "D3D10DDIRESOURCE_TEXTURE1D", "2D": "D3D10DDIRESOURCE_TEXTURE2D",
+          "3D": "D3D10DDIRESOURCE_TEXTURE3D", "CUBE": "D3D10DDIRESOURCE_TEXTURECUBE"}
+VIEW_PARAMS11 = "UINT ArraySize, UINT SampleCount"
+ARRAY11, MS11 = "ArraySize > 1", "SampleCount > 1"
+
+VIEWS = {
+    "RENDER_TARGET_VIEW_DESC1": {
+        "ddi": "D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW",
+        "api": "D3D11_RENDER_TARGET_VIEW_DESC1", "dim": "D3D11_RTV_DIMENSION_",
+        "params": VIEW_PARAMS11,
+        "arms": [("D3D10DDIRESOURCE_BUFFER", None, "BUFFER", "Buffer", "Buffer", {}, [])] +
+                view_arms(DIMS11, ARRAY11, ARRAY11, MS11)},
+    "SHADER_RESOURCE_VIEW_DESC1": {
+        "ddi": "D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW",
+        "api": "D3D11_SHADER_RESOURCE_VIEW_DESC1", "dim": "D3D11_SRV_DIMENSION_",
+        "params": VIEW_PARAMS11,
+        "arms": [("D3D10DDIRESOURCE_BUFFER", None, "BUFFER", "Buffer", "Buffer", {}, []),
+                 ("D3D11DDIRESOURCE_BUFFEREX", None, "BUFFEREX", "BufferEx", "BufferEx",
+                  {}, [])] +
+                view_arms(DIMS11, ARRAY11, ARRAY11, MS11, "ArraySize > 6", kind="SRV")},
+    "DEPTH_STENCIL_VIEW_DESC": {
+        "ddi": "D3D11DDIARG_CREATEDEPTHSTENCILVIEW",
+        "api": "D3D11_DEPTH_STENCIL_VIEW_DESC", "dim": "D3D11_DSV_DIMENSION_",
+        "params": VIEW_PARAMS11,
+        "arms": view_arms(DIMS11, ARRAY11, ARRAY11, MS11, kind="DSV", plane=False)},
+    "UNORDERED_ACCESS_VIEW_DESC1": {
+        "ddi": "D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW",
+        "api": "D3D11_UNORDERED_ACCESS_VIEW_DESC1", "dim": "D3D11_UAV_DIMENSION_",
+        "params": VIEW_PARAMS11,
+        # The runtime names a raw or structured buffer by either dimension.
+        # There is no cube UAV and no cube member: a cube's faces are the 2D
+        # array they are.  A dimension without an arm is refused.
+        "arms": [("D3D10DDIRESOURCE_BUFFER", None, "BUFFER", "Buffer", "Buffer", {}, []),
+                 ("D3D11DDIRESOURCE_BUFFEREX", None, "BUFFER", "Buffer", "Buffer", {}, [])] +
+                view_arms(DIMS11, ARRAY11, ARRAY11, None, kind="UAV") +
+                [(DIMS11["CUBE"], None, "TEXTURE2DARRAY", "Texture2DArray", "Tex2D", {}, [])]},
+}
+
+# D3D12: whether a view is an array view is asked of the resource, or of the
+# view's own range when there is none (a null view): triton12.h.
+DIMS12 = {"1D": "D3D12DDI_RD_TEXTURE1D", "2D": "D3D12DDI_RD_TEXTURE2D",
+          "3D": "D3D12DDI_RD_TEXTURE3D", "CUBE": "D3D12DDI_RD_TEXTURECUBE"}
+VIEW_PARAMS12 = "PTRITON12_RESOURCE r"
+ARRAY12_1 = "triton12ArrayView(r, in->Tex1D.ArraySize, in->Tex1D.FirstArraySlice)"
+ARRAY12_2 = "triton12ArrayView(r, in->Tex2D.ArraySize, in->Tex2D.FirstArraySlice)"
+CUBES12 = "triton12CubeArrayView(r, in->TexCube.NumCubes, in->TexCube.First2DArrayFace)"
+MS12 = "r && r->Desc.SampleDesc.Count > 1"
+
+VIEWS12 = {
+    "RENDER_TARGET_VIEW_DESC": {
+        "ddi": "D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002",
+        "api": "D3D12_RENDER_TARGET_VIEW_DESC", "dim": "D3D12_RTV_DIMENSION_",
+        "params": VIEW_PARAMS12, "default": DIMS12["2D"],
+        "arms": [("D3D12DDI_RD_BUFFER", None, "BUFFER", "Buffer", "Buffer", {}, [])] +
+                view_arms(DIMS12, ARRAY12_1, ARRAY12_2, MS12)},
+    "SHADER_RESOURCE_VIEW_DESC": {
+        "ddi": "D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002",
+        "api": "D3D12_SHADER_RESOURCE_VIEW_DESC", "dim": "D3D12_SRV_DIMENSION_",
+        "params": VIEW_PARAMS12, "default": DIMS12["2D"],
+        "arms": [("D3D12DDI_RD_BUFFER", None, "BUFFER", "Buffer", "Buffer", {}, [])] +
+                view_arms(DIMS12, ARRAY12_1, ARRAY12_2, MS12, CUBES12, kind="SRV",
+                          api12=True)},
+    "DEPTH_STENCIL_VIEW_DESC": {
+        "ddi": "D3D12DDIARG_CREATE_DEPTH_STENCIL_VIEW",
+        "api": "D3D12_DEPTH_STENCIL_VIEW_DESC", "dim": "D3D12_DSV_DIMENSION_",
+        "params": VIEW_PARAMS12, "default": DIMS12["2D"],
+        "arms": view_arms(DIMS12, ARRAY12_1, ARRAY12_2, MS12, kind="DSV", plane=False)},
+    "UNORDERED_ACCESS_VIEW_DESC": {
+        "ddi": "D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002",
+        "api": "D3D12_UNORDERED_ACCESS_VIEW_DESC", "dim": "D3D12_UAV_DIMENSION_",
+        "params": VIEW_PARAMS12, "default": DIMS12["2D"],
+        # The counter is a second resource of the call, not of the description.
+        "arms": [("D3D12DDI_RD_BUFFER", None, "BUFFER", "Buffer", "Buffer", {},
+                  ["hDrvCounterResource"])] +
+                view_arms(DIMS12, ARRAY12_1, ARRAY12_2, None, kind="UAV")},
+}
+
+# ---------------------------------------------------------------------------
+# Flag sets, converted bit by bit: the DDI and the API do not always give a
+# flag the same bit (D3D11_DDI_BIND_UNORDERED_ACCESS is 0x100,
+# D3D11_BIND_UNORDERED_ACCESS 0x80; 0x80 is the DDI's BIND_PRESENT).  Members
+# are paired by name as above, or by "alias"; a DDI member with no API
+# counterpart, or one the host is not to be given, is in "dropped" with the
+# reason, and "masks" are the members which name several bits.  A member in
+# none of them fails the generation.
+# type suffix -> (DDI enumeration, API enumeration, {...})
+# ---------------------------------------------------------------------------
+FLAGS = {
+    "RESOURCE_BIND": ("D3D10_DDI_RESOURCE_BIND_FLAG", "D3D11_BIND_FLAG", {
+        "masks": ["D3D10_DDI_BIND_PIPELINE_MASK", "D3D10_DDI_BIND_MASK",
+                  "D3D11_DDI_BIND_PIPELINE_MASK", "D3D11_DDI_BIND_MASK"],
+        "dropped": {
+            "D3D10_DDI_BIND_PRESENT": "a back buffer: RENDER_TARGET covers what the host needs",
+            "D3D11_DDI_BIND_CAPTURE": NO_HOST_MEANING,
+        }}),
+    "RESOURCE_MISC": ("D3D10_DDI_RESOURCE_MISC_FLAG", "D3D11_RESOURCE_MISC_FLAG", {
+        "alias": {"D3D10_DDI_RESOURCE_AUTO_GEN_MIP_MAP": "D3D11_RESOURCE_MISC_GENERATE_MIPS"},
+        "dropped": {
+            "D3D10_DDI_RESOURCE_MISC_DISCARD_ON_PRESENT": NO_HOST_MEANING,
+            "D3D10_DDI_RESOURCE_MISC_REMOTE": NO_HOST_MEANING,
+            "D3D11_1DDI_RESOURCE_MISC_RESTRICTED_CONTENT": "protected content is not offered",
+            "D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER":
+                "protected content is not offered",
+            "D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER": NO_HOST_MEANING,
+            "D3DWDDM1_3DDI_RESOURCE_MISC_TILED": NO_TILED,
+            "D3DWDDM1_3DDI_RESOURCE_MISC_TILE_POOL": NO_TILED,
+            "D3DWDDM2_0DDI_RESOURCE_MISC_HW_PROTECTED": "protected content is not offered",
+            "D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE": NO_HOST_MEANING,
+            "D3DWDDM2_0DDI_RESOURCE_MISC_CONTAINS_HW_PROTECTED":
+                "protected content is not offered",
+            "D3DWDDM3_2DDI_RESOURCE_MISC_NO_SHADER_ACCESS": NO_HOST_MEANING,
+            "D3DWDDM2_5DDI_RESOURCE_MISC_PHYSICALLY_CONTIGUOUS": NO_HOST_MEANING,
+        }}),
+    # The DDI's map flags of a resource are the API's CPU access flags.
+    "CPU_ACCESS": ("D3D10_DDI_CPU_ACCESS", "D3D11_CPU_ACCESS_FLAG", {
+        "masks": ["D3D10_DDI_CPU_ACCESS_MASK"]}),
+}
+
 HDEV = "hDevice"
 CTX = "ID3D11DeviceContext4"
 VP_MAX = "D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE"
@@ -308,6 +926,22 @@ FUNCS = [
 ]
 
 FUNCS += [
+    # The domain shader is remembered for the geometry shader made of it
+    # when stream output is bound with none (tritonShader.c).
+    ("DsSetShader",
+     [HDEV, "hShader"],
+     [("call", "PTRITON_DEVICE pD = (PTRITON_DEVICE)hDevice.pDrvPrivate"),
+      ("call", "pD->pCurrentDS = (PTRITON_SHADER)hShader.pDrvPrivate"),
+      ("unwrap", "D3D10DDI_HSHADER", "ID3D11DomainShader", "hShader", "Shader"),
+      ("invoke", CTX, "hDevice", "DSSetShader", ["Shader", "NULL", "0"]),
+      ("call", "tritonBindSoOnlyGS(pD)")]),
+
+    ("ResourceUnmap",
+     [HDEV, "hResource", "Subresource"],
+     [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hResource", "Resource"),
+      ("skip_if", "!Resource", "A resource the host never made has nothing mapped."),
+      ("invoke", CTX, "hDevice", "Unmap", ["Resource", "Subresource"])]),
+
     ("ResourceIsStagingBusy", [HDEV, "hResource"],
      [("unused", "hDevice"), ("unused", "hResource"),
       # "Not busy" is always safe: the Map which follows still honours
@@ -322,6 +956,71 @@ FUNCS += [
       ("call", "if (pCharacterCount && *pCharacterCount && pBuffer)\n        pBuffer[0] = L'\\0'"),
       ("call", "if (pCharacterCount)\n        *pCharacterCount = 1"),
       ("return", "S_OK")]),
+]
+
+# ---------------------------------------------------------------------------
+# Objects.  The size of an object's driver structure does not depend on what
+# it is created with; one whose creation is a conversion and one call, and
+# whose destruction is letting go of the host object, has both here.
+# ---------------------------------------------------------------------------
+def size_of(name, private):
+    return (name, None, [("unused_all",), ("return", "sizeof(%s)" % private)])
+
+
+DEV = "ID3D11Device5"
+FUNCS += [
+    size_of("CalcPrivateResourceSize", "TRITON_RESOURCE"),
+    size_of("CalcPrivateOpenedResourceSize", "TRITON_RESOURCE"),
+    size_of("CalcPrivateSRVSize_WDDM2_0", "TRITON_SRVIEW"),
+    size_of("CalcPrivateRenderTargetViewSize_WDDM2_0", "TRITON_RTVIEW"),
+    size_of("CalcPrivateDSVSize", "TRITON_DSVIEW"),
+    size_of("CalcPrivateUAVSize_WDDM2_0", "TRITON_UAVIEW"),
+    size_of("CalcPrivateElementLayoutSize", "TRITON_ELEMENTLAYOUT"),
+    size_of("CalcPrivateShaderSize", "TRITON_SHADER"),
+    size_of("CalcPrivateTessellationShaderSize", "TRITON_SHADER"),
+    size_of("CalcPrivateGSWithSOSize", "TRITON_SHADER"),
+    size_of("CalcPrivateQuerySize_WDDM2_0", "TRITON_QUERY"),
+    size_of("CalcPrivateBlendStateSize", "TRITON_BLENDSTATE"),
+    size_of("CalcPrivateDepthStencilStateSize", "TRITON_DEPTHSTENCILSTATE"),
+    size_of("CalcPrivateRasterizerStateSize_WDDM2_0", "TRITON_RASTERIZERSTATE"),
+    size_of("CalcPrivateSamplerSize", "TRITON_SAMPLER"),
+
+    # Its destruction is by hand: the device remembers the bound one.
+    ("CreateBlendState", [HDEV, "pDesc", "hState", "hRTState"],
+     [("unused", "hRTState"), ("construct", "TRITON_BLENDSTATE", "hState", "s"),
+      ("convert_desc", "BLEND_DESC1", "pDesc", "Desc"),
+      ("invoke_hr", DEV, HDEV, "CreateBlendState1", ["&Desc", "&s->pState"]),
+      ("on_fail", "create_error", "s->pState")]),
+
+    ("CreateDepthStencilState", [HDEV, "pDesc", "hState", "hRTState"],
+     [("unused", "hRTState"), ("construct", "TRITON_DEPTHSTENCILSTATE", "hState", "s"),
+      ("convert_desc", "DEPTH_STENCIL_DESC", "pDesc", "Desc"),
+      ("invoke_hr", DEV, HDEV, "CreateDepthStencilState", ["&Desc", "&s->pState"]),
+      ("on_fail", "create_error", "s->pState")]),
+    ("DestroyDepthStencilState", [HDEV, "hState"],
+     [("unused", "hDevice"),
+      ("release", "TRITON_DEPTHSTENCILSTATE", "hState", "pState", "ID3D11DepthStencilState")]),
+
+    ("CreateRasterizerState_WDDM2_0", [HDEV, "pDesc", "hState", "hRTState"],
+     [("unused", "hRTState"), ("construct", "TRITON_RASTERIZERSTATE", "hState", "s"),
+      # The forced sample count decides whether a pixel shader bound with
+      # this state has its coverage input patched.
+      ("call", "s->ForcedSampleCount = pDesc->ForcedSampleCount"),
+      ("convert_desc", "RASTERIZER_DESC2", "pDesc", "Desc"),
+      ("invoke_hr", DEV, HDEV, "CreateRasterizerState2", ["&Desc", "&s->pState"]),
+      ("on_fail", "create_error", "s->pState")]),
+    ("DestroyRasterizerState", [HDEV, "hState"],
+     [("unused", "hDevice"),
+      ("release", "TRITON_RASTERIZERSTATE", "hState", "pState", "ID3D11RasterizerState2")]),
+
+    ("CreateSampler", [HDEV, "pDesc", "hSampler", "hRTSampler"],
+     [("unused", "hRTSampler"), ("construct", "TRITON_SAMPLER", "hSampler", "s"),
+      ("convert_desc", "SAMPLER_DESC", "pDesc", "Desc"),
+      ("invoke_hr", DEV, HDEV, "CreateSamplerState", ["&Desc", "&s->pState"]),
+      ("on_fail", "create_error", "s->pState")]),
+    ("DestroySampler", [HDEV, "hSampler"],
+     [("unused", "hDevice"),
+      ("release", "TRITON_SAMPLER", "hSampler", "pState", "ID3D11SamplerState")]),
 ]
 
 # The same entry point for each shader stage.
@@ -546,6 +1245,150 @@ FUNCS12 += [
        ["(D3D12_DESCRIPTOR_HEAP_TYPE)Type"])]),
 ]
 
+# ---------------------------------------------------------------------------
+# D3D12: the revisions of the DDI.  A later revision of an entry point adds a
+# handle the driver has no use for, or members at the end of a structure
+# which it reads the beginning of: each is the earlier one, called.
+# ---------------------------------------------------------------------------
+NO_PROTECTED = ("unused", "hSession")       # protected resources are not offered
+RES_0003 = ("prefix", "D3D12DDIARG_CREATERESOURCE_0003", "pRes", "Res")
+FUNCS12 += [
+    ("CalcPrivateOpenedHeapAndResourceSizes0043", ["hDevice", "pOpen", "hSession"],
+     [NO_PROTECTED,
+      ("return", "t12CalcPrivateOpenedHeapAndResourceSizes(hDevice, pOpen)")]),
+    ("OpenHeapAndResource0043",
+     ["hDevice", "pOpen", "hHeap", "hRTResource", "hSession", "hResource"],
+     [NO_PROTECTED,
+      ("return", "t12OpenHeapAndResource(hDevice, pOpen, hHeap, hRTResource, hResource)")]),
+    # 0075 adds the mip region of sampler feedback, which is not offered.
+    ("CalcPrivateHeapAndResourceSizes0075", ["hDevice", "pHeap", "pRes", "hSession"],
+     [NO_PROTECTED, RES_0003,
+      ("return", "t12CalcPrivateHeapAndResourceSizes(hDevice, pHeap, Res)")]),
+    ("CreateHeapAndResource0075",
+     ["hDevice", "pHeap", "hHeap", "hRTResource", "pRes", "pClearValues", "hSession",
+      "hResource"],
+     [NO_PROTECTED, RES_0003,
+      ("return", "t12CreateHeapAndResource(hDevice, pHeap, hHeap, hRTResource, Res,\n"
+                 "                                    pClearValues, hResource)")]),
+    ("CheckResourceAllocationInfo0075",
+     ["hDevice", "pRes", "Flags", "AlignmentRestriction", "VisibleNodeMask", "pInfo"],
+     [RES_0003,
+      ("call", "t12CheckResourceAllocationInfo(hDevice, Res, Flags, AlignmentRestriction,\n"
+               "                                   VisibleNodeMask, pInfo)")]),
+    # 0075 adds the mesh and amplification shaders, which the creation reads
+    # from the later structure when it is given one.
+    ("CalcPrivatePipelineStateSize0075", ["hDevice", "pArgs"],
+     [("prefix", "D3D12DDIARG_CREATE_PIPELINE_STATE_0010", "pArgs", "Args"),
+      ("return", "t12CalcPrivatePipelineStateSize(hDevice, Args)")]),
+    ("CreatePipelineState0075", ["hDevice", "pArgs", "hPipelineState", "hRTPipelineState"],
+     [("prefix", "D3D12DDIARG_CREATE_PIPELINE_STATE_0010", "pArgs", "Args"),
+      ("return", "t12CreatePipelineStateImpl(hDevice, Args, pArgs, hPipelineState,\n"
+                 "                                      hRTPipelineState)")]),
+    # 0026 gives the shader's union a member for a mesh shader.
+    ("CreateGsWithSo0026", ["hDevice", "pArgs", "hShader"],
+     [("prefix", "D3D12DDIARG_CREATE_SHADER_0010", "&pArgs->CreateShader", "Shader",
+       "D3D12DDIARG_CREATE_SHADER_0026"),
+      ("call", "t12CreateGsWithSoCommon(hDevice, Shader, pArgs->pOutputStreamDecl,\n"
+               "                            pArgs->NumEntries, pArgs->BufferStridesInBytes,\n"
+               "                            pArgs->NumStrides, pArgs->RasterizedStream, hShader)")]),
+]
+
+FUNCS12 += [
+    ("CopyBufferRegion", [HLIST, "Dst", "Src", "SrcBytes"],
+     [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "Dst.BaseAddress.UMD.hResource",
+       "DstRes"),
+      ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "Src.BaseAddress.UMD.hResource",
+       "SrcRes"),
+      ("invoke", LIST, "hList", "CopyBufferRegion",
+       ["DstRes", "Dst.BaseAddress.UMD.Offset", "SrcRes", "Src.BaseAddress.UMD.Offset",
+        "SrcBytes"])]),
+
+    ("DiscardResource", [HLIST, "hResource", "pArgs"],
+     [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
+      ("skip_if", "!Resource", "A resource the host never made has nothing to discard."),
+      ("convert_opt", "DISCARD_REGION", "pArgs", "Region"),
+      ("invoke", LIST, "hList", "DiscardResource", ["Resource", "Region"])]),
+
+    ("OMSetDepthBounds", [HLIST, "Min", "Max"],
+     [("invoke", LIST, "hList", "OMSetDepthBounds", ["Min", "Max"])]),
+
+    ("SetSamplePositions", [HLIST, "NumSamplesPerPixel", "NumPixels", "pPositions"],
+     [("invoke", LIST, "hList", "SetSamplePositions",
+       ["NumSamplesPerPixel", "NumPixels", "(D3D12_SAMPLE_POSITION *)pPositions"])]),
+
+    ("DispatchMesh", [HLIST, "X", "Y", "Z"],
+     [("invoke", LIST, "hList", "DispatchMesh", ["X", "Y", "Z"])]),
+
+    # A descriptor handle holds the host's value (STRUCTS12).
+    ("CopyDescriptors",
+     ["hDevice", "NumDest", "pDestStarts", "pDestSizes", "NumSrc", "pSrcStarts",
+      "pSrcSizes", "Type"],
+     [("convert_enum", "DESCRIPTOR_HEAP_TYPE", "Type", "HeapType"),
+      ("invoke", DEV12, "hDevice", "CopyDescriptors",
+       ["NumDest", "(const D3D12_CPU_DESCRIPTOR_HANDLE *)pDestStarts", "pDestSizes",
+        "NumSrc", "(const D3D12_CPU_DESCRIPTOR_HANDLE *)pSrcStarts", "pSrcSizes",
+        "HeapType"])]),
+
+    ("CopyDescriptorsSimple", ["hDevice", "Num", "Dest", "Src", "Type"],
+     [("convert", "CPU_DESCRIPTOR_HANDLE", "Dest", "ApiDest"),
+      ("convert", "CPU_DESCRIPTOR_HANDLE", "Src", "ApiSrc"),
+      ("convert_enum", "DESCRIPTOR_HEAP_TYPE", "Type", "HeapType"),
+      ("invoke", DEV12, "hDevice", "CopyDescriptorsSimple",
+       ["Num", "ApiDest", "ApiSrc", "HeapType"])]),
+
+    ("CreateSampler", ["hDevice", "pArgs", "Dest"],
+     [("skip_if", "!pArgs->pSamplerDesc", "Nothing to make a sampler of."),
+      ("convert", "CPU_DESCRIPTOR_HANDLE", "Dest", "ApiDest"),
+      ("convert_desc", "SAMPLER_DESC", "pArgs->pSamplerDesc", "Desc"),
+      ("invoke", DEV12, "hDevice", "CreateSampler", ["&Desc", "ApiDest"])]),
+
+    size_of("CalcPrivateCommandAllocatorSize", "TRITON12_ALLOCATOR"),
+    size_of("CalcPrivateCommandPoolSize", "TRITON12_POOL"),
+    size_of("CalcPrivateCommandRecorderSize", "TRITON12_RECORDER"),
+    size_of("CalcPrivateCommandListSize", "TRITON12_LIST"),
+    size_of("CalcPrivateCommandListSize0040", "TRITON12_LIST"),
+    size_of("CalcPrivateQueryHeapSize", "TRITON12_QUERYHEAP"),
+    ("CreateQueryHeap", ["hDevice", "pArgs", "hQueryHeap"],
+     [("construct", "TRITON12_QUERYHEAP", "hQueryHeap", "q"),
+      ("convert_desc", "QUERY_HEAP_DESC", "pArgs", "Desc"),
+      ("invoke_hr", DEV12, "hDevice", "CreateQueryHeap",
+       ["&Desc", "&IID_ID3D12QueryHeap", "(void **)&q->pHeap"]),
+      ("on_fail", "log"), ("return", "hr")]),
+    ("DestroyQueryHeap", ["hDevice", "hQueryHeap"],
+     [("unused", "hDevice"),
+      ("release", "TRITON12_QUERYHEAP", "hQueryHeap", "pHeap", "ID3D12QueryHeap")]),
+
+    size_of("CalcPrivateDescriptorHeapSize", "TRITON12_DESCRIPTOR_HEAP"),
+    ("CreateDescriptorHeap", ["hDevice", "pArgs", "hDescriptorHeap"],
+     [("construct", "TRITON12_DESCRIPTOR_HEAP", "hDescriptorHeap", "h"),
+      ("convert_desc", "DESCRIPTOR_HEAP_DESC", "pArgs", "Desc"),
+      ("invoke_hr", DEV12, "hDevice", "CreateDescriptorHeap",
+       ["&Desc", "&IID_ID3D12DescriptorHeap", "(void **)&h->pHeap"]),
+      ("on_fail", "log"), ("return", "hr")]),
+    ("DestroyDescriptorHeap", ["hDevice", "hDescriptorHeap"],
+     [("unused", "hDevice"),
+      ("release", "TRITON12_DESCRIPTOR_HEAP", "hDescriptorHeap", "pHeap",
+       "ID3D12DescriptorHeap")]),
+
+    size_of("CalcPrivateFenceSize", "TRITON12_FENCE"),
+    # The runtime keeps the fence's value; the host's starts at zero.
+    ("CreateFence", ["hDevice", "hFence", "pArgs"],
+     [("unused", "pArgs"), ("construct", "TRITON12_FENCE", "hFence", "f"),
+      ("invoke_hr", DEV12, "hDevice", "CreateFence",
+       ["0", "D3D12_FENCE_FLAG_NONE", "&IID_ID3D12Fence", "(void **)&f->pFence"]),
+      ("on_fail", "log"), ("return", "hr")]),
+    ("DestroyFence", ["hDevice", "hFence"],
+     [("unused", "hDevice"),
+      ("release", "TRITON12_FENCE", "hFence", "pFence", "ID3D12Fence")]),
+]
+
+# A depth stencil state of the 0022 table has no depth bounds test.
+UPCONVERTS12 = {
+    "DEPTH_STENCIL_DESC_0025": ("D3D12DDI_DEPTH_STENCIL_DESC_0010",
+                                "D3D12DDI_DEPTH_STENCIL_DESC_0025",
+                                {"DepthBoundsTestEnable": "FALSE"}),
+}
+
 for kind in ("Compute", "Graphics"):
     FUNCS12.append((
         "Set" + kind + "RootDescriptorTable",
@@ -587,7 +1430,43 @@ for ddi, api in STAGES:
     SLOTS["Cs_" + api + "_Set11_1"] = (None, "pfn" + ddi + "SetConstantBuffers")
 # The D3D12 entry points which are not the command list's.
 TABLE12_DEVICE = "D3D12DDI_DEVICE_FUNCS_CORE_0080"
-SLOTS["GetDescriptorSizeInBytes"] = (TABLE12_DEVICE, "pfnGetDescriptorSizeInBytes")
+# D3D12: the entry points of the device table (the others are the list's).
+SLOTS12 = {"GetDescriptorSizeInBytes": (TABLE12_DEVICE, "pfnGetDescriptorSizeInBytes")}
+SLOTS.update({
+    "CalcPrivateSRVSize_WDDM2_0": (None, "pfnCalcPrivateShaderResourceViewSize"),
+    "CalcPrivateRenderTargetViewSize_WDDM2_0": (None, "pfnCalcPrivateRenderTargetViewSize"),
+    "CalcPrivateDSVSize": (None, "pfnCalcPrivateDepthStencilViewSize"),
+    "CalcPrivateUAVSize_WDDM2_0": (None, "pfnCalcPrivateUnorderedAccessViewSize"),
+    "CalcPrivateGSWithSOSize": (None, "pfnCalcPrivateGeometryShaderWithStreamOutput"),
+    "CalcPrivateQuerySize_WDDM2_0": (None, "pfnCalcPrivateQuerySize"),
+    "CalcPrivateRasterizerStateSize_WDDM2_0": (None, "pfnCalcPrivateRasterizerStateSize"),
+    "CreateRasterizerState_WDDM2_0": (None, "pfnCreateRasterizerState"),
+})
+SLOTS12.update({
+    "CalcPrivateCommandAllocatorSize": ("D3D12DDI_DEVICE_FUNCS_CORE_0022",
+                                        "pfnCalcPrivateCommandAllocatorSize"),
+    "CalcPrivateCommandListSize": ("D3D12DDI_DEVICE_FUNCS_CORE_0022",
+                                   "pfnCalcPrivateCommandListSize"),
+    "CalcPrivateCommandListSize0040": (TABLE12_DEVICE, "pfnCalcPrivateCommandListSize"),
+    "CalcPrivateCommandPoolSize": (TABLE12_DEVICE, "pfnCalcPrivateCommandPoolSize"),
+    "CalcPrivateCommandRecorderSize": (TABLE12_DEVICE, "pfnCalcPrivateCommandRecorderSize"),
+})
+for name_ in ("CopyDescriptors", "CopyDescriptorsSimple", "CreateSampler",
+              "CalcPrivateQueryHeapSize", "CreateQueryHeap", "DestroyQueryHeap",
+              "CalcPrivateDescriptorHeapSize", "CreateDescriptorHeap",
+              "DestroyDescriptorHeap", "CalcPrivateFenceSize", "CreateFence",
+              "DestroyFence"):
+    SLOTS12[name_] = (TABLE12_DEVICE, "pfn" + name_)
+for name_, slot_ in (
+        ("CalcPrivateOpenedHeapAndResourceSizes0043", "CalcPrivateOpenedHeapAndResourceSizes"),
+        ("OpenHeapAndResource0043", "OpenHeapAndResource"),
+        ("CalcPrivateHeapAndResourceSizes0075", "CalcPrivateHeapAndResourceSizes"),
+        ("CreateHeapAndResource0075", "CreateHeapAndResource"),
+        ("CheckResourceAllocationInfo0075", "CheckResourceAllocationInfo"),
+        ("CalcPrivatePipelineStateSize0075", "CalcPrivatePipelineStateSize"),
+        ("CreatePipelineState0075", "CreatePipelineState"),
+        ("CreateGsWithSo0026", "CreateGeometryShaderWithStreamOutput")):
+    SLOTS12[name_] = (TABLE12_DEVICE, "pfn" + slot_)
 
 FAMILIES = [
     ("", "triton", "triton.h", UNWRAPS, STRUCTS, FUNCS, TABLE),
@@ -610,7 +1489,6 @@ FAMILIES = [
 # answers E_NOTIMPL for an HRESULT (a zeroed S_OK would claim outputs it
 # never wrote), a zeroed value of any other type.
 # ---------------------------------------------------------------------------
-NO_TILED = "tiled resources are not offered (TiledResourcesTier 0)"
 NO_DEFERRED = ("deferred contexts and command lists are not offered "
                "(D3D11DDICAPS_THREADING)")
 NO_LIBRARY = "pipeline libraries are not implemented: the host keeps its own shader cache"
@@ -1275,12 +2153,12 @@ def gen_coverage(all_classes):
     return "\n".join(out)
 
 
-def typed(ddi, table, funcs):
+def typed(ddi, table, funcs, slots_of):
     """The entry points with their arguments as (type, name), the types taken
     from the DDI description."""
     out = []
     for name, args, body in funcs:
-        tbl, slot = SLOTS.get(name, (None, "pfn" + name))
+        tbl, slot = slots_of.get(name, (None, "pfn" + name))
         tbl = tbl or table
         slots = dict(ddi["tables"][tbl])
         if slot not in slots:
@@ -1291,6 +2169,8 @@ def typed(ddi, table, funcs):
             raise SystemExit("%s: %s.%s returns %s, the entry %s"
                              % (name, tbl, slot, pfn["ret"],
                                 "returns a value" if returns else "returns nothing"))
+        if args is None:
+            args = ["a%d" % i for i in range(len(pfn["params"]))]
         if len(pfn["params"]) != len(args):
             raise SystemExit("%s: %s.%s takes %d arguments, the entry names %d"
                              % (name, tbl, slot, len(pfn["params"]), len(args)))
@@ -1328,9 +2208,319 @@ def gen_unwrap(sfx, unwraps):
     return "\n".join(out)
 
 
-def gen_convert(sfx, structs):
+DDI_PREFIX = r"^D3D(10|11)(_\d)?_?DDI_|^D3DWDDM\d_\dDDI_|^D3D12DDI_"
+
+
+def api_member(ddi, name, api_enum, alias):
+    """The API enumeration's member a DDI member is, by name."""
+    import re
+    if name in alias:
+        want = alias[name]
+    else:
+        # A DDI member may carry the revision which added it (_0013_).
+        want = api_enum[:api_enum.index("_") + 1] + re.sub(
+            r"_00\d\d(?=_)", "", re.sub(DDI_PREFIX, "", name))
+    members = dict(ddi["enums"][api_enum])
+    return want if want in members else None
+
+
+def gen_enums(ddi, enums, flag_sets):
+    out = []
+    for suffix, (ddi_enum, api_enum, stored, alias) in enums.items():
+        api = dict(ddi["enums"][api_enum])
+        out.append("static inline void\nconvert_%s(const %s *in, %s *out)\n{\n"
+                   "    *out = (%s)*in;\n}"
+                   % (suffix, stored or ddi_enum, api_enum, api_enum))
+        for member, value in ddi["enums"][ddi_enum]:
+            if member in alias and alias[member] is None:
+                continue
+            other = api_member(ddi, member, api_enum, alias)
+            if other is None or api[other] != value:
+                raise SystemExit("triton_ddi_gen: %s: %s is not a member of %s with the "
+                                 "same value" % (suffix, member, api_enum))
+            out.append("C_ASSERT((int)%s == (int)%s);" % (member, other))
+        out.append("")
+    for suffix, (ddi_enum, api_enum, how) in flag_sets.items():
+        tin, tout = how.get("types", ("UINT", "UINT"))
+        out.append("static inline void\nconvert_%s(const %s *in, %s *out)\n{\n"
+                   "    UINT flags = 0;" % (suffix, tin, tout))
+        notes = []
+        for member, _ in ddi["enums"][ddi_enum]:
+            if member in how.get("masks", ()):
+                continue
+            if member in how.get("dropped", {}):
+                notes.append("    /* %s: %s */" % (member, how["dropped"][member]))
+                continue
+            other = api_member(ddi, member, api_enum, how.get("alias", {}))
+            if other is None:
+                raise SystemExit("triton_ddi_gen: %s: %s has no counterpart in %s and is "
+                                 "not dropped" % (suffix, member, api_enum))
+            if _ == 0:
+                continue
+            out.append("    if (*in & %s)\n        flags |= %s;" % (member, other))
+        out.extend(notes)
+        out.append("    *out = %sflags;\n}\n" % ("" if tout == "UINT" else "(%s)" % tout))
+    return out
+
+
+SCALARS = {"BOOL", "INT", "UINT", "UINT8", "UINT16", "UINT64", "FLOAT", "DXGI_FORMAT"}
+# Structures the DDI and the API share.
+SAME = {"DXGI_SAMPLE_DESC"}
+
+
+def gen_descs(ddi, enums, descs, flag_pairs=None):
+    """The conversions of the descriptor structures."""
+    by_enum = {(d, a): sfx for sfx, (d, a, stored, _) in enums.items() if stored is None}
+    by_enum.update(flag_pairs or {})
+    by_struct = {}
+    for sfx, v in descs.items():
+        by_struct.setdefault((v["ddi"], v["api"]), sfx)
+    out = []
+    done = set()
+    for suffix, how in descs.items():
+        src = {name: (typ, n) for name, typ, n in ddi["structs"][how["ddi"]]}
+        rename, override = how.get("rename", {}), how.get("override", {})
+        dropped = how.get("dropped", {})
+        used = set()
+        body = []
+        for name, typ, n in ddi["structs"][how["api"]]:
+            where = "triton_ddi_gen: %s.%s" % (how["api"], name)
+            if name in override and isinstance(override[name], tuple):
+                _, sfx, from_ = override[name]
+                body.append("    convert_%s(&in->%s, &out->%s);" % (sfx, from_, name))
+                used.add(from_)
+                continue
+            if name in override:
+                body.append("    out->%s = %s;" % (name, override[name]))
+                used.update(m for m in src
+                            if re.search(r"\bin->%s\b" % re.escape(m), override[name]))
+                continue
+            from_ = rename.get(name, name)
+            if from_ not in src:
+                raise SystemExit("%s: %s has no %s" % (where, how["ddi"], from_))
+            used.add(from_)
+            styp, sn = src[from_]
+            if sn != n:
+                raise SystemExit("%s: [%s] against the DDI's [%s]" % (where, n, sn))
+            el = "[i]" if n else ""
+            if styp == typ and (typ in SCALARS or typ in SAME):
+                line = "out->%s%s = in->%s%s;" % (name, el, from_, el)
+            elif (styp, typ) in by_enum or (styp, typ) in by_struct:
+                sfx = by_enum.get((styp, typ)) or by_struct[(styp, typ)]
+                if (styp, typ) in by_struct and sfx not in done:
+                    raise SystemExit("%s: %s is declared after it" % (where, sfx))
+                line = "convert_%s(&in->%s%s, &out->%s%s);" % (sfx, from_, el, name, el)
+            else:
+                raise SystemExit("%s: no conversion from %s to %s" % (where, styp, typ))
+            if n:
+                body.append("    for (UINT i = 0; i < %s; i++)\n        %s" % (n, line))
+            else:
+                body.append("    " + line)
+        for name in src:
+            if name in used:
+                continue
+            if name not in dropped:
+                raise SystemExit("triton_ddi_gen: %s.%s goes nowhere in %s and is not "
+                                 "dropped" % (how["ddi"], name, how["api"]))
+            body.append("    /* %s: %s */" % (name, dropped[name]))
+        for name in dropped:
+            if name not in src or name in used:
+                raise SystemExit("triton_ddi_gen: %s: dropped %s is not a member left over"
+                                 % (how["ddi"], name))
+        body += ["    " + line for line in how.get("after", ())]
+        out.append("static inline void\nconvert_%s(const %s *in, %s *out)\n{\n%s\n}\n"
+                   % (suffix, how["ddi"], how["api"], "\n".join(body)))
+        done.add(suffix)
+    return out
+
+
+def gen_upconverts(ddi, ups):
+    """An older revision of a DDI structure to a later one: the members they
+    share copied, those the later one adds given what the table says."""
+    out = []
+    for suffix, (old, new, added) in ups.items():
+        have = {name: (typ, n) for name, typ, n in ddi["structs"][old]}
+        body = []
+        for name, typ, n in ddi["structs"][new]:
+            if name in have:
+                if have[name] != (typ, n):
+                    raise SystemExit("triton_ddi_gen: %s.%s changed type since %s"
+                                     % (new, name, old))
+                if n:
+                    body.append("    memcpy(out->%s, in->%s, sizeof(out->%s));"
+                                % (name, name, name))
+                else:
+                    body.append("    out->%s = in->%s;" % (name, name))
+            elif name in added:
+                body.append("    out->%s = %s;" % (name, added[name]))
+            else:
+                raise SystemExit("triton_ddi_gen: %s.%s is not in %s and has no value"
+                                 % (new, name, old))
+        for name in list(have) + list(added):
+            if (name in have) == (name in added) or \
+                    name not in {f for f, _, _ in ddi["structs"][new]}:
+                raise SystemExit("triton_ddi_gen: %s: %s of %s is not accounted for"
+                                 % (suffix, name, old))
+        out.append("static inline void\nupconvert_%s(const %s *in, %s *out)\n{\n%s\n}\n"
+                   % (suffix, old, new, "\n".join(body)))
+    return out
+
+
+def flat_fields(ddi, struct):
+    """A structure's members by name, those of its anonymous unions with them."""
+    out = {}
+    for name, typ, n in ddi["structs"][struct]:
+        if name == "" and isinstance(typ, dict):
+            for uname, utyp, un in typ["fields"]:
+                out[uname] = (utyp, un, True)
+        else:
+            out[name] = (typ, n, False)
+    return out
+
+
+def first_fields(ddi, struct):
+    """A structure's members, an anonymous union counted as its first."""
+    out = []
+    for name, typ, n in ddi["structs"][struct]:
+        if name == "" and isinstance(typ, dict):
+            name, typ, n = typ["fields"][0]
+        out.append((name, typ, n))
+    return out
+
+
+def gen_views(ddi, enums, views):
+    by_enum = {(d, a): sfx for sfx, (d, a, stored, _) in enums.items() if stored is None}
+    out = []
+    for suffix, how in views.items():
+        errors = []
+        ddi_top = {n: t for n, t, _ in ddi["structs"][how["ddi"]] if n}
+        ddi_arms = dict((n, t) for n, t, _ in
+                        next(t for n, t, _ in ddi["structs"][how["ddi"]] if n == "")["fields"])
+        api_arms = dict((n, t) for n, t, _ in
+                        next(t for n, t, _ in ddi["structs"][how["api"]] if n == "")["fields"])
+        body = ["    memset(out, 0, sizeof(*out));"]
+
+        def assign(dst, src, typ, styp, where):
+            if typ == styp and typ in SCALARS:
+                return "%s = %s;" % (dst, src)
+            if (styp, typ) in by_enum:
+                return "convert_%s(&%s, &%s);" % (by_enum[(styp, typ)], src, dst)
+            errors.append("%s: no conversion from %s to %s" % (where, styp, typ))
+            return ""
+
+        for name, typ, _ in ddi["structs"][how["api"]]:
+            if name in ("", "ViewDimension"):
+                continue
+            if name not in ddi_top:
+                errors.append("%s has no %s" % (how["ddi"], name))
+                continue
+            body.append("    " + assign("out->" + name, "in->" + name, typ, ddi_top[name],
+                                        how["api"] + "." + name))
+        body.append("    switch (in->ResourceDimension) {")
+        groups = []
+        for arm in how["arms"]:
+            if not groups or groups[-1][0] != arm[0]:
+                groups.append((arm[0], []))
+            groups[-1][1].append(arm)
+        if len({g[0] for g in groups}) != len(groups):
+            errors.append("the arms of one dimension are not together")
+        for dim, arms in groups:
+            body.append("    case %s:" % dim)
+            if dim == how.get("default"):
+                body.append("    default:")
+            if arms[-1][1] is not None or any(a[1] is None for a in arms[:-1]):
+                errors.append("%s: the last arm, and it alone, has no condition" % dim)
+            for k, (_, when, api_dim, api_arm, ddi_arm, fmap, drop) in enumerate(arms):
+                where = "%s.%s" % (how["api"], api_arm)
+                if api_arm not in api_arms or ddi_arm not in ddi_arms:
+                    errors.append("%s from %s: no such member" % (where, ddi_arm))
+                    continue
+                lines = ["out->ViewDimension = %s%s;" % (how["dim"], api_dim)]
+                src = flat_fields(ddi, ddi_arms[ddi_arm])
+                used = set()
+                for name, typ, n in first_fields(ddi, api_arms[api_arm]):
+                    from_ = fmap.get(name, name)
+                    if name in fmap and from_ is None:
+                        continue
+                    if from_ not in src:
+                        errors.append("%s.%s: %s has no %s" % (where, name, ddi_arm, from_))
+                        continue
+                    used.add(from_)
+                    lines.append(assign("out->%s.%s" % (api_arm, name),
+                                        "in->%s.%s" % (ddi_arm, from_), typ, src[from_][0],
+                                        where + "." + name))
+                # A member of a union stands for the others of it.
+                rest = [m for m, (_, _, in_union) in src.items()
+                        if m not in used and not in_union]
+                for m in rest:
+                    if m not in drop:
+                        errors.append("%s: %s.%s goes nowhere and is not listed"
+                                      % (where, ddi_arm, m))
+                for m in drop:
+                    if m not in rest:
+                        errors.append("%s: %s.%s is listed and is not left over"
+                                      % (where, ddi_arm, m))
+                head = ("        if (%s) {" % when if k == 0 and when else
+                        "        } else if (%s) {" % when if when else
+                        "        } else {" if k else None)
+                pad = "            " if len(arms) > 1 else "        "
+                if head:
+                    body.append(head)
+                body += [pad + line for line in lines]
+            if len(arms) > 1:
+                body.append("        }")
+            body.append("        return TRUE;")
+        if "default" not in how:
+            body.append("    default:\n        return FALSE;")
+        body.append("    }")
+        if errors:
+            raise SystemExit("\n".join("triton_ddi_gen: %s: %s" % (suffix, e) for e in errors))
+        out.append("static inline BOOL\nconvert_%s(const %s *in, %s, %s *out)\n{\n%s\n}\n"
+                   % (suffix, how["ddi"], how["params"], how["api"], "\n".join(body)))
+    return out
+
+
+def gen_maps(ddi, maps):
+    known = set(ddi["consts"])
+    for members in ddi["enums"].values():
+        known.update(m for m, _ in members)
+    out = []
+    for suffix, (tin, tout, how, pairs, default) in maps.items():
+        for name in [n for pair in pairs for n in pair] + ([default] if default else []):
+            if name not in known:
+                raise SystemExit("triton_ddi_gen: %s: the DDI description has no %s"
+                                 % (suffix, name))
+        body = []
+        if how == "value":
+            body.append("    switch (*in) {")
+            for a, b in pairs:
+                body.append("    case %s:\n        *out = %s;\n        break;" % (a, b))
+            body.append("    default:\n        *out = %s;\n        break;\n    }" % default)
+        elif how == "first":
+            for k, (a, b) in enumerate(pairs):
+                body.append("    %sif (*in & %s)\n        *out = %s;"
+                            % ("else " if k else "", a, b))
+            body.append("    else\n        *out = %s;" % default)
+        elif how == "bits":
+            body.append("    %s bits = 0;" % tout)
+            for a, b in pairs:
+                body.append("    if (*in & %s)\n        bits |= %s;" % (a, b))
+            body.append("    *out = bits;")
+        else:
+            raise ValueError(how)
+        out.append("static inline void\nconvert_%s(const %s *in, %s *out)\n{\n%s\n}\n"
+                   % (suffix, tin, tout, "\n".join(body)))
+    return out
+
+
+def gen_convert(ddi, sfx, structs):
     g = guard("CONVERT", sfx)
     out = [HEADER, "#ifndef %s\n#define %s\n" % (g, g)]
+    enums, flag_sets, descs, views = ((ENUMS12, FLAGS12, DESCS12, VIEWS12) if sfx else
+                                      (ENUMS, FLAGS, DESCS, VIEWS))
+    out += gen_enums(ddi, enums, flag_sets)
+    maps = MAPS12 if sfx else MAPS
+    out += gen_maps(ddi, maps)
     for suffix, (inp, outp, fields) in structs.items():
         out.append("static inline void\nconvert_%s(const %s_%s *in, %s_%s *out)\n{"
                    % (suffix, inp, suffix, outp, suffix))
@@ -1338,6 +2528,18 @@ def gen_convert(sfx, structs):
         for f in fields:
             out.append("    out->%-*s = in->%s;" % (width, f, f))
         out.append("}\n")
+    for a, b in (CASTS12 if sfx else ()):
+        if ddi["structs"][a] != ddi["structs"][b]:
+            raise SystemExit("triton_ddi_gen: %s and %s do not have the same members" % (a, b))
+        out.append("C_ASSERT(sizeof(%s) == sizeof(%s));" % (a, b))
+    out.append("")
+    out += gen_upconverts(ddi, UPCONVERTS12 if sfx else {})
+    typed_pairs = {how["types"]: sfx_ for sfx_, (_, _, how) in flag_sets.items()
+                   if "types" in how}
+    typed_pairs.update({(tin, tout): sfx_ for sfx_, (tin, tout, _, _, _) in maps.items()
+                        if tin != "UINT"})
+    out += gen_descs(ddi, enums, descs, typed_pairs)
+    out += gen_views(ddi, enums, views)
     out.append("#endif /* %s */\n" % g)
     return "\n".join(out)
 
@@ -1359,8 +2561,9 @@ def gen_protos(sfx, prefix, funcs):
     return "\n".join(out)
 
 
-def gen_funcs(sfx, prefix, include, unwraps, structs, funcs):
+def gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs):
     unwrap_handles = {(h, t) for h, t, _, _, _ in unwraps}
+    prefixes = set()
     out = [HEADER,
            '#include "%s"' % include,
            '#include "triton_log.h"',
@@ -1385,11 +2588,23 @@ def gen_funcs(sfx, prefix, include, unwraps, structs, funcs):
                            % (suffix, inp, outp, inn, outn, count, mx))
             elif kind == "convert_opt":
                 _, suffix, inn, outn = step
-                inp, outp, _ = structs[suffix]
-                out.append("    %s_%s %s_ = { 0 };" % (outp, suffix, outn))
-                out.append("    const %s_%s *%s = NULL;" % (outp, suffix, outn))
-                out.append("    if (%s) {\n        CONVERT_DISPATCH(%s, %s, %s, %s, &%s_);\n        %s = &%s_;\n    }"
-                           % (inn, suffix, inp, outp, inn, outn, outn, outn))
+                descs = DESCS12 if sfx else DESCS
+                if suffix in descs:
+                    api = descs[suffix]["api"]
+                    call = "convert_%s(%s, &%s_)" % (suffix, inn, outn)
+                else:
+                    inp, outp, _ = structs[suffix]
+                    api = "%s_%s" % (outp, suffix)
+                    call = "CONVERT_DISPATCH(%s, %s, %s, %s, &%s_)" % (suffix, inp, outp,
+                                                                      inn, outn)
+                out.append("    %s %s_ = { 0 };" % (api, outn))
+                out.append("    const %s *%s = NULL;" % (api, outn))
+                out.append("    if (%s) {\n        %s;\n        %s = &%s_;\n    }"
+                           % (inn, call, outn, outn))
+            elif kind == "convert_enum":
+                _, suffix, inn, outn = step
+                api = (ENUMS12 if sfx else ENUMS)[suffix][1]
+                out.append("    %s %s;\n    convert_%s(&%s, &%s);" % (api, outn, suffix, inn, outn))
             elif kind == "unwrap":
                 _, handle, typ, inn, outn = step
                 assert (handle, typ) in unwrap_handles, (handle, typ)
@@ -1417,6 +2632,49 @@ def gen_funcs(sfx, prefix, include, unwraps, structs, funcs):
                 out.append("    CONVERT(%s, %s, %s, &%s, %s);" % (suffix, inp, outp, inn, outn))
             elif kind == "call":
                 out.append("    %s;" % step[1])
+            elif kind == "unused_all":
+                out.append("    %s" % " ".join("(void)%s;" % n for _, n in args))
+            elif kind == "construct":
+                _, private, handle, var = step
+                out.append("    %s *%s = (%s *)%s.pDrvPrivate;\n    memset(%s, 0, sizeof(*%s));"
+                           % (private, var, private, handle, var, var))
+            elif kind == "convert_desc":
+                _, suffix, inn, outn = step
+                api = (DESCS12 if sfx else DESCS)[suffix]["api"]
+                out.append("    %s %s = { 0 };\n    convert_%s(%s, &%s);"
+                           % (api, outn, suffix, inn, outn))
+            elif kind == "invoke_hr":
+                _, typ, handle, method, margs = step
+                out.append("    HRESULT hr = INVOKE(%s);"
+                           % ", ".join([typ, handle, method] + margs))
+            elif kind == "on_fail":
+                if step[1] == "create_error":
+                    # A host object which is not there is a failure whatever
+                    # the call said.
+                    obj = step[2]
+                    out.append('    if (FAILED(hr) || !%s) {\n        TR_LOG("%s: failed 0x%%08lx", hr);\n'
+                               '        %s = NULL;\n'
+                               '        tritonSetCreateError((PTRITON_DEVICE)hDevice.pDrvPrivate,\n'
+                               '                             FAILED(hr) ? hr : E_FAIL);\n'
+                               '    }' % (obj, name, obj))
+                elif step[1] == "log":
+                    out.append('    TR_LOG_HR(hr, "12.%s: 0x%%08lx", (unsigned long)hr);' % name)
+                else:
+                    raise ValueError(step[1])
+            elif kind == "release":
+                _, private, handle, member, iface = step
+                out.append("    %s *p_ = (%s *)%s.pDrvPrivate;\n    if (p_->%s) {\n"
+                           "        %s_Release(p_->%s);\n        p_->%s = NULL;\n    }"
+                           % (private, private, handle, member, iface, member, member))
+            elif kind == "prefix":
+                old, inn, outn = step[1:4]
+                new = step[4] if len(step) > 4 else next(
+                    t for t, n in args if n == inn).replace("const ", "").strip(" *")
+                if not begins(ddi["structs"][old], ddi["structs"][new]):
+                    raise SystemExit("triton_ddi_gen: %s: %s is not how %s begins"
+                                     % (name, old, new))
+                prefixes.add((old, new))
+                out.append("    const %s *%s = (const %s *)%s;" % (old, outn, old, inn))
             elif kind == "invoke":
                 _, typ, handle, method, margs = step
                 out.append("    INVOKE(%s);" % ", ".join([typ, handle, method] + margs))
@@ -1428,6 +2686,9 @@ def gen_funcs(sfx, prefix, include, unwraps, structs, funcs):
             else:
                 raise ValueError(kind)
         out.append("}\n")
+    if prefixes:
+        out.append("/* ---------- layouts the prefix casts rely on ---------- */\n")
+        out += layout_asserts(ddi, prefixes) + [""]
     return "\n".join(out)
 
 
@@ -1454,13 +2715,13 @@ def main():
     with open(os.path.join(a.outdir, "triton_ddi_coverage.txt"), "w") as f:
         f.write(gen_coverage([classes11, classes12]))
     for sfx, prefix, include, unwraps, structs, funcs, table in FAMILIES:
-        funcs = typed(ddi, table, funcs)
+        funcs = typed(ddi, table, funcs, SLOTS12 if sfx else SLOTS)
         head, body = tables[sfx]
         for fname, text in (("tritonUnwrap%s.h" % sfx, gen_unwrap(sfx, unwraps)),
-                            ("tritonConvert%s.h" % sfx, gen_convert(sfx, structs)),
+                            ("tritonConvert%s.h" % sfx, gen_convert(ddi, sfx, structs)),
                             ("tritonDdiGen%s.h" % sfx, gen_protos(sfx, prefix, funcs) + head),
                             ("tritonDdiGen%s.c" % sfx,
-                             gen_funcs(sfx, prefix, include, unwraps, structs, funcs) + body)):
+                             gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs) + body)):
             with open(os.path.join(a.outdir, fname), "w") as f:
                 f.write(text)
 

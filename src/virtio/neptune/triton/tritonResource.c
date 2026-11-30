@@ -8,6 +8,8 @@
  */
 
 #include "triton.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert.h"
 #include "triton_log.h"
 #include "tritonPresent.h"
 #include "tritonSharedBridge.h"
@@ -18,69 +20,7 @@
 void APIENTRY tritonCheckFormatSupport(D3D10DDI_HDEVICE, DXGI_FORMAT, UINT *);
 BOOL tritonFormatCreatable(PTRITON_DEVICE pD, DXGI_FORMAT Format);
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateResourceSize, TRITON_RESOURCE,
-                     const D3D11DDIARG_CREATERESOURCE *pArgs)
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateOpenedResourceSize, TRITON_RESOURCE,
-                     const D3D10DDIARG_OPENRESOURCE *pArgs)
-
-/* Translate the DDI's combined Usage/CpuAccess/Bind flag salad into the
- * corresponding D3D11 enums.
- *
- * BindFlags bit layout is NOT 1:1 between the DDI and D3D11:
- *   - DDI 0x080 = D3D10_DDI_BIND_PRESENT (no D3D11 BindFlag equivalent)
- *   - DDI 0x100 = D3D11_DDI_BIND_UNORDERED_ACCESS, but D3D11_BIND_UNORDERED_ACCESS
- *     is at 0x080. A verbatim copy would (a) drop the UAV bit and (b)
- *     spuriously enable UAV for any present-bound texture.
- *
- * MiscFlags has its own DDI-only bits (DISCARD_ON_PRESENT 0x08, REMOTE
- * 0x400, ...) that have no D3D11 meaning; we drop them. TEXTURECUBE
- * (0x4) is signaled via ResourceDimension, not MiscFlags, so it is
- * re-added in the cube create path. */
-static void tritonTranslateUsage(const D3D11DDIARG_CREATERESOURCE *a,
-                                 D3D11_USAGE *pUsage,
-                                 UINT *pCPUAccessFlags,
-                                 UINT *pBindFlags,
-                                 UINT *pMiscFlags)
-{
-    switch (a->Usage) {
-    case D3D10_DDI_USAGE_DEFAULT:    *pUsage = D3D11_USAGE_DEFAULT;   break;
-    case D3D10_DDI_USAGE_IMMUTABLE:  *pUsage = D3D11_USAGE_IMMUTABLE; break;
-    case D3D10_DDI_USAGE_DYNAMIC:    *pUsage = D3D11_USAGE_DYNAMIC;   break;
-    case D3D10_DDI_USAGE_STAGING:    *pUsage = D3D11_USAGE_STAGING;   break;
-    default:                          *pUsage = D3D11_USAGE_DEFAULT;   break;
-    }
-
-    *pCPUAccessFlags = 0;
-    if (a->MapFlags & D3D10_DDI_CPU_ACCESS_READ)  *pCPUAccessFlags |= D3D11_CPU_ACCESS_READ;
-    if (a->MapFlags & D3D10_DDI_CPU_ACCESS_WRITE) *pCPUAccessFlags |= D3D11_CPU_ACCESS_WRITE;
-
-    UINT bf = 0;
-    const UINT dbf = a->BindFlags;
-    if (dbf & D3D10_DDI_BIND_VERTEX_BUFFER)        bf |= D3D11_BIND_VERTEX_BUFFER;
-    if (dbf & D3D10_DDI_BIND_INDEX_BUFFER)         bf |= D3D11_BIND_INDEX_BUFFER;
-    if (dbf & D3D10_DDI_BIND_CONSTANT_BUFFER)      bf |= D3D11_BIND_CONSTANT_BUFFER;
-    if (dbf & D3D10_DDI_BIND_SHADER_RESOURCE)      bf |= D3D11_BIND_SHADER_RESOURCE;
-    if (dbf & D3D10_DDI_BIND_STREAM_OUTPUT)        bf |= D3D11_BIND_STREAM_OUTPUT;
-    if (dbf & D3D10_DDI_BIND_RENDER_TARGET)        bf |= D3D11_BIND_RENDER_TARGET;
-    if (dbf & D3D10_DDI_BIND_DEPTH_STENCIL)        bf |= D3D11_BIND_DEPTH_STENCIL;
-    if (dbf & D3D11_DDI_BIND_UNORDERED_ACCESS)     bf |= D3D11_BIND_UNORDERED_ACCESS;
-    if (dbf & D3D11_DDI_BIND_DECODER)              bf |= D3D11_BIND_DECODER;
-    if (dbf & D3D11_DDI_BIND_VIDEO_ENCODER)        bf |= D3D11_BIND_VIDEO_ENCODER;
-    /* BIND_PRESENT (0x80) for swap-chain back buffers has no D3D11
-     * equivalent; RENDER_TARGET covers the only access we need. */
-    *pBindFlags = bf;
-
-    UINT mf = 0;
-    const UINT dmf = a->MiscFlags;
-    if (dmf & D3D10_DDI_RESOURCE_AUTO_GEN_MIP_MAP)         mf |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
-    if (dmf & D3D10_DDI_RESOURCE_MISC_SHARED)              mf |= D3D11_RESOURCE_MISC_SHARED;
-    if (dmf & D3D11_DDI_RESOURCE_MISC_DRAWINDIRECT_ARGS)   mf |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
-    if (dmf & D3D11_DDI_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS) mf |= D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-    if (dmf & D3D11_DDI_RESOURCE_MISC_BUFFER_STRUCTURED)   mf |= D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-    if (dmf & D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP)      mf |= D3D11_RESOURCE_MISC_RESOURCE_CLAMP;
-    *pMiscFlags = mf;
-}
 
 /* Assemble D3D11_SUBRESOURCE_DATA[] from pInitialDataUP for the
  * CreateBuffer/CreateTexture* initial-data forms. The caller owns the
@@ -326,23 +266,15 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         return;
     }
 
-    D3D11_USAGE usage;
-    UINT cpuAccess, bind, misc;
-    tritonTranslateUsage(pArgs, &usage, &cpuAccess, &bind, &misc);
-
     /* Cross-process sharing is carried by the virtio res_id bound to the KM
      * allocation, not by Win32 shared handles: keep MISC_SHARED so the host
      * backs the texture with exportable memory, and guarantee consumers (DWM
-     * samples every composited surface) can create SRVs against it. */
-    if (isShared) {
-        if (usage != D3D11_USAGE_STAGING)
-            bind |= D3D11_BIND_SHADER_RESOURCE;
-        /* A back buffer that reaches here only for BIND_PRESENT never asked
-         * for MISC_SHARED, so its host storage would not be exportable and
-         * the export below would fail; force it on as the primary path
-         * above does. */
-        misc |= D3D11_RESOURCE_MISC_SHARED;
-    }
+     * samples every composited surface) can create SRVs against it.
+     *
+     * A back buffer that reaches here only for BIND_PRESENT never asked for
+     * MISC_SHARED, so its host storage would not be exportable and the
+     * export below would fail; force it on as the primary path above does. */
+    D3D11_TEXTURE2D_DESC tex2d = {};
 
     BOOL initOom;
     D3D11_SUBRESOURCE_DATA *initData = tritonBuildInitData(pArgs, &initOom);
@@ -354,33 +286,21 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
 
     switch (pArgs->ResourceDimension) {
     case D3D10DDIRESOURCE_TEXTURE2D: {
-        D3D11_TEXTURE2D_DESC d = {};
-        d.Width            = r->Width;
-        d.Height           = r->Height;
-        d.MipLevels        = r->MipLevels;
-        d.ArraySize        = r->ArraySize;
-        d.Format           = r->Format;
-        d.SampleDesc       = r->SampleDesc;
-        d.Usage            = usage;
-        d.BindFlags        = bind;
-        d.CPUAccessFlags   = cpuAccess;
-        d.MiscFlags        = misc;
+        CONVERT_DISPATCH(TEXTURE2D_DESC, D3D11DDIARG, D3D11, pArgs, &tex2d);
+        if (isShared) {
+            if (tex2d.Usage != D3D11_USAGE_STAGING)
+                tex2d.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+            tex2d.MiscFlags |= D3D11_RESOURCE_MISC_SHARED;
+        }
         ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, initData, &tex);
+        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &tex2d, initData, &tex);
         if (SUCCEEDED(hr) && tex)
             r->pResource = (ID3D11Resource *)tex;
         break;
     }
     case D3D10DDIRESOURCE_BUFFER:
     case D3D11DDIRESOURCE_BUFFEREX: {
-        D3D11_BUFFER_DESC d = {};
-        /* Buffer size: pMipInfoList[0].TexelWidth is bytes for buffers. */
-        d.ByteWidth           = r->Width;
-        d.Usage               = usage;
-        d.BindFlags           = bind;
-        d.CPUAccessFlags      = cpuAccess;
-        d.MiscFlags           = misc;
-        d.StructureByteStride = r->ByteStride;
+        CONVERT(BUFFER_DESC, D3D11DDIARG, D3D11, pArgs, d);
         ID3D11Buffer *buf = NULL;
         hr = ID3D11Device5_CreateBuffer(pD->pDev, &d, initData, &buf);
         if (SUCCEEDED(hr) && buf)
@@ -388,49 +308,22 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         break;
     }
     case D3D10DDIRESOURCE_TEXTURE1D: {
-        D3D11_TEXTURE1D_DESC d = {};
-        d.Width          = r->Width;
-        d.MipLevels      = r->MipLevels;
-        d.ArraySize      = r->ArraySize;
-        d.Format         = r->Format;
-        d.Usage          = usage;
-        d.BindFlags      = bind;
-        d.CPUAccessFlags = cpuAccess;
-        d.MiscFlags      = misc;
+        CONVERT(TEXTURE1D_DESC, D3D11DDIARG, D3D11, pArgs, d);
         ID3D11Texture1D *tex = NULL;
         hr = ID3D11Device5_CreateTexture1D(pD->pDev, &d, initData, &tex);
         if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
         break;
     }
     case D3D10DDIRESOURCE_TEXTURE3D: {
-        D3D11_TEXTURE3D_DESC d = {};
-        d.Width          = r->Width;
-        d.Height         = r->Height;
-        d.Depth          = r->Depth;
-        d.MipLevels      = r->MipLevels;
-        d.Format         = r->Format;
-        d.Usage          = usage;
-        d.BindFlags      = bind;
-        d.CPUAccessFlags = cpuAccess;
-        d.MiscFlags      = misc;
+        CONVERT(TEXTURE3D_DESC, D3D11DDIARG, D3D11, pArgs, d);
         ID3D11Texture3D *tex = NULL;
         hr = ID3D11Device5_CreateTexture3D(pD->pDev, &d, initData, &tex);
         if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
         break;
     }
     case D3D10DDIRESOURCE_TEXTURECUBE: {
-        /* Cubes are tex2d arrays with MiscFlags |= TEXTURECUBE. */
         D3D11_TEXTURE2D_DESC d = {};
-        d.Width            = r->Width;
-        d.Height           = r->Height;
-        d.MipLevels        = r->MipLevels;
-        d.ArraySize        = r->ArraySize ? r->ArraySize : 6;
-        d.Format           = r->Format;
-        d.SampleDesc       = r->SampleDesc;
-        d.Usage            = usage;
-        d.BindFlags        = bind;
-        d.CPUAccessFlags   = cpuAccess;
-        d.MiscFlags        = misc | D3D11_RESOURCE_MISC_TEXTURECUBE;
+        CONVERT_DISPATCH(TEXTURECUBE_DESC, D3D11DDIARG, D3D11, pArgs, &d);
         ID3D11Texture2D *tex = NULL;
         hr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, initData, &tex);
         if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
@@ -451,8 +344,9 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
     }
 
     if (isShared) {
-        if (!tritonRegisterSharedBlob(pD, r, r->pResource, (UINT)usage, bind,
-                                      cpuAccess, misc, r->Format, NULL))
+        if (!tritonRegisterSharedBlob(pD, r, r->pResource, (UINT)tex2d.Usage,
+                                      tex2d.BindFlags, tex2d.CPUAccessFlags,
+                                      tex2d.MiscFlags, r->Format, NULL))
             TR_LOG("shared: registration failed; texture stays process-local");
     } else if (needCompanion) {
         D3D11_TEXTURE2D_DESC cd = {};
@@ -768,15 +662,6 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
     pMapped->pData      = m.pData;
     pMapped->RowPitch   = m.RowPitch;
     pMapped->DepthPitch = m.DepthPitch;
-}
-
-void APIENTRY
-tritonResourceUnmap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource, UINT Subresource)
-{
-    PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
-    if (!pD || !r || !r->pResource) return;
-    ID3D11DeviceContext4_Unmap(pD->pCtx, r->pResource, Subresource);
 }
 
 /* D3D11 tracks hazards on the immediate context; nothing to do here. */

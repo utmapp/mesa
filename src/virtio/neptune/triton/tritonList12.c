@@ -14,6 +14,8 @@
 
 #include "triton12.h"
 #include "triton_log.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert12.h"
 
 #include "npt_env.h"
 #include "tritonDdiGen12.h"
@@ -25,15 +27,10 @@ t12ListApiType(D3D12DDI_COMMAND_LIST_TYPE Type,
 {
     if (Type == D3D12DDI_COMMAND_LIST_TYPE_BUNDLE)
         return D3D12_COMMAND_LIST_TYPE_BUNDLE;
-    /* 3D FIRST: direct lists carry 3D|COMPUTE|COPY (see
-     * t12QueueFlagsToApiType -- compute-first hung the GPU). */
-    if (QueueFlags & D3D12DDI_COMMAND_QUEUE_FLAG_3D)
-        return D3D12_COMMAND_LIST_TYPE_DIRECT;
-    if (QueueFlags & D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE)
-        return D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    if (QueueFlags & D3D12DDI_COMMAND_QUEUE_FLAG_COPY)
-        return D3D12_COMMAND_LIST_TYPE_COPY;
-    return D3D12_COMMAND_LIST_TYPE_DIRECT;
+    /* As a queue's: 3D is asked first (generated, gen/triton_ddi_gen.py). */
+    D3D12_COMMAND_LIST_TYPE type;
+    CONVERT_DISPATCH(COMMAND_LIST_TYPE, D3D12DDI, D3D12, &QueueFlags, &type);
+    return type;
 }
 
 /* Hand the runtime the list's dispatch table (direct or bundle), captured
@@ -64,14 +61,6 @@ t12ListError(PTRITON12_LIST l, const char *what, HRESULT hr)
 }
 
 /* ---------- command allocator ---------- */
-
-SIZE_T APIENTRY
-t12CalcPrivateCommandAllocatorSize(D3D12DDI_HDEVICE hDevice,
-                                   const D3D12DDIARG_CREATECOMMANDALLOCATOR *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_ALLOCATOR);
-}
 
 HRESULT APIENTRY
 t12CreateCommandAllocator(D3D12DDI_HDEVICE hDevice,
@@ -116,14 +105,6 @@ static UINT
 t12PoolIndex(D3D12_COMMAND_LIST_TYPE t)
 {
     return ((UINT)t < TRITON12_POOL_TYPES) ? (UINT)t : 0u;
-}
-
-SIZE_T APIENTRY
-t12CalcPrivateCommandPoolSize(D3D12DDI_HDEVICE hDevice,
-                              const D3D12DDIARG_CREATE_COMMAND_POOL_0040 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_POOL);
 }
 
 HRESULT APIENTRY
@@ -183,14 +164,6 @@ t12PoolAllocator(PTRITON12_DEVICE p, PTRITON12_POOL pool,
     return pool->pAlloc[i];
 }
 
-SIZE_T APIENTRY
-t12CalcPrivateCommandRecorderSize(D3D12DDI_HDEVICE hDevice,
-                                  const D3D12DDIARG_CREATE_COMMAND_RECORDER_0040 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_RECORDER);
-}
-
 HRESULT APIENTRY
 t12CreateCommandRecorder(D3D12DDI_HDEVICE hDevice,
                          const D3D12DDIARG_CREATE_COMMAND_RECORDER_0040 *pArgs,
@@ -225,14 +198,6 @@ t12CommandRecorderSetCommandPoolAsTarget(D3D12DDI_HDEVICE hDevice,
 
 /* ---------- command list ---------- */
 
-SIZE_T APIENTRY
-t12CalcPrivateCommandListSize(D3D12DDI_HDEVICE hDevice,
-                              const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_LIST);
-}
-
 HRESULT APIENTRY
 t12CreateCommandList(D3D12DDI_HDEVICE hDevice,
                      const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *pArgs)
@@ -256,14 +221,6 @@ t12CreateCommandList(D3D12DDI_HDEVICE hDevice,
 
     t12ListSetTable(p, pArgs->Type, pArgs->hRTCommandList);
     return S_OK;
-}
-
-SIZE_T APIENTRY
-t12CalcPrivateCommandListSize0040(D3D12DDI_HDEVICE hDevice,
-                                  const D3D12DDIARG_CREATE_COMMAND_LIST_0040 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_LIST);
 }
 
 /* No allocator rides the _0040 create: the host list is created against
@@ -432,21 +389,6 @@ t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
     TR_LOG_HOT("12.ResetCommandList -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
         t12ListError(l, "ResetCommandList", hr);
-}
-
-VOID APIENTRY
-t12CopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
-                    D3D12DDIARG_BUFFER_PLACEMENT Dst,
-                    D3D12DDIARG_BUFFER_PLACEMENT Src, UINT64 SrcBytes)
-{
-    PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
-    PTRITON12_RESOURCE dst =
-        (PTRITON12_RESOURCE)Dst.BaseAddress.UMD.hResource.pDrvPrivate;
-    PTRITON12_RESOURCE src =
-        (PTRITON12_RESOURCE)Src.BaseAddress.UMD.hResource.pDrvPrivate;
-    ID3D12GraphicsCommandList10_CopyBufferRegion(
-        l->pList, dst->pResource, Dst.BaseAddress.UMD.Offset,
-        src->pResource, Src.BaseAddress.UMD.Offset, SrcBytes);
 }
 
 /* ID3D12GraphicsCommandList1::AtomicCopyBufferUINT{,64} arrive here, with
@@ -933,66 +875,9 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
 
 
 VOID APIENTRY
-t12DiscardResource(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hResource,
-                   const D3D12DDIARG_DISCARD_RESOURCE_0003 *pArgs)
-{
-    PTRITON12_LIST l = t12List(hList);
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
-    if (!r || !r->pResource)
-        return;
-    D3D12_DISCARD_REGION region;
-    region.NumRects = pArgs ? pArgs->NumRects : 0;
-    region.pRects = pArgs ? (const D3D12_RECT *)pArgs->pRects : NULL;
-    region.FirstSubresource = pArgs ? pArgs->FirstSubresource : 0;
-    region.NumSubresources = pArgs ? pArgs->NumSubresources : 1;
-    ID3D12GraphicsCommandList10_DiscardResource(l->pList, r->pResource,
-                                              pArgs ? &region : NULL);
-}
-
-VOID APIENTRY
 t12SetMarker(D3D12DDI_HCOMMANDLIST hList, UINT64 Marker)
 {
     (void)hList; (void)Marker; /* profiling markers: no-op */
-}
-
-/* ---------- query heaps (device core) ---------- */
-
-SIZE_T APIENTRY
-t12CalcPrivateQueryHeapSize(D3D12DDI_HDEVICE hDevice,
-                            const D3D12DDIARG_CREATE_QUERY_HEAP_0001 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_QUERYHEAP);
-}
-
-HRESULT APIENTRY
-t12CreateQueryHeap(D3D12DDI_HDEVICE hDevice,
-                   const D3D12DDIARG_CREATE_QUERY_HEAP_0001 *pArgs,
-                   D3D12DDI_HQUERYHEAP hQueryHeap)
-{
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_QUERYHEAP q = (PTRITON12_QUERYHEAP)hQueryHeap.pDrvPrivate;
-    memset(q, 0, sizeof(*q));
-    D3D12_QUERY_HEAP_DESC desc;
-    desc.Type = (D3D12_QUERY_HEAP_TYPE)pArgs->Type;
-    desc.Count = pArgs->Count;
-    desc.NodeMask = 0;
-    HRESULT hr = ID3D12Device14_CreateQueryHeap(
-        p->pDev, &desc, &IID_ID3D12QueryHeap, (void **)&q->pHeap);
-    TR_LOG_HR(hr, "12.CreateQueryHeap: type=%d n=%u -> 0x%08lx",
-           (int)pArgs->Type, pArgs->Count, (unsigned long)hr);
-    return hr;
-}
-
-VOID APIENTRY
-t12DestroyQueryHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HQUERYHEAP hQueryHeap)
-{
-    PTRITON12_QUERYHEAP q = (PTRITON12_QUERYHEAP)hQueryHeap.pDrvPrivate;
-    (void)hDevice;
-    if (q && q->pHeap) {
-        ID3D12QueryHeap_Release(q->pHeap);
-        q->pHeap = NULL;
-    }
 }
 
 /* ---------- _0025 .. _0033 list entries ----------
@@ -1006,27 +891,6 @@ t12DestroyQueryHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HQUERYHEAP hQueryHeap)
  * still routes the call here, and for a cap it validates against
  * (WriteBufferImmediate) a zero report latches E_INVALIDARG on the
  * recording list instead of dropping the call. */
-
-VOID APIENTRY
-t12OMSetDepthBounds(D3D12DDI_HCOMMANDLIST hList, FLOAT Min, FLOAT Max)
-{
-    ID3D12GraphicsCommandList10_OMSetDepthBounds(t12List(hList)->pList, Min, Max);
-}
-
-VOID APIENTRY
-t12SetSamplePositions(D3D12DDI_HCOMMANDLIST hList, UINT NumSamplesPerPixel,
-                      UINT NumPixels, D3D12DDI_SAMPLE_POSITION *pPositions)
-{
-    /* D3D12DDI_SAMPLE_POSITION and D3D12_SAMPLE_POSITION are both
-     * {INT8 X; INT8 Y}, so the array passes through unchanged. */
-    TR_LOG_HOT("12.SetSamplePositions: samples=%u pixels=%u first=(%d,%d)",
-           NumSamplesPerPixel, NumPixels,
-           (NumSamplesPerPixel && NumPixels && pPositions) ? pPositions[0].X : 0,
-           (NumSamplesPerPixel && NumPixels && pPositions) ? pPositions[0].Y : 0);
-    ID3D12GraphicsCommandList10_SetSamplePositions(
-        t12List(hList)->pList, NumSamplesPerPixel, NumPixels,
-        (D3D12_SAMPLE_POSITION *)pPositions);
-}
 
 VOID APIENTRY
 t12ResourceResolveSubresourceRegion(D3D12DDI_HCOMMANDLIST hList,
@@ -1043,14 +907,9 @@ t12ResourceResolveSubresourceRegion(D3D12DDI_HCOMMANDLIST hList,
         return;
     TR_LOG_HOT("12.ResolveSubresourceRegion: dst=%p sub=%u (%u,%u) src=%p sub=%u fmt=%d mode=%d",
            (void *)d, DstSub, DstX, DstY, (void *)src, SrcSub, (int)Format, (int)Mode);
-    D3D12_RECT rc;
-    if (pSrcRect) {
-        rc.left = pSrcRect->left; rc.top = pSrcRect->top;
-        rc.right = pSrcRect->right; rc.bottom = pSrcRect->bottom;
-    }
     ID3D12GraphicsCommandList10_ResolveSubresourceRegion(
         l->pList, d->pResource, DstSub, DstX, DstY, src->pResource,
-        SrcSub, pSrcRect ? &rc : NULL, Format, (D3D12_RESOLVE_MODE)Mode);
+        SrcSub, pSrcRect, Format, (D3D12_RESOLVE_MODE)Mode);
 }
 
 VOID APIENTRY
@@ -1285,10 +1144,4 @@ void APIENTRY
 t12ImplicitShaderCacheControl(D3D12DDI_HDEVICE hDevice,
                               D3D12DDI_IMPLICIT_SHADER_CACHE_CONTROL_FLAGS_0080 Flags)
 { (void)hDevice; (void)Flags; }
-
-VOID APIENTRY
-t12DispatchMesh(D3D12DDI_HCOMMANDLIST hList, UINT x, UINT y, UINT z)
-{
-    ID3D12GraphicsCommandList10_DispatchMesh(t12List(hList)->pList, x, y, z);
-}
 

@@ -14,6 +14,8 @@
  */
 
 #include "triton.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert.h"
 #include "triton_log.h"
 
 /* ---------- per-resource view list + rotation support ---------- */
@@ -104,88 +106,6 @@ tritonResourceRecreateViews(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
     return worst;
 }
 
-/* The 11.x create args are a prefix of the WDDM 2.0 ones: the Tex2D member
- * only gains a trailing PlaneSlice, and no other member reaches past it, so
- * the bytes before PlaneSlice carry every 11.x field. */
-#define TRITON_RTV_ARGS11_BYTES offsetof(D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW, Tex2D.PlaneSlice)
-_Static_assert(offsetof(D3D10DDIARG_CREATERENDERTARGETVIEW, Tex2D) == offsetof(D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW, Tex2D) &&
-               offsetof(D3D10DDIARG_CREATERENDERTARGETVIEW, Tex2D) + sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Tex2D) ==
-                   TRITON_RTV_ARGS11_BYTES &&
-               TRITON_RTV_ARGS11_BYTES <= sizeof(D3D10DDIARG_CREATERENDERTARGETVIEW),
-               "RTV create args are not prefix-compatible");
-_Static_assert(sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Buffer) <= sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Tex2D),
-               "RTV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Tex1D) <= sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Tex2D),
-               "RTV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Tex3D) <= sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Tex2D),
-               "RTV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->TexCube) <= sizeof(((D3D10DDIARG_CREATERENDERTARGETVIEW *)0)->Tex2D),
-               "RTV create arg union outgrew Tex2D");
-
-static BOOL
-tritonBuildRtvDesc(const TRITON_RESOURCE *r, const D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW *a,
-                   D3D11_RENDER_TARGET_VIEW_DESC1 *d)
-{
-    memset(d, 0, sizeof(*d));
-    d->Format = a->Format;
-    const BOOL fIsArray = (r->ArraySize > 1);
-    switch (a->ResourceDimension) {
-    case D3D10DDIRESOURCE_BUFFER:
-        d->ViewDimension = D3D11_RTV_DIMENSION_BUFFER;
-        d->Buffer.FirstElement = a->Buffer.FirstElement;
-        d->Buffer.NumElements  = a->Buffer.NumElements;
-        break;
-    case D3D10DDIRESOURCE_TEXTURE1D:
-        if (fIsArray) {
-            d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE1DARRAY;
-            d->Texture1DArray.MipSlice        = a->Tex1D.MipSlice;
-            d->Texture1DArray.FirstArraySlice = a->Tex1D.FirstArraySlice;
-            d->Texture1DArray.ArraySize       = a->Tex1D.ArraySize;
-        } else {
-            d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE1D;
-            d->Texture1D.MipSlice = a->Tex1D.MipSlice;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURE2D:
-        if (r->SampleDesc.Count > 1) {
-            if (fIsArray) {
-                d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
-                d->Texture2DMSArray.FirstArraySlice = a->Tex2D.FirstArraySlice;
-                d->Texture2DMSArray.ArraySize       = a->Tex2D.ArraySize;
-            } else {
-                d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
-            }
-        } else if (fIsArray) {
-            d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-            d->Texture2DArray.MipSlice        = a->Tex2D.MipSlice;
-            d->Texture2DArray.FirstArraySlice = a->Tex2D.FirstArraySlice;
-            d->Texture2DArray.ArraySize       = a->Tex2D.ArraySize;
-            d->Texture2DArray.PlaneSlice      = a->Tex2D.PlaneSlice;
-        } else {
-            d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-            d->Texture2D.MipSlice    = a->Tex2D.MipSlice;
-            d->Texture2D.PlaneSlice  = a->Tex2D.PlaneSlice;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURE3D:
-        d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE3D;
-        d->Texture3D.MipSlice    = a->Tex3D.MipSlice;
-        d->Texture3D.FirstWSlice = a->Tex3D.FirstW;
-        d->Texture3D.WSize       = a->Tex3D.WSize;
-        break;
-    case D3D10DDIRESOURCE_TEXTURECUBE:
-        d->ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-        d->Texture2DArray.MipSlice        = a->TexCube.MipSlice;
-        d->Texture2DArray.FirstArraySlice = a->TexCube.FirstArraySlice;
-        d->Texture2DArray.ArraySize       = a->TexCube.ArraySize;
-        break;
-    default:
-        TR_LOG("CreateRenderTargetView: unknown dimension %d", a->ResourceDimension);
-        return FALSE;
-    }
-    return TRUE;
-}
-
 /* Views are created through the 11.3 *View1 call, so PlaneSlice reaches the
  * host. */
 static void
@@ -196,7 +116,8 @@ tritonCreateRtvCommon(PTRITON_DEVICE pD, TRITON_RTVIEW *v, const D3DWDDM2_0DDIAR
     v->pRTV = NULL;
 
     D3D11_RENDER_TARGET_VIEW_DESC1 d;
-    if (!tritonBuildRtvDesc(r, a, &d)) {
+    if (!convert_RENDER_TARGET_VIEW_DESC1(a, r->ArraySize, r->SampleDesc.Count, &d)) {
+        TR_LOG("CreateRenderTargetView: unknown dimension %d", a->ResourceDimension);
         tritonSetCreateError(pD, E_INVALIDARG);
         return;
     }
@@ -304,107 +225,6 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
 
 /* ---------- ShaderResourceView ---------- */
 
-/* The 11.x create args are a prefix of the WDDM 2.0 ones: the Tex2D member
- * only gains a trailing PlaneSlice, and no other member reaches past it, so
- * the bytes before PlaneSlice carry every 11.x field. */
-#define TRITON_SRV_ARGS11_BYTES offsetof(D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW, Tex2D.PlaneSlice)
-_Static_assert(offsetof(D3D11DDIARG_CREATESHADERRESOURCEVIEW, Tex2D) == offsetof(D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW, Tex2D) &&
-               offsetof(D3D11DDIARG_CREATESHADERRESOURCEVIEW, Tex2D) + sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex2D) ==
-                   TRITON_SRV_ARGS11_BYTES &&
-               TRITON_SRV_ARGS11_BYTES <= sizeof(D3D11DDIARG_CREATESHADERRESOURCEVIEW),
-               "SRV create args are not prefix-compatible");
-_Static_assert(sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Buffer) <= sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex2D),
-               "SRV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex1D) <= sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex2D),
-               "SRV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex3D) <= sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex2D),
-               "SRV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->TexCube) <= sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex2D),
-               "SRV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->BufferEx) <= sizeof(((D3D11DDIARG_CREATESHADERRESOURCEVIEW *)0)->Tex2D),
-               "SRV create arg union outgrew Tex2D");
-
-static BOOL
-tritonBuildSrvDesc(const TRITON_RESOURCE *r, const D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW *a,
-                   D3D11_SHADER_RESOURCE_VIEW_DESC1 *d)
-{
-    memset(d, 0, sizeof(*d));
-    d->Format = a->Format;
-    const BOOL fIsArray     = (r->ArraySize > 1);
-    const BOOL fIsCubeArray = (r->ArraySize > 6);
-    switch (a->ResourceDimension) {
-    case D3D10DDIRESOURCE_BUFFER:
-        d->ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        d->Buffer.FirstElement = a->Buffer.FirstElement;
-        d->Buffer.NumElements  = a->Buffer.NumElements;
-        break;
-    case D3D11DDIRESOURCE_BUFFEREX:
-        d->ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-        d->BufferEx.FirstElement = a->BufferEx.FirstElement;
-        d->BufferEx.NumElements  = a->BufferEx.NumElements;
-        d->BufferEx.Flags        = a->BufferEx.Flags;
-        break;
-    case D3D10DDIRESOURCE_TEXTURE1D:
-        if (fIsArray) {
-            d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1DARRAY;
-            d->Texture1DArray.MostDetailedMip = a->Tex1D.MostDetailedMip;
-            d->Texture1DArray.MipLevels       = a->Tex1D.MipLevels;
-            d->Texture1DArray.FirstArraySlice = a->Tex1D.FirstArraySlice;
-            d->Texture1DArray.ArraySize       = a->Tex1D.ArraySize;
-        } else {
-            d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1D;
-            d->Texture1D.MostDetailedMip = a->Tex1D.MostDetailedMip;
-            d->Texture1D.MipLevels       = a->Tex1D.MipLevels;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURE2D:
-        if (r->SampleDesc.Count > 1) {
-            if (fIsArray) {
-                d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY;
-                d->Texture2DMSArray.FirstArraySlice = a->Tex2D.FirstArraySlice;
-                d->Texture2DMSArray.ArraySize       = a->Tex2D.ArraySize;
-            } else {
-                d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
-            }
-        } else if (fIsArray) {
-            d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-            d->Texture2DArray.MostDetailedMip = a->Tex2D.MostDetailedMip;
-            d->Texture2DArray.MipLevels       = a->Tex2D.MipLevels;
-            d->Texture2DArray.FirstArraySlice = a->Tex2D.FirstArraySlice;
-            d->Texture2DArray.ArraySize       = a->Tex2D.ArraySize;
-            d->Texture2DArray.PlaneSlice      = a->Tex2D.PlaneSlice;
-        } else {
-            d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-            d->Texture2D.MostDetailedMip = a->Tex2D.MostDetailedMip;
-            d->Texture2D.MipLevels       = a->Tex2D.MipLevels;
-            d->Texture2D.PlaneSlice      = a->Tex2D.PlaneSlice;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURE3D:
-        d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
-        d->Texture3D.MostDetailedMip = a->Tex3D.MostDetailedMip;
-        d->Texture3D.MipLevels       = a->Tex3D.MipLevels;
-        break;
-    case D3D10DDIRESOURCE_TEXTURECUBE:
-        if (fIsCubeArray) {
-            d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
-            d->TextureCubeArray.MostDetailedMip = a->TexCube.MostDetailedMip;
-            d->TextureCubeArray.MipLevels       = a->TexCube.MipLevels;
-            d->TextureCubeArray.First2DArrayFace= a->TexCube.First2DArrayFace;
-            d->TextureCubeArray.NumCubes        = a->TexCube.NumCubes;
-        } else {
-            d->ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
-            d->TextureCube.MostDetailedMip = a->TexCube.MostDetailedMip;
-            d->TextureCube.MipLevels       = a->TexCube.MipLevels;
-        }
-        break;
-    default:
-        TR_LOG("CreateSRV: unknown dimension %d", a->ResourceDimension);
-        return FALSE;
-    }
-    return TRUE;
-}
-
 /* Views are created through the 11.3 *View1 call, so PlaneSlice reaches the
  * host. */
 static void
@@ -415,7 +235,8 @@ tritonCreateSrvCommon(PTRITON_DEVICE pD, TRITON_SRVIEW *v, const D3DWDDM2_0DDIAR
     v->pSRV = NULL;
 
     D3D11_SHADER_RESOURCE_VIEW_DESC1 d;
-    if (!tritonBuildSrvDesc(r, a, &d)) {
+    if (!convert_SHADER_RESOURCE_VIEW_DESC1(a, r->ArraySize, r->SampleDesc.Count, &d)) {
+        TR_LOG("CreateSRV: unknown dimension %d", a->ResourceDimension);
         tritonSetCreateError(pD, E_INVALIDARG);
         return;
     }
@@ -453,8 +274,6 @@ tritonDestroySRV(D3D10DDI_HDEVICE hDev, D3D10DDI_HSHADERRESOURCEVIEW hSRV)
 
 /* ---------- DepthStencilView ---------- */
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateDSVSize, TRITON_DSVIEW,
-                     const D3D11DDIARG_CREATEDEPTHSTENCILVIEW *pArgs)
 
 void APIENTRY
 tritonCreateDSV(D3D10DDI_HDEVICE hDevice,
@@ -468,48 +287,8 @@ tritonCreateDSV(D3D10DDI_HDEVICE hDevice,
     v->pResource = r;
     v->pDSV      = NULL;
 
-    D3D11_DEPTH_STENCIL_VIEW_DESC d = {};
-    d.Format = pArgs->Format;
-    d.Flags  = pArgs->Flags;
-    const BOOL fIsArray = (r->ArraySize > 1);
-    switch (pArgs->ResourceDimension) {
-    case D3D10DDIRESOURCE_TEXTURE1D:
-        if (fIsArray) {
-            d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE1DARRAY;
-            d.Texture1DArray.MipSlice        = pArgs->Tex1D.MipSlice;
-            d.Texture1DArray.FirstArraySlice = pArgs->Tex1D.FirstArraySlice;
-            d.Texture1DArray.ArraySize       = pArgs->Tex1D.ArraySize;
-        } else {
-            d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE1D;
-            d.Texture1D.MipSlice = pArgs->Tex1D.MipSlice;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURE2D:
-        if (r->SampleDesc.Count > 1) {
-            if (fIsArray) {
-                d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY;
-                d.Texture2DMSArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-                d.Texture2DMSArray.ArraySize       = pArgs->Tex2D.ArraySize;
-            } else {
-                d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
-            }
-        } else if (fIsArray) {
-            d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-            d.Texture2DArray.MipSlice        = pArgs->Tex2D.MipSlice;
-            d.Texture2DArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-            d.Texture2DArray.ArraySize       = pArgs->Tex2D.ArraySize;
-        } else {
-            d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-            d.Texture2D.MipSlice = pArgs->Tex2D.MipSlice;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURECUBE:
-        d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-        d.Texture2DArray.MipSlice        = pArgs->TexCube.MipSlice;
-        d.Texture2DArray.FirstArraySlice = pArgs->TexCube.FirstArraySlice;
-        d.Texture2DArray.ArraySize       = pArgs->TexCube.ArraySize;
-        break;
-    default:
+    D3D11_DEPTH_STENCIL_VIEW_DESC d;
+    if (!convert_DEPTH_STENCIL_VIEW_DESC(pArgs, r->ArraySize, r->SampleDesc.Count, &d)) {
         TR_LOG("CreateDSV: unknown dimension %d", pArgs->ResourceDimension);
         tritonSetCreateError(pD, E_INVALIDARG);
         return;
@@ -532,74 +311,6 @@ tritonDestroyDSV(D3D10DDI_HDEVICE hDev, D3D10DDI_HDEPTHSTENCILVIEW hDSV)
 
 /* ---------- UnorderedAccessView ---------- */
 
-/* The 11.x create args are a prefix of the WDDM 2.0 ones: the Tex2D member
- * only gains a trailing PlaneSlice, and no other member reaches past it, so
- * the bytes before PlaneSlice carry every 11.x field. */
-#define TRITON_UAV_ARGS11_BYTES offsetof(D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW, Tex2D.PlaneSlice)
-_Static_assert(offsetof(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, Tex2D) == offsetof(D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW, Tex2D) &&
-               offsetof(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, Tex2D) + sizeof(((D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *)0)->Tex2D) ==
-                   TRITON_UAV_ARGS11_BYTES &&
-               TRITON_UAV_ARGS11_BYTES <= sizeof(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW),
-               "UAV create args are not prefix-compatible");
-_Static_assert(sizeof(((D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *)0)->Buffer) <= sizeof(((D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *)0)->Tex2D),
-               "UAV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *)0)->Tex1D) <= sizeof(((D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *)0)->Tex2D),
-               "UAV create arg union outgrew Tex2D");
-_Static_assert(sizeof(((D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *)0)->Tex3D) <= sizeof(((D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *)0)->Tex2D),
-               "UAV create arg union outgrew Tex2D");
-
-static BOOL
-tritonBuildUavDesc(const TRITON_RESOURCE *r, const D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW *a,
-                   D3D11_UNORDERED_ACCESS_VIEW_DESC1 *d)
-{
-    memset(d, 0, sizeof(*d));
-    d->Format = a->Format;
-    const BOOL fIsArray = (r->ArraySize > 1);
-    switch (a->ResourceDimension) {
-    case D3D10DDIRESOURCE_BUFFER:
-    case D3D11DDIRESOURCE_BUFFEREX:
-        d->ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        d->Buffer.FirstElement = a->Buffer.FirstElement;
-        d->Buffer.NumElements  = a->Buffer.NumElements;
-        d->Buffer.Flags        = a->Buffer.Flags;
-        break;
-    case D3D10DDIRESOURCE_TEXTURE1D:
-        if (fIsArray) {
-            d->ViewDimension = D3D11_UAV_DIMENSION_TEXTURE1DARRAY;
-            d->Texture1DArray.MipSlice        = a->Tex1D.MipSlice;
-            d->Texture1DArray.FirstArraySlice = a->Tex1D.FirstArraySlice;
-            d->Texture1DArray.ArraySize       = a->Tex1D.ArraySize;
-        } else {
-            d->ViewDimension = D3D11_UAV_DIMENSION_TEXTURE1D;
-            d->Texture1D.MipSlice = a->Tex1D.MipSlice;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURE2D:
-        if (fIsArray) {
-            d->ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-            d->Texture2DArray.MipSlice        = a->Tex2D.MipSlice;
-            d->Texture2DArray.FirstArraySlice = a->Tex2D.FirstArraySlice;
-            d->Texture2DArray.ArraySize       = a->Tex2D.ArraySize;
-            d->Texture2DArray.PlaneSlice      = a->Tex2D.PlaneSlice;
-        } else {
-            d->ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-            d->Texture2D.MipSlice    = a->Tex2D.MipSlice;
-            d->Texture2D.PlaneSlice  = a->Tex2D.PlaneSlice;
-        }
-        break;
-    case D3D10DDIRESOURCE_TEXTURE3D:
-        d->ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
-        d->Texture3D.MipSlice    = a->Tex3D.MipSlice;
-        d->Texture3D.FirstWSlice = a->Tex3D.FirstW;
-        d->Texture3D.WSize       = a->Tex3D.WSize;
-        break;
-    default:
-        TR_LOG("CreateUAV: unknown dimension %d", a->ResourceDimension);
-        return FALSE;
-    }
-    return TRUE;
-}
-
 /* Views are created through the 11.3 *View1 call, so PlaneSlice reaches the
  * host. */
 static void
@@ -610,7 +321,8 @@ tritonCreateUavCommon(PTRITON_DEVICE pD, TRITON_UAVIEW *v, const D3DWDDM2_0DDIAR
     v->pUAV = NULL;
 
     D3D11_UNORDERED_ACCESS_VIEW_DESC1 d;
-    if (!tritonBuildUavDesc(r, a, &d)) {
+    if (!convert_UNORDERED_ACCESS_VIEW_DESC1(a, r->ArraySize, r->SampleDesc.Count, &d)) {
+        TR_LOG("CreateUAV: unknown dimension %d", a->ResourceDimension);
         tritonSetCreateError(pD, E_INVALIDARG);
         return;
     }
@@ -648,23 +360,11 @@ tritonDestroyUAV(D3D10DDI_HDEVICE hDev, D3D11DDI_HUNORDEREDACCESSVIEW hUAV)
 
 /* The clears, CopyStructureCount, GenerateMips and the binding of shader
  * resource and unordered access views are generated: gen/triton_ddi_gen.py. */
-/* ---------- WDDM 2.0 view sizes (creates are above) ---------- */
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateSRVSize_WDDM2_0, TRITON_SRVIEW,
-                     const D3DWDDM2_0DDIARG_CREATESHADERRESOURCEVIEW *pArgs)
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateRenderTargetViewSize_WDDM2_0, TRITON_RTVIEW,
-                     const D3DWDDM2_0DDIARG_CREATERENDERTARGETVIEW *pArgs)
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateUAVSize_WDDM2_0, TRITON_UAVIEW,
-                     const D3DWDDM2_0DDIARG_CREATEUNORDEREDACCESSVIEW *pArgs)
-
 /* WDDM 2.0 Flush(ContextType, FlushFlags).
  *
  * ContextType is the DDI's D3DWDDM2_0DDI_CONTEXTTYPE_FLAG bit flag, which
  * is NOT value-equal to D3D11_CONTEXT_TYPE at COPY/VIDEO (DDI COPY=4 would
- * cast to VIDEO; DDI VIDEO=8 is out of range); convert via
- * tritonContextFlagToEnum rather than cast. */
+ * cast to VIDEO; DDI VIDEO=8 is out of range): converted, not cast. */
 BOOL APIENTRY
 tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
 {
@@ -672,6 +372,8 @@ tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     if (tritonReportLost(pD))
         return FALSE;
-    ID3D11DeviceContext4_Flush1(pD->pCtx, tritonContextFlagToEnum(ContextType), NULL);
+    D3D11_CONTEXT_TYPE type;
+    CONVERT_DISPATCH(CONTEXT_TYPE, D3DWDDM2_0DDI, D3D11, &ContextType, &type);
+    ID3D11DeviceContext4_Flush1(pD->pCtx, type, NULL);
     return TRUE;
 }

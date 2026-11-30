@@ -9,6 +9,8 @@
  */
 
 #include "triton12.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert12.h"
 #include "triton_log.h"
 
 #include "npt_env.h"
@@ -57,23 +59,6 @@ VOID APIENTRY t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice,
                                             D3D12DDI_HCOMMANDQUEUE hQueue);
 /* Defined with the tile-mapping entry points at the end of this file. */
 static void t12TileMapOrder(PTRITON12_QUEUE q);
-
-static D3D12_COMMAND_LIST_TYPE
-t12QueueFlagsToApiType(D3D12DDI_COMMAND_QUEUE_FLAGS Flags)
-{
-    /* A DIRECT queue carries 3D|COMPUTE|COPY (0x7) -- test 3D FIRST.
-     * Checking COMPUTE first made the app's direct queue a compute
-     * queue on the inner device, and the recorded clear/draw work then
-     * hits the host's compute ring and hangs the GPU.  Copies are legal
-     * on a compute queue, so a copy-only workload hides the mistake. */
-    if (Flags & D3D12DDI_COMMAND_QUEUE_FLAG_3D)
-        return D3D12_COMMAND_LIST_TYPE_DIRECT;
-    if (Flags & D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE)
-        return D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    if (Flags & D3D12DDI_COMMAND_QUEUE_FLAG_COPY)
-        return D3D12_COMMAND_LIST_TYPE_COPY;
-    return D3D12_COMMAND_LIST_TYPE_DIRECT;
-}
 
 SIZE_T APIENTRY
 t12CalcPrivateCommandQueueSize(D3D12DDI_HDEVICE hDevice,
@@ -154,7 +139,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
 
     D3D12_COMMAND_QUEUE_DESC desc;
     memset(&desc, 0, sizeof(desc));
-    desc.Type = t12QueueFlagsToApiType(pArgs->QueueFlags);
+    CONVERT_DISPATCH(COMMAND_LIST_TYPE, D3D12DDI, D3D12, &pArgs->QueueFlags, &desc.Type);
     desc.Priority = priority;
     HRESULT hr = ID3D12Device14_CreateCommandQueue(
         p->pDev, &desc, &IID_ID3D12CommandQueue, (void **)&q->pQueue);

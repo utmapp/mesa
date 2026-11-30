@@ -13,54 +13,15 @@
  */
 
 #include "triton.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert.h"
 #include "triton_log.h"
 
-/* D3D10/11_1 DDI enums share the underlying integer values with their
- * D3D11 counterparts where d3d10umddi.h says "HW consumes values
- * directly". Casts make the intent visible. */
+/* The creation of blend, depth stencil, rasterizer and sampler states, their
+ * sizes and what of their destruction is only a release are generated:
+ * gen/triton_ddi_gen.py. */
 
-static D3D11_BLEND tritonBlend(D3D10_DDI_BLEND b)        { return (D3D11_BLEND)b; }
-static D3D11_BLEND_OP tritonBlendOp(D3D10_DDI_BLEND_OP o){ return (D3D11_BLEND_OP)o; }
-
-/* ---------- Blend (D3D11_1 layout) ---------- */
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateBlendStateSize, TRITON_BLENDSTATE,
-                     const D3D11_1_DDI_BLEND_DESC *pArgs)
-
-void APIENTRY
-tritonCreateBlendState(D3D10DDI_HDEVICE hDevice,
-                       const D3D11_1_DDI_BLEND_DESC *pArgs,
-                       D3D10DDI_HBLENDSTATE hState,
-                       D3D10DDI_HRTBLENDSTATE hRTState)
-{
-    PTRITON_DEVICE     pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_BLENDSTATE s  = (PTRITON_BLENDSTATE)(hState.pDrvPrivate);
-    s->pState = NULL;
-
-    D3D11_BLEND_DESC1 d = {};
-    d.AlphaToCoverageEnable  = pArgs->AlphaToCoverageEnable;
-    d.IndependentBlendEnable = pArgs->IndependentBlendEnable;
-    for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
-        const D3D11_1_DDI_RENDER_TARGET_BLEND_DESC *src = &pArgs->RenderTarget[i];
-        D3D11_RENDER_TARGET_BLEND_DESC1            *dst = &d.RenderTarget[i];
-        dst->BlendEnable           = src->BlendEnable;
-        dst->LogicOpEnable         = src->LogicOpEnable;
-        dst->SrcBlend              = tritonBlend(src->SrcBlend);
-        dst->DestBlend             = tritonBlend(src->DestBlend);
-        dst->BlendOp               = tritonBlendOp(src->BlendOp);
-        dst->SrcBlendAlpha         = tritonBlend(src->SrcBlendAlpha);
-        dst->DestBlendAlpha        = tritonBlend(src->DestBlendAlpha);
-        dst->BlendOpAlpha          = tritonBlendOp(src->BlendOpAlpha);
-        dst->LogicOp               = (D3D11_LOGIC_OP)src->LogicOp;
-        dst->RenderTargetWriteMask = src->RenderTargetWriteMask;
-    }
-    HRESULT hr = ID3D11Device5_CreateBlendState1(pD->pDev, &d, &s->pState);
-    if (FAILED(hr)) {
-        TR_LOG("CreateBlendState: failed 0x%08lx", hr);
-        s->pState = NULL;
-        tritonSetCreateError(pD, hr);
-    }
-}
+/* ---------- Blend ---------- */
 
 void APIENTRY
 tritonDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
@@ -70,12 +31,6 @@ tritonDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
     if (pD && s && pD->pOmBlend == (ID3D11BlendState *)s->pState) pD->pOmBlend = NULL;
     if (s && s->pState) { ID3D11BlendState1_Release(s->pState); s->pState = NULL; }
 }
-
-/* ---------- Blend (11.0 device table — D3D10.1 desc) ----------
- * The D3D11DDI_DEVICEFUNCS table installs a PFND3D10_1DDI_CREATEBLENDSTATE
- * slot, so the desc handed in here is D3D10_1_DDI_BLEND_DESC (per-RT
- * entries minus LogicOp/LogicOpEnable). Upgrade to the 11.1 form and
- * delegate. */
 
 void APIENTRY
 tritonSetBlendState(D3D10DDI_HDEVICE hDevice,
@@ -100,119 +55,7 @@ tritonApplyBlendState(PTRITON_DEVICE pD)
         pD->omHasTargets ? pD->omSampleMask : 0xFFFFFFFFu);
 }
 
-/* ---------- Depth-stencil ---------- */
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateDepthStencilStateSize, TRITON_DEPTHSTENCILSTATE,
-                     const D3D10_DDI_DEPTH_STENCIL_DESC *pArgs)
-
-void APIENTRY
-tritonCreateDepthStencilState(D3D10DDI_HDEVICE hDevice,
-                              const D3D10_DDI_DEPTH_STENCIL_DESC *pArgs,
-                              D3D10DDI_HDEPTHSTENCILSTATE hState,
-                              D3D10DDI_HRTDEPTHSTENCILSTATE hRTState)
-{
-    PTRITON_DEVICE             pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_DEPTHSTENCILSTATE  s  = (PTRITON_DEPTHSTENCILSTATE)(hState.pDrvPrivate);
-    s->pState = NULL;
-
-    D3D11_DEPTH_STENCIL_DESC d = {};
-    d.DepthEnable    = pArgs->DepthEnable;
-    d.DepthWriteMask = (D3D11_DEPTH_WRITE_MASK)pArgs->DepthWriteMask;
-    d.DepthFunc      = (D3D11_COMPARISON_FUNC)pArgs->DepthFunc;
-    d.StencilEnable  = pArgs->StencilEnable;
-    d.StencilReadMask  = pArgs->StencilReadMask;
-    d.StencilWriteMask = pArgs->StencilWriteMask;
-    d.FrontFace.StencilFailOp      = (D3D11_STENCIL_OP)pArgs->FrontFace.StencilFailOp;
-    d.FrontFace.StencilDepthFailOp = (D3D11_STENCIL_OP)pArgs->FrontFace.StencilDepthFailOp;
-    d.FrontFace.StencilPassOp      = (D3D11_STENCIL_OP)pArgs->FrontFace.StencilPassOp;
-    d.FrontFace.StencilFunc        = (D3D11_COMPARISON_FUNC)pArgs->FrontFace.StencilFunc;
-    d.BackFace.StencilFailOp       = (D3D11_STENCIL_OP)pArgs->BackFace.StencilFailOp;
-    d.BackFace.StencilDepthFailOp  = (D3D11_STENCIL_OP)pArgs->BackFace.StencilDepthFailOp;
-    d.BackFace.StencilPassOp       = (D3D11_STENCIL_OP)pArgs->BackFace.StencilPassOp;
-    d.BackFace.StencilFunc         = (D3D11_COMPARISON_FUNC)pArgs->BackFace.StencilFunc;
-    /* D3D11_DEPTH_STENCIL_DESC has a single StencilEnable; the DDI adds
-     * per-face FrontEnable/BackEnable that can differ. A face that is
-     * individually disabled is expressed as the canonical "do nothing"
-     * stencil (Func=ALWAYS, all ops=KEEP). */
-    if (pArgs->StencilEnable && !pArgs->FrontEnable) {
-        d.FrontFace.StencilFailOp = d.FrontFace.StencilDepthFailOp =
-            d.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
-        d.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
-    }
-    if (pArgs->StencilEnable && !pArgs->BackEnable) {
-        d.BackFace.StencilFailOp = d.BackFace.StencilDepthFailOp =
-            d.BackFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
-        d.BackFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
-    }
-    HRESULT hr = ID3D11Device5_CreateDepthStencilState(pD->pDev, &d, &s->pState);
-    if (FAILED(hr)) {
-        TR_LOG("CreateDepthStencilState: failed 0x%08lx", hr);
-        s->pState = NULL;
-        tritonSetCreateError(pD, hr);
-    }
-}
-
-void APIENTRY
-tritonDestroyDepthStencilState(D3D10DDI_HDEVICE hDev, D3D10DDI_HDEPTHSTENCILSTATE hState)
-{
-    PTRITON_DEPTHSTENCILSTATE s = (PTRITON_DEPTHSTENCILSTATE)(hState.pDrvPrivate);
-    if (s && s->pState) { ID3D11DepthStencilState_Release(s->pState); s->pState = NULL; }
-}
-
-/* ---------- Rasterizer ----------
- * All three DDI desc generations (10.0 in the 11.0 table, 11.1, WDDM 2.0)
- * are widened to the WDDM 2.0 desc and created through one path,
- * ID3D11Device3::CreateRasterizerState2. */
-
-static void
-tritonCreateRasterizerCommon(PTRITON_DEVICE pD, PTRITON_RASTERIZERSTATE s,
-                             const D3DWDDM2_0DDI_RASTERIZER_DESC *a)
-{
-    s->pState = NULL;
-    s->ForcedSampleCount = a->ForcedSampleCount;
-
-    D3D11_RASTERIZER_DESC2 d = {};
-    d.FillMode              = (D3D11_FILL_MODE)a->FillMode;
-    d.CullMode              = (D3D11_CULL_MODE)a->CullMode;
-    d.FrontCounterClockwise = a->FrontCounterClockwise;
-    d.DepthBias             = a->DepthBias;
-    d.DepthBiasClamp        = a->DepthBiasClamp;
-    d.SlopeScaledDepthBias  = a->SlopeScaledDepthBias;
-    d.DepthClipEnable       = a->DepthClipEnable;
-    d.ScissorEnable         = a->ScissorEnable;
-    d.MultisampleEnable     = a->MultisampleEnable;
-    d.AntialiasedLineEnable = a->AntialiasedLineEnable;
-    d.ForcedSampleCount     = a->ForcedSampleCount;
-    d.ConservativeRaster    = (D3D11_CONSERVATIVE_RASTERIZATION_MODE)
-                              a->ConservativeRasterizationMode;
-
-    HRESULT hr = ID3D11Device5_CreateRasterizerState2(pD->pDev, &d, &s->pState);
-    if (FAILED(hr) || !s->pState) {
-        TR_LOG("CreateRasterizerState: failed 0x%08lx", hr);
-        s->pState = NULL;
-        tritonSetCreateError(pD, hr);
-    }
-}
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateRasterizerStateSize_WDDM2_0, TRITON_RASTERIZERSTATE,
-                     const D3DWDDM2_0DDI_RASTERIZER_DESC *pArgs)
-
-void APIENTRY
-tritonCreateRasterizerState_WDDM2_0(D3D10DDI_HDEVICE hDevice,
-                                    const D3DWDDM2_0DDI_RASTERIZER_DESC *pArgs,
-                                    D3D10DDI_HRASTERIZERSTATE hState,
-                                    D3D10DDI_HRTRASTERIZERSTATE hRTState)
-{
-    tritonCreateRasterizerCommon((PTRITON_DEVICE)hDevice.pDrvPrivate,
-                                 (PTRITON_RASTERIZERSTATE)hState.pDrvPrivate, pArgs);
-}
-
-void APIENTRY
-tritonDestroyRasterizerState(D3D10DDI_HDEVICE hDev, D3D10DDI_HRASTERIZERSTATE hState)
-{
-    PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
-    if (s && s->pState) { ID3D11RasterizerState2_Release(s->pState); s->pState = NULL; }
-}
+/* ---------- Rasterizer ---------- */
 
 void APIENTRY
 tritonSetRasterizerState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRASTERIZERSTATE hState)
@@ -223,55 +66,7 @@ tritonSetRasterizerState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRASTERIZERSTATE hSt
         pD->pCtx, s ? (ID3D11RasterizerState *)s->pState : NULL);
 }
 
-/* ---------- Sampler ---------- */
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateSamplerSize, TRITON_SAMPLER,
-                     const D3D10_DDI_SAMPLER_DESC *pArgs)
-
-void APIENTRY
-tritonCreateSampler(D3D10DDI_HDEVICE hDevice,
-                    const D3D10_DDI_SAMPLER_DESC *pArgs,
-                    D3D10DDI_HSAMPLER hState,
-                    D3D10DDI_HRTSAMPLER hRTState)
-{
-    PTRITON_DEVICE  pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_SAMPLER s  = (PTRITON_SAMPLER)(hState.pDrvPrivate);
-    s->pState = NULL;
-
-    D3D11_SAMPLER_DESC d = {};
-    d.Filter         = (D3D11_FILTER)pArgs->Filter;
-    d.AddressU       = (D3D11_TEXTURE_ADDRESS_MODE)pArgs->AddressU;
-    d.AddressV       = (D3D11_TEXTURE_ADDRESS_MODE)pArgs->AddressV;
-    d.AddressW       = (D3D11_TEXTURE_ADDRESS_MODE)pArgs->AddressW;
-    d.MipLODBias     = pArgs->MipLODBias;
-    /* D3D11 spec: MaxAnisotropy valid range is 1..16. */
-    d.MaxAnisotropy  = pArgs->MaxAnisotropy < 1  ? 1
-                     : pArgs->MaxAnisotropy > 16 ? 16
-                     : pArgs->MaxAnisotropy;
-    d.ComparisonFunc = (D3D11_COMPARISON_FUNC)pArgs->ComparisonFunc;
-    for (int i = 0; i < 4; ++i) d.BorderColor[i] = pArgs->BorderColor[i];
-    d.MinLOD         = pArgs->MinLOD;
-    d.MaxLOD         = pArgs->MaxLOD;
-    HRESULT hr = ID3D11Device5_CreateSamplerState(pD->pDev, &d, &s->pState);
-    if (FAILED(hr)) {
-        TR_LOG("CreateSampler: failed 0x%08lx", hr);
-        s->pState = NULL;
-        tritonSetCreateError(pD, hr);
-    }
-}
-
-void APIENTRY
-tritonDestroySampler(D3D10DDI_HDEVICE hDev, D3D10DDI_HSAMPLER hState)
-{
-    PTRITON_SAMPLER s = (PTRITON_SAMPLER)(hState.pDrvPrivate);
-    if (s && s->pState) { ID3D11SamplerState_Release(s->pState); s->pState = NULL; }
-}
-
-/* The binding of samplers is generated: gen/triton_ddi_gen.py. */
 /* ---------- Element layout (lazy ID3D11InputLayout creation) ---------- */
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateElementLayoutSize, TRITON_ELEMENTLAYOUT,
-                     const D3D10DDIARG_CREATEELEMENTLAYOUT *pArgs)
 
 void APIENTRY
 tritonCreateElementLayout(D3D10DDI_HDEVICE hDevice,

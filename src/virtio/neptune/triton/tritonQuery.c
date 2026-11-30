@@ -13,33 +13,10 @@
  */
 
 #include "triton.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert.h"
 #include "triton_log.h"
 #include "tritonSharedBridge.h"
-
-static D3D11_QUERY tritonQueryDdiToD3D11(D3D10DDI_QUERY q)
-{
-    switch (q) {
-    case D3D10DDI_QUERY_EVENT:                          return D3D11_QUERY_EVENT;
-    case D3D10DDI_QUERY_OCCLUSION:                      return D3D11_QUERY_OCCLUSION;
-    case D3D10DDI_QUERY_TIMESTAMP:                      return D3D11_QUERY_TIMESTAMP;
-    case D3D10DDI_QUERY_TIMESTAMPDISJOINT:              return D3D11_QUERY_TIMESTAMP_DISJOINT;
-    case D3D10DDI_QUERY_PIPELINESTATS:
-    case D3D11DDI_QUERY_PIPELINESTATS:                  return D3D11_QUERY_PIPELINE_STATISTICS;
-    case D3D10DDI_QUERY_OCCLUSIONPREDICATE:             return D3D11_QUERY_OCCLUSION_PREDICATE;
-    /* The aggregate D3D10-era types cover every stream, not stream 0. */
-    case D3D10DDI_QUERY_STREAMOUTPUTSTATS:              return D3D11_QUERY_SO_STATISTICS;
-    case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM0:      return D3D11_QUERY_SO_STATISTICS_STREAM0;
-    case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM1:      return D3D11_QUERY_SO_STATISTICS_STREAM1;
-    case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM2:      return D3D11_QUERY_SO_STATISTICS_STREAM2;
-    case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM3:      return D3D11_QUERY_SO_STATISTICS_STREAM3;
-    case D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE:         return D3D11_QUERY_SO_OVERFLOW_PREDICATE;
-    case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM0: return D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM0;
-    case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM1: return D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM1;
-    case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM2: return D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM2;
-    case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3: return D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM3;
-    default: return D3D11_QUERY_EVENT;
-    }
-}
 
 /* The runtime reaches CreateQuery for ID3D11Device::CreatePredicate too; the
  * query type, not the PREDICATEHINT misc flag, says which the app called.
@@ -467,34 +444,19 @@ static UINT tritonMsaaFamilyQuality(PTRITON_DEVICE pD, DXGI_FORMAT Format,
     return famMax;
 }
 
+/* What the host says a format can do, in the DDI's words: the bits which
+ * mean the same on both sides (the conversions are generated,
+ * gen/triton_ddi_gen.py).  MULTISAMPLE_RENDERTARGET is not among them: the
+ * caller sets it from tritonMsaaQuality() so it stays exactly consistent with
+ * CheckMultisampleQualityLevels.  UAV_READS is what backs the SHADER caps
+ * word's TYPED_UAV_LOAD_ADDITIONAL_FORMATS claim (tritonGetCaps): the two
+ * must stay in sync or the runtime's cross-validation objects. */
 static UINT tritonTranslateFormatSupport(UINT s1, UINT s2)
 {
-    UINT caps = 0;
-    /*
-     * Report the DDI bits the host actually backs -- but NOT verbatim.  The
-     * API-level bits are not a 1:1 mapping of the DDI ones: for depth and
-     * typeless formats the API MULTISAMPLE/RENDER_TARGET bits denote depth
-     * targets while the DDI bits denote COLOR render targets, and forwarding
-     * them verbatim yields combinations the runtime rejects at
-     * D3D11CreateDevice with DXGI_ERROR_DRIVER_INTERNAL_ERROR (0x887a0020).
-     * The bits below are orthogonal to that depth/colour rule.
-     */
-    if (s1 & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE)             caps |= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
-    if (s1 & D3D11_FORMAT_SUPPORT_RENDER_TARGET)            caps |= D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
-    if (s1 & D3D11_FORMAT_SUPPORT_BLENDABLE)                caps |= D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
-    if (s1 & D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER)         caps |= D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER;
-    if (s1 & D3D11_FORMAT_SUPPORT_SHADER_GATHER)            caps |= D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER;
-    if (s1 & D3D11_FORMAT_SUPPORT_BUFFER)                   caps |= D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
-    /* FORMAT_SUPPORT2, straight from the host's own per-format claims.
-     * UAV_READS is what backs the SHADER caps word's
-     * TYPED_UAV_LOAD_ADDITIONAL_FORMATS claim (tritonGetCaps) -- the two
-     * must stay in sync or the runtime's cross-validation objects. */
-    if (s2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD)          caps |= D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
-    if (s2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE)         caps |= D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES;
-    if (s2 & D3D11_FORMAT_SUPPORT2_OUTPUT_MERGER_LOGIC_OP)  caps |= D3D11_1DDI_FORMAT_SUPPORT_OUTPUT_MERGER_LOGIC_OP;
-    /* MULTISAMPLE_RENDERTARGET is intentionally NOT mapped here -- the caller
-     * (tritonCheckFormatSupport) sets it from tritonMsaaQuality() so it stays
-     * exactly consistent with CheckMultisampleQualityLevels. */
+    UINT caps, caps2;
+    CONVERT_DISPATCH(FORMAT_SUPPORT, D3D11, D3D10_DDI, &s1, &caps);
+    CONVERT_DISPATCH(FORMAT_SUPPORT2, D3D11, D3D10_DDI, &s2, &caps2);
+    caps |= caps2;
 
     /* BLENDABLE requires a colour RENDERTARGET, so drop it when RENDERTARGET
      * is absent. */
@@ -818,20 +780,6 @@ tritonSetMarkerMode(D3D10DDI_HDEVICE hDev, D3DWDDM1_3DDI_MARKER_TYPE type, UINT 
  * from ID3D11Query so the result fits the existing TRITON_QUERY slot.
  * Non-static: shared with tritonFlush_WDDM2_0 in tritonView.c. */
 
-D3D11_CONTEXT_TYPE tritonContextFlagToEnum(UINT flag)
-{
-    switch (flag) {
-    case 0:                                          return D3D11_CONTEXT_TYPE_ALL;
-    case 1 /* D3DWDDM2_0DDI_CONTEXTTYPE_3D */:       return D3D11_CONTEXT_TYPE_3D;
-    case 2 /* D3DWDDM2_0DDI_CONTEXTTYPE_COMPUTE */:  return D3D11_CONTEXT_TYPE_COMPUTE;
-    case 4 /* D3DWDDM2_0DDI_CONTEXTTYPE_COPY */:     return D3D11_CONTEXT_TYPE_COPY;
-    case 8 /* D3DWDDM2_0DDI_CONTEXTTYPE_VIDEO */:    return D3D11_CONTEXT_TYPE_VIDEO;
-    default:                                         return D3D11_CONTEXT_TYPE_ALL;
-    }
-}
-
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateQuerySize_WDDM2_0, TRITON_QUERY,
-                     const D3DWDDM2_0DDIARG_CREATEQUERY *pArgs)
 
 /* Queries go through ID3D11Device3::CreateQuery1, so ContextType reaches the
  * host.  There is no CreatePredicate1, so predicates take the 11.0 call with
@@ -844,11 +792,7 @@ tritonCreateQueryCommon(PTRITON_DEVICE pD, PTRITON_QUERY q,
     q->pQuery = NULL;
     q->Stats10 = a->Query == D3D10DDI_QUERY_PIPELINESTATS;
 
-    D3D11_QUERY_DESC1 d = {};
-    d.Query       = tritonQueryDdiToD3D11(a->Query);
-    d.MiscFlags   = (a->MiscFlags & D3D10DDI_QUERY_MISCFLAG_PREDICATEHINT)
-                    ? D3D11_QUERY_MISC_PREDICATEHINT : 0;
-    d.ContextType = tritonContextFlagToEnum(a->ContextType);
+    CONVERT(QUERY_DESC1, D3DWDDM2_0DDIARG, D3D11, a, d);
 
     HRESULT hr;
     if (tritonQueryIsPredicate(d.Query)) {

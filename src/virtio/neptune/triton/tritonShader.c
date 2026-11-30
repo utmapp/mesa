@@ -64,17 +64,6 @@ static HRESULT tritonShaderCreateNative(PTRITON_DEVICE pD, TRITON_SHADER_KIND k,
     return E_INVALIDARG;
 }
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateShaderSize, TRITON_SHADER,
-                     const UINT *pTokens,
-                     const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pArgs)
-
-/* Tessellation shader size — same as regular shader size. The DDI hands
- * tessellation IO signatures separately but we forward DXBC unchanged.
- * Must return non-zero: a 0-sized allocation would cause the create
- * handler to write into a 0-byte buffer. */
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateTessellationShaderSize, TRITON_SHADER,
-                     const UINT *pTokens,
-                     const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *pArgs)
 
 /* Unpack a stage-IO or tessellation-IO signatures struct from a raw
  * void*. D3D10DDIARG_STAGE_IO_SIGNATURES and
@@ -259,8 +248,6 @@ tritonDestroyShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     if (s->pBytecode)      { HeapFree(GetProcessHeap(), 0, s->pBytecode);  s->pBytecode = NULL; }
     s->cbBytecode = 0;
 }
-
-static void tritonBindSoOnlyGS(PTRITON_DEVICE pD);
 
 void APIENTRY
 tritonVsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
@@ -448,18 +435,6 @@ tritonGsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
         (s && s->u.pGS) ? s->u.pGS : NULL, NULL, 0);
 }
 
-void APIENTRY
-tritonDsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
-{
-    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
-    PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD) return;
-    pD->pCurrentDS = s;
-    ID3D11DeviceContext4_DSSetShader(pD->pCtx,
-        (s && s->u.pDS) ? s->u.pDS : NULL, NULL, 0);
-    tritonBindSoOnlyGS(pD);
-}
-
 /* Shaders that declare interfaces are bound through *SetShaderWithIfaces.
  * The host shaders are created without class linkage, so the class
  * instances have nowhere to go; bind the shader itself (the VS through
@@ -502,9 +477,6 @@ TR_SET_SHADER_WITH_IFACES(Cs)
  *   11.0/11.1: D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT — per-entry
  *     Stream, BufferStridesInBytes[NumStrides], RasterizedStream. */
 
-TR_CALC_PRIVATE_SIZE(tritonCalcPrivateGSWithSOSize, TRITON_SHADER,
-                     const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pArgs,
-                     const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSigs)
 
 /* Fills the API SO declaration for a DDI one against the output signature
  * of the bytecode that will feed it. The DDI gives Stream + RegisterIndex +
@@ -676,7 +648,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
  * source stage's bytecode (DS when tessellating, else VS) and remade when
  * that stage changed since the last bind. Nothing binds until a source
  * exists. */
-static void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
+void tritonBindSoOnlyGS(PTRITON_DEVICE pD)
 {
     PTRITON_SHADER gs = pD->pCurrentGS;
     if (!gs || !gs->fSoOnly)

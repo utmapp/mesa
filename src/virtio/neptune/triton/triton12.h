@@ -635,4 +635,40 @@ t12TileShape(DXGI_FORMAT fmt, TRITON12_TILE_SHAPE *out)
  * and the table fills (generated, gen/triton_ddi_gen.py). */
 #include "tritonDdiGen12.h"
 
+/* What the generated entry points of the later DDI revisions call
+ * (tritonPipeline12.c).  pArgs75 names the mesh and amplification stages,
+ * NULL from the 0022 table. */
+HRESULT t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
+                                   const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *pArgs,
+                                   const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 *pArgs75,
+                                   D3D12DDI_HPIPELINESTATE hPipelineState,
+                                   D3D12DDI_HRTPIPELINESTATE hRTPipelineState);
+void t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
+                             const D3D12DDIARG_CREATE_SHADER_0010 *pShader,
+                             const D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pDecl,
+                             UINT NumEntries, const UINT *pStrides, UINT NumStrides,
+                             UINT RasterizedStream, D3D12DDI_HSHADER hShader);
+
+/* The DDI view args carry the RESOURCE dimension only, so whether a view
+ * is an *ARRAY view is decided from the resource, as in the D3D11 UMD
+ * (tritonView.c): every view of an array resource is an array view, so a
+ * shader sees the same view type for slice 0 as for any other slice.  A
+ * null view has no resource and falls back to the view's own range. */
+static inline BOOL
+triton12ArrayView(PTRITON12_RESOURCE r, UINT viewArraySize, UINT firstSlice)
+{
+    if (r && r->pResource)
+        return r->Desc.DepthOrArraySize > 1;
+    return viewArraySize > 1 || firstSlice;
+}
+
+/* A cube resource is a cube array when it holds more than one cube. */
+static inline BOOL
+triton12CubeArrayView(PTRITON12_RESOURCE r, UINT numCubes, UINT firstFace)
+{
+    if (r && r->pResource)
+        return r->Desc.DepthOrArraySize > 6;
+    return numCubes > 1 || firstFace;
+}
+
 #endif /* TRITON12_H */

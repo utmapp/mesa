@@ -17,57 +17,12 @@
  */
 
 #include "triton12.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert12.h"
 #include "triton_log.h"
 
 /* D3D12DDI_DESCRIPTOR_HEAP_TYPE and D3D12_DESCRIPTOR_HEAP_TYPE agree
  * (CBV_SRV_UAV=0, SAMPLER=1, RTV=2, DSV=3). */
-
-SIZE_T APIENTRY
-t12CalcPrivateDescriptorHeapSize(D3D12DDI_HDEVICE hDevice,
-                                 const D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_DESCRIPTOR_HEAP);
-}
-
-HRESULT APIENTRY
-t12CreateDescriptorHeap(D3D12DDI_HDEVICE hDevice,
-                        const D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 *pArgs,
-                        D3D12DDI_HDESCRIPTORHEAP hDescriptorHeap)
-{
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_DESCRIPTOR_HEAP h =
-        (PTRITON12_DESCRIPTOR_HEAP)hDescriptorHeap.pDrvPrivate;
-    memset(h, 0, sizeof(*h));
-
-    D3D12_DESCRIPTOR_HEAP_DESC desc;
-    desc.Type           = (D3D12_DESCRIPTOR_HEAP_TYPE)pArgs->Type;
-    desc.NumDescriptors = pArgs->NumDescriptors;
-    desc.Flags          = (pArgs->Flags & D3D12DDI_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
-                            ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
-                            : D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-    desc.NodeMask       = 0;
-
-    HRESULT hr = ID3D12Device14_CreateDescriptorHeap(
-        p->pDev, &desc, &IID_ID3D12DescriptorHeap, (void **)&h->pHeap);
-    TR_LOG_HR(hr, "12.CreateDescriptorHeap: type=%d n=%u ddiflags=0x%x -> 0x%08lx",
-           (int)pArgs->Type, pArgs->NumDescriptors, (unsigned)pArgs->Flags,
-           (unsigned long)hr);
-    return hr;
-}
-
-VOID APIENTRY
-t12DestroyDescriptorHeap(D3D12DDI_HDEVICE hDevice,
-                         D3D12DDI_HDESCRIPTORHEAP hDescriptorHeap)
-{
-    PTRITON12_DESCRIPTOR_HEAP h =
-        (PTRITON12_DESCRIPTOR_HEAP)hDescriptorHeap.pDrvPrivate;
-    (void)hDevice;
-    if (h && h->pHeap) {
-        ID3D12DescriptorHeap_Release(h->pHeap);
-        h->pHeap = NULL;
-    }
-}
 
 D3D12DDI_CPU_DESCRIPTOR_HANDLE APIENTRY
 t12GetCPUDescriptorHandleForHeapStart(D3D12DDI_HDEVICE hDevice,
@@ -103,28 +58,6 @@ t12GetGPUDescriptorHandleForHeapStart(D3D12DDI_HDEVICE hDevice,
     return out;
 }
 
-/* The DDI view args carry the RESOURCE dimension only, so whether a view
- * is an *ARRAY view is decided from the resource, as in the D3D11 UMD
- * (tritonView.c): every view of an array resource is an array view, so a
- * shader sees the same view type for slice 0 as for any other slice.  A
- * null view has no resource and falls back to the view's own range. */
-static BOOL
-t12ArrayView(PTRITON12_RESOURCE r, UINT viewArraySize, UINT firstSlice)
-{
-    if (r && r->pResource)
-        return r->Desc.DepthOrArraySize > 1;
-    return viewArraySize > 1 || firstSlice;
-}
-
-/* A cube resource is a cube array when it holds more than one cube. */
-static BOOL
-t12CubeArrayView(PTRITON12_RESOURCE r, UINT numCubes, UINT firstFace)
-{
-    if (r && r->pResource)
-        return r->Desc.DepthOrArraySize > 6;
-    return numCubes > 1 || firstFace;
-}
-
 /* ---------- view creates (RTV first; the rest as probes demand) ---------- */
 
 VOID APIENTRY
@@ -142,62 +75,7 @@ t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
     D3D12_RENDER_TARGET_VIEW_DESC vd;
-    memset(&vd, 0, sizeof(vd));
-    vd.Format = pArgs->Format;
-    const BOOL msaa = r && r->Desc.SampleDesc.Count > 1;
-    switch (pArgs->ResourceDimension) {
-    case D3D12DDI_RD_BUFFER:
-        vd.ViewDimension = D3D12_RTV_DIMENSION_BUFFER;
-        vd.Buffer.FirstElement = pArgs->Buffer.FirstElement;
-        vd.Buffer.NumElements  = pArgs->Buffer.NumElements;
-        break;
-    case D3D12DDI_RD_TEXTURE1D:
-        if (t12ArrayView(r, pArgs->Tex1D.ArraySize, pArgs->Tex1D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1DARRAY;
-            vd.Texture1DArray.MipSlice = pArgs->Tex1D.MipSlice;
-            vd.Texture1DArray.FirstArraySlice = pArgs->Tex1D.FirstArraySlice;
-            vd.Texture1DArray.ArraySize = pArgs->Tex1D.ArraySize;
-        } else {
-            vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1D;
-            vd.Texture1D.MipSlice = pArgs->Tex1D.MipSlice;
-        }
-        break;
-    case D3D12DDI_RD_TEXTURE3D:
-        vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
-        vd.Texture3D.MipSlice = pArgs->Tex3D.MipSlice;
-        vd.Texture3D.FirstWSlice = pArgs->Tex3D.FirstW;
-        vd.Texture3D.WSize = pArgs->Tex3D.WSize;
-        break;
-    case D3D12DDI_RD_TEXTURECUBE:
-        /* No cube RTV dimension: the faces are array slices. */
-        vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
-        vd.Texture2DArray.MipSlice = pArgs->TexCube.MipSlice;
-        vd.Texture2DArray.FirstArraySlice = pArgs->TexCube.FirstArraySlice;
-        vd.Texture2DArray.ArraySize = pArgs->TexCube.ArraySize;
-        break;
-    case D3D12DDI_RD_TEXTURE2D:
-    default:
-        if (msaa) {
-            if (t12ArrayView(r, pArgs->Tex2D.ArraySize, pArgs->Tex2D.FirstArraySlice)) {
-                vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY;
-                vd.Texture2DMSArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-                vd.Texture2DMSArray.ArraySize = pArgs->Tex2D.ArraySize;
-            } else {
-                vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
-            }
-        } else if (t12ArrayView(r, pArgs->Tex2D.ArraySize, pArgs->Tex2D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
-            vd.Texture2DArray.MipSlice = pArgs->Tex2D.MipSlice;
-            vd.Texture2DArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-            vd.Texture2DArray.ArraySize = pArgs->Tex2D.ArraySize;
-            vd.Texture2DArray.PlaneSlice = pArgs->Tex2D.PlaneSlice;
-        } else {
-            vd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-            vd.Texture2D.MipSlice = pArgs->Tex2D.MipSlice;
-            vd.Texture2D.PlaneSlice = pArgs->Tex2D.PlaneSlice;
-        }
-        break;
-    }
+    convert_RENDER_TARGET_VIEW_DESC(pArgs, r, &vd);
     /* A NULL resource is a null view, which is how an app clears a heap
      * slot.  It must still be written: skipping it leaves the slot naming
      * whatever it named before, which may since have been destroyed. */
@@ -220,81 +98,7 @@ t12CreateShaderResourceView(D3D12DDI_HDEVICE hDevice,
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
     D3D12_SHADER_RESOURCE_VIEW_DESC vd;
-    memset(&vd, 0, sizeof(vd));
-    vd.Format = pArgs->Format;
-    vd.Shader4ComponentMapping = pArgs->Shader4ComponentMapping;
-    const BOOL msaa = r && r->Desc.SampleDesc.Count > 1;
-    switch (pArgs->ResourceDimension) {
-    case D3D12DDI_RD_BUFFER:
-        vd.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        vd.Buffer.FirstElement = pArgs->Buffer.FirstElement;
-        vd.Buffer.NumElements = pArgs->Buffer.NumElements;
-        vd.Buffer.StructureByteStride = pArgs->Buffer.StructureByteStride;
-        vd.Buffer.Flags = (D3D12_BUFFER_SRV_FLAGS)pArgs->Buffer.Flags;
-        break;
-    case D3D12DDI_RD_TEXTURE1D:
-        if (t12ArrayView(r, pArgs->Tex1D.ArraySize, pArgs->Tex1D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1DARRAY;
-            vd.Texture1DArray.MostDetailedMip = pArgs->Tex1D.MostDetailedMip;
-            vd.Texture1DArray.MipLevels = pArgs->Tex1D.MipLevels;
-            vd.Texture1DArray.FirstArraySlice = pArgs->Tex1D.FirstArraySlice;
-            vd.Texture1DArray.ArraySize = pArgs->Tex1D.ArraySize;
-            vd.Texture1DArray.ResourceMinLODClamp = pArgs->Tex1D.ResourceMinLODClamp;
-        } else {
-            vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
-            vd.Texture1D.MostDetailedMip = pArgs->Tex1D.MostDetailedMip;
-            vd.Texture1D.MipLevels = pArgs->Tex1D.MipLevels;
-            vd.Texture1D.ResourceMinLODClamp = pArgs->Tex1D.ResourceMinLODClamp;
-        }
-        break;
-    case D3D12DDI_RD_TEXTURE3D:
-        vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-        vd.Texture3D.MostDetailedMip = pArgs->Tex3D.MostDetailedMip;
-        vd.Texture3D.MipLevels = pArgs->Tex3D.MipLevels;
-        vd.Texture3D.ResourceMinLODClamp = pArgs->Tex3D.ResourceMinLODClamp;
-        break;
-    case D3D12DDI_RD_TEXTURECUBE:
-        if (t12CubeArrayView(r, pArgs->TexCube.NumCubes, pArgs->TexCube.First2DArrayFace)) {
-            vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
-            vd.TextureCubeArray.MostDetailedMip = pArgs->TexCube.MostDetailedMip;
-            vd.TextureCubeArray.MipLevels = pArgs->TexCube.MipLevels;
-            vd.TextureCubeArray.First2DArrayFace = pArgs->TexCube.First2DArrayFace;
-            vd.TextureCubeArray.NumCubes = pArgs->TexCube.NumCubes;
-            vd.TextureCubeArray.ResourceMinLODClamp = pArgs->TexCube.ResourceMinLODClamp;
-        } else {
-            vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-            vd.TextureCube.MostDetailedMip = pArgs->TexCube.MostDetailedMip;
-            vd.TextureCube.MipLevels = pArgs->TexCube.MipLevels;
-            vd.TextureCube.ResourceMinLODClamp = pArgs->TexCube.ResourceMinLODClamp;
-        }
-        break;
-    case D3D12DDI_RD_TEXTURE2D:
-    default:
-        if (msaa) {
-            if (t12ArrayView(r, pArgs->Tex2D.ArraySize, pArgs->Tex2D.FirstArraySlice)) {
-                vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY;
-                vd.Texture2DMSArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-                vd.Texture2DMSArray.ArraySize = pArgs->Tex2D.ArraySize;
-            } else {
-                vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
-            }
-        } else if (t12ArrayView(r, pArgs->Tex2D.ArraySize, pArgs->Tex2D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-            vd.Texture2DArray.MostDetailedMip = pArgs->Tex2D.MostDetailedMip;
-            vd.Texture2DArray.MipLevels = pArgs->Tex2D.MipLevels;
-            vd.Texture2DArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-            vd.Texture2DArray.ArraySize = pArgs->Tex2D.ArraySize;
-            vd.Texture2DArray.PlaneSlice = pArgs->Tex2D.PlaneSlice;
-            vd.Texture2DArray.ResourceMinLODClamp = pArgs->Tex2D.ResourceMinLODClamp;
-        } else {
-            vd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            vd.Texture2D.MostDetailedMip = pArgs->Tex2D.MostDetailedMip;
-            vd.Texture2D.MipLevels = pArgs->Tex2D.MipLevels;
-            vd.Texture2D.PlaneSlice = pArgs->Tex2D.PlaneSlice;
-            vd.Texture2D.ResourceMinLODClamp = pArgs->Tex2D.ResourceMinLODClamp;
-        }
-        break;
-    }
+    convert_SHADER_RESOURCE_VIEW_DESC(pArgs, r, &vd);
     ID3D12Device14_CreateShaderResourceView(
         p->pDev, r ? r->pResource : NULL, &vd, dst);
 }
@@ -316,32 +120,6 @@ t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
 }
 
 VOID APIENTRY
-t12CreateSampler(D3D12DDI_HDEVICE hDevice,
-                 const D3D12DDIARG_CREATE_SAMPLER *pArgs,
-                 D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
-{
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    if (!pArgs->pSamplerDesc)
-        return;
-    const D3D12DDI_SAMPLER_DESC *sd = pArgs->pSamplerDesc;
-    D3D12_CPU_DESCRIPTOR_HANDLE dst;
-    dst.ptr = (SIZE_T)DestDescriptor.ptr;
-    D3D12_SAMPLER_DESC vd;
-    memset(&vd, 0, sizeof(vd));
-    vd.Filter = (D3D12_FILTER)sd->Filter;
-    vd.AddressU = (D3D12_TEXTURE_ADDRESS_MODE)sd->AddressU;
-    vd.AddressV = (D3D12_TEXTURE_ADDRESS_MODE)sd->AddressV;
-    vd.AddressW = (D3D12_TEXTURE_ADDRESS_MODE)sd->AddressW;
-    vd.MipLODBias = sd->MipLODBias;
-    vd.MaxAnisotropy = sd->MaxAnisotropy;
-    vd.ComparisonFunc = (D3D12_COMPARISON_FUNC)sd->ComparisonFunc;
-    memcpy(vd.BorderColor, sd->BorderColor, sizeof(vd.BorderColor));
-    vd.MinLOD = sd->MinLOD;
-    vd.MaxLOD = sd->MaxLOD;
-    ID3D12Device14_CreateSampler(p->pDev, &vd, dst);
-}
-
-VOID APIENTRY
 t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002 *pArgs,
                              D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
@@ -354,52 +132,11 @@ t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
 
     ID3D12Resource *counter = NULL;
     D3D12_UNORDERED_ACCESS_VIEW_DESC vd;
-    memset(&vd, 0, sizeof(vd));
-    vd.Format = pArgs->Format;
-    switch (pArgs->ResourceDimension) {
-    case D3D12DDI_RD_BUFFER: {
+    convert_UNORDERED_ACCESS_VIEW_DESC(pArgs, r, &vd);
+    if (pArgs->ResourceDimension == D3D12DDI_RD_BUFFER) {
         PTRITON12_RESOURCE c =
             (PTRITON12_RESOURCE)pArgs->Buffer.hDrvCounterResource.pDrvPrivate;
         counter = (c && c->pResource) ? c->pResource : NULL;
-        vd.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        vd.Buffer.FirstElement = pArgs->Buffer.FirstElement;
-        vd.Buffer.NumElements = pArgs->Buffer.NumElements;
-        vd.Buffer.StructureByteStride = pArgs->Buffer.StructureByteStride;
-        vd.Buffer.CounterOffsetInBytes = pArgs->Buffer.CounterOffsetInBytes;
-        vd.Buffer.Flags = (D3D12_BUFFER_UAV_FLAGS)pArgs->Buffer.Flags;
-        break;
-    }
-    case D3D12DDI_RD_TEXTURE1D:
-        if (t12ArrayView(r, pArgs->Tex1D.ArraySize, pArgs->Tex1D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1DARRAY;
-            vd.Texture1DArray.MipSlice = pArgs->Tex1D.MipSlice;
-            vd.Texture1DArray.FirstArraySlice = pArgs->Tex1D.FirstArraySlice;
-            vd.Texture1DArray.ArraySize = pArgs->Tex1D.ArraySize;
-        } else {
-            vd.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
-            vd.Texture1D.MipSlice = pArgs->Tex1D.MipSlice;
-        }
-        break;
-    case D3D12DDI_RD_TEXTURE3D:
-        vd.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
-        vd.Texture3D.MipSlice = pArgs->Tex3D.MipSlice;
-        vd.Texture3D.FirstWSlice = pArgs->Tex3D.FirstW;
-        vd.Texture3D.WSize = pArgs->Tex3D.WSize;
-        break;
-    case D3D12DDI_RD_TEXTURE2D:
-    default:
-        if (t12ArrayView(r, pArgs->Tex2D.ArraySize, pArgs->Tex2D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-            vd.Texture2DArray.MipSlice = pArgs->Tex2D.MipSlice;
-            vd.Texture2DArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-            vd.Texture2DArray.ArraySize = pArgs->Tex2D.ArraySize;
-            vd.Texture2DArray.PlaneSlice = pArgs->Tex2D.PlaneSlice;
-        } else {
-            vd.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-            vd.Texture2D.MipSlice = pArgs->Tex2D.MipSlice;
-            vd.Texture2D.PlaneSlice = pArgs->Tex2D.PlaneSlice;
-        }
-        break;
     }
     ID3D12Device14_CreateUnorderedAccessView(
         p->pDev, r ? r->pResource : NULL, counter, &vd, dst);
@@ -417,84 +154,10 @@ t12CreateDepthStencilView(D3D12DDI_HDEVICE hDevice,
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
     D3D12_DEPTH_STENCIL_VIEW_DESC vd;
-    memset(&vd, 0, sizeof(vd));
-    vd.Format = pArgs->Format;
-    vd.Flags = (D3D12_DSV_FLAGS)pArgs->Flags;
-    const BOOL msaa = r && r->Desc.SampleDesc.Count > 1;
-    switch (pArgs->ResourceDimension) {
-    case D3D12DDI_RD_TEXTURE1D:
-        if (t12ArrayView(r, pArgs->Tex1D.ArraySize, pArgs->Tex1D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1DARRAY;
-            vd.Texture1DArray.MipSlice = pArgs->Tex1D.MipSlice;
-            vd.Texture1DArray.FirstArraySlice = pArgs->Tex1D.FirstArraySlice;
-            vd.Texture1DArray.ArraySize = pArgs->Tex1D.ArraySize;
-        } else {
-            vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1D;
-            vd.Texture1D.MipSlice = pArgs->Tex1D.MipSlice;
-        }
-        break;
-    case D3D12DDI_RD_TEXTURECUBE:
-        /* No cube DSV dimension: the faces are array slices. */
-        vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-        vd.Texture2DArray.MipSlice = pArgs->TexCube.MipSlice;
-        vd.Texture2DArray.FirstArraySlice = pArgs->TexCube.FirstArraySlice;
-        vd.Texture2DArray.ArraySize = pArgs->TexCube.ArraySize;
-        break;
-    case D3D12DDI_RD_TEXTURE2D:
-    default:
-        if (msaa) {
-            if (t12ArrayView(r, pArgs->Tex2D.ArraySize, pArgs->Tex2D.FirstArraySlice)) {
-                vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY;
-                vd.Texture2DMSArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-                vd.Texture2DMSArray.ArraySize = pArgs->Tex2D.ArraySize;
-            } else {
-                vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
-            }
-        } else if (t12ArrayView(r, pArgs->Tex2D.ArraySize, pArgs->Tex2D.FirstArraySlice)) {
-            vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-            vd.Texture2DArray.MipSlice = pArgs->Tex2D.MipSlice;
-            vd.Texture2DArray.FirstArraySlice = pArgs->Tex2D.FirstArraySlice;
-            vd.Texture2DArray.ArraySize = pArgs->Tex2D.ArraySize;
-        } else {
-            vd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-            vd.Texture2D.MipSlice = pArgs->Tex2D.MipSlice;
-        }
-        break;
-    }
+    convert_DEPTH_STENCIL_VIEW_DESC(pArgs, r, &vd);
     /* NULL resource is a null view, as for render targets above. */
     ID3D12Device14_CreateDepthStencilView(p->pDev, r ? r->pResource : NULL,
                                         &vd, dst);
-}
-
-VOID APIENTRY
-t12CopyDescriptors(D3D12DDI_HDEVICE hDevice, UINT NumDest,
-                   const D3D12DDI_CPU_DESCRIPTOR_HANDLE *pDestStarts,
-                   const UINT *pDestSizes, UINT NumSrc,
-                   const D3D12DDI_CPU_DESCRIPTOR_HANDLE *pSrcStarts,
-                   const UINT *pSrcSizes,
-                   D3D12DDI_DESCRIPTOR_HEAP_TYPE Type)
-{
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    /* Handles are host values -- forward arrays verbatim (layout-identical
-     * 8-byte structs). */
-    ID3D12Device14_CopyDescriptors(
-        p->pDev, NumDest, (const D3D12_CPU_DESCRIPTOR_HANDLE *)pDestStarts,
-        pDestSizes, NumSrc, (const D3D12_CPU_DESCRIPTOR_HANDLE *)pSrcStarts,
-        pSrcSizes, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
-}
-
-VOID APIENTRY
-t12CopyDescriptorsSimple(D3D12DDI_HDEVICE hDevice, UINT Num,
-                         D3D12DDI_CPU_DESCRIPTOR_HANDLE Dest,
-                         D3D12DDI_CPU_DESCRIPTOR_HANDLE Src,
-                         D3D12DDI_DESCRIPTOR_HEAP_TYPE Type)
-{
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    D3D12_CPU_DESCRIPTOR_HANDLE d, sh;
-    d.ptr = (SIZE_T)Dest.ptr;
-    sh.ptr = (SIZE_T)Src.ptr;
-    ID3D12Device14_CopyDescriptorsSimple(
-        p->pDev, Num, d, sh, (D3D12_DESCRIPTOR_HEAP_TYPE)Type);
 }
 
 D3D12DDI_GPU_VIRTUAL_ADDRESS APIENTRY

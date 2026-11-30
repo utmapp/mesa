@@ -15,91 +15,51 @@
  */
 
 #include "triton12.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert12.h"
 #include "triton_log.h"
 
 /* ---------- DDI -> API translation helpers ---------- */
 
+/* A heap's properties (generated, gen/triton_ddi_gen.py); zeroed first,
+ * padding included. */
 static void
 t12HeapProps(const D3D12DDIARG_CREATEHEAP_0001 *pH,
              D3D12_HEAP_PROPERTIES *pProps)
 {
     memset(pProps, 0, sizeof(*pProps));
-    pProps->Type = D3D12_HEAP_TYPE_CUSTOM;
-    /* API enums are the DDI enums shifted by one (API adds UNKNOWN=0). */
-    pProps->CPUPageProperty = (D3D12_CPU_PAGE_PROPERTY)(pH->CPUPageProperty + 1);
-    pProps->MemoryPoolPreference = (D3D12_MEMORY_POOL)(pH->MemoryPool + 1);
-    pProps->CreationNodeMask = 0;
-    pProps->VisibleNodeMask = 0;
+    CONVERT_DISPATCH(HEAP_PROPERTIES, D3D12DDIARG, D3D12, pH, pProps);
 }
 
-static D3D12_HEAP_FLAGS
-t12StandaloneHeapFlags(const D3D12DDIARG_CREATEHEAP_0001 *pH)
+/* The DDI says which kinds of resource a heap may hold and the API which it
+ * may not, so no flag of one is a flag of the other: by hand. */
+static inline void
+convert_D3D12DDI_HEAP_FLAGS_D3D12_HEAP_FLAGS(const D3D12DDI_HEAP_FLAGS *in,
+                                             D3D12_HEAP_FLAGS *out)
 {
-    /* The DDI expresses ALLOW sets; the API expresses DENY sets. */
     D3D12_HEAP_FLAGS f = D3D12_HEAP_FLAG_NONE;
-    const BOOL bufs    = !!(pH->Flags & D3D12DDI_HEAP_FLAG_BUFFERS);
-    const BOOL rtds    = !!(pH->Flags & D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES);
-    const BOOL nonrtds = !!(pH->Flags & D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES);
+    const BOOL bufs    = !!(*in & D3D12DDI_HEAP_FLAG_BUFFERS);
+    const BOOL rtds    = !!(*in & D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES);
+    const BOOL nonrtds = !!(*in & D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES);
     if (bufs || rtds || nonrtds) {
         if (!bufs)    f |= D3D12_HEAP_FLAG_DENY_BUFFERS;
         if (!rtds)    f |= D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES;
         if (!nonrtds) f |= D3D12_HEAP_FLAG_DENY_NON_RT_DS_TEXTURES;
     }
-    if (pH->Flags & D3D12DDI_HEAP_FLAG_PRIMARY)
+    if (*in & D3D12DDI_HEAP_FLAG_PRIMARY)
         f |= D3D12_HEAP_FLAG_ALLOW_DISPLAY;
-    return f;
+    *out = f;
 }
 
+/* The API's description of a resource (the conversion is generated,
+ * gen/triton_ddi_gen.py).  Zeroed first, its padding with it: the memos
+ * below compare descriptions byte for byte. */
 static void
 t12ResourceDesc(const D3D12DDIARG_CREATERESOURCE_0003 *pR,
                 D3D12_RESOURCE_DESC *pDesc)
 {
     memset(pDesc, 0, sizeof(*pDesc));
-    /* D3D12DDI_RT_* and D3D12_RESOURCE_DIMENSION_* agree (1..4). */
-    pDesc->Dimension = (D3D12_RESOURCE_DIMENSION)pR->ResourceType;
-    pDesc->Alignment = 0;
-    pDesc->Width = pR->Width;
-    pDesc->Height = pR->Height ? pR->Height : 1;
-    pDesc->DepthOrArraySize = pR->DepthOrArraySize ? pR->DepthOrArraySize : 1;
-    pDesc->MipLevels = pR->MipLevels;
-    pDesc->Format = pR->Format;
-    pDesc->SampleDesc = pR->SampleDesc;
-    if (!pDesc->SampleDesc.Count)
-        pDesc->SampleDesc.Count = 1;
-
-    if (pR->ResourceType == D3D12DDI_RT_BUFFER) {
-        pDesc->Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        pDesc->Height = 1;
-        pDesc->DepthOrArraySize = 1;
-        pDesc->MipLevels = 1;
-        pDesc->Format = DXGI_FORMAT_UNKNOWN;
-    } else if (pR->Layout == D3D12DDI_TL_ROW_MAJOR) {
-        pDesc->Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    } else {
-        /* UNDEFINED, and BOTH 64KB tiled layouts: the inner device sees
-         * a plain optimal-layout texture.  A reserved resource is either
-         * re-created with the tiled layout by the reserved path in
-         * t12CreateHeapAndResource (host sparse backing) or fully backed
-         * by the committed shim; a placed/committed resource that merely
-         * asked for a 64 KB layout has no swizzle to honour here. */
-        pDesc->Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-    }
-
-    D3D12_RESOURCE_FLAGS f = D3D12_RESOURCE_FLAG_NONE;
-    if (pR->Flags & D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET)
-        f |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    if (pR->Flags & D3D12DDI_RESOURCE_FLAG_0003_DEPTH_STENCIL) {
-        f |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        if (!(pR->Flags & D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE))
-            f |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-    }
-    if (pR->Flags & D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS)
-        f |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    if (pR->Flags & D3D12DDI_RESOURCE_FLAG_0003_CROSS_ADAPTER)
-        f |= D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
-    if (pR->Flags & D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS)
-        f |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
-    pDesc->Flags = f;
+    CONVERT_DISPATCH(RESOURCE_DESC, D3D12DDIARG, D3D12, pR, pDesc);
 }
 
 /* ---------- sizes (STRUCT RETURN -- never stub) ---------- */
@@ -485,7 +445,8 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         desc.Alignment = (pHeapDesc->Alignment == 0x10000ull ||
                           pHeapDesc->Alignment == 0x400000ull)
                              ? pHeapDesc->Alignment : 0;
-        desc.Flags = t12StandaloneHeapFlags(pHeapDesc);
+        CONVERT_INDIRECT(D3D12DDI_HEAP_FLAGS, D3D12_HEAP_FLAGS, &pHeapDesc->Flags,
+                         &desc.Flags);
         HRESULT hr = ID3D12Device14_CreateHeap(
             p->pDev, &desc, &IID_ID3D12Heap, (void **)&h->pHeap);
         if (SUCCEEDED(hr))
@@ -1123,124 +1084,6 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
         r->OpenedAlloc = TRUE;
     }
     return S_OK;
-}
-
-/* ---------- fences ---------- */
-
-SIZE_T APIENTRY
-t12CalcPrivateFenceSize(D3D12DDI_HDEVICE hDevice,
-                        const D3D12DDIARG_CREATE_FENCE *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_FENCE);
-}
-
-HRESULT APIENTRY
-t12CreateFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence,
-               const D3D12DDIARG_CREATE_FENCE *pArgs)
-{
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_FENCE f = (PTRITON12_FENCE)hFence.pDrvPrivate;
-    memset(f, 0, sizeof(*f));
-    HRESULT hr = ID3D12Device14_CreateFence(
-        p->pDev, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence,
-        (void **)&f->pFence);
-    TR_LOG_HR(hr, "12.CreateFence: count=%u -> 0x%08lx",
-           pArgs->FenceCount, (unsigned long)hr);
-    return hr;
-}
-
-VOID APIENTRY
-t12DestroyFence(D3D12DDI_HDEVICE hDevice, D3D12DDI_HFENCE hFence)
-{
-    PTRITON12_FENCE f = (PTRITON12_FENCE)hFence.pDrvPrivate;
-    (void)hDevice;
-    if (f && f->pFence) {
-        ID3D12Fence_Release(f->pFence);
-        f->pFence = NULL;
-    }
-}
-
-D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
-t12CalcPrivateOpenedHeapAndResourceSizes0043(D3D12DDI_HDEVICE hDevice,
-                                             const D3D12DDIARG_OPENHEAP_0003 *pOpen,
-                                             D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession)
-{
-    (void)hSession;
-    return t12CalcPrivateOpenedHeapAndResourceSizes(hDevice, pOpen);
-}
-
-HRESULT APIENTRY
-t12OpenHeapAndResource0043(D3D12DDI_HDEVICE hDevice,
-                           const D3D12DDIARG_OPENHEAP_0003 *pOpen,
-                           D3D12DDI_HHEAP hHeap, D3D12DDI_HRTRESOURCE hRTResource,
-                           D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession,
-                           D3D12DDI_HRESOURCE hResource)
-{
-    (void)hSession;
-    return t12OpenHeapAndResource(hDevice, pOpen, hHeap, hRTResource, hResource);
-}
-
-/* _0075 appends SamplerFeedbackMipRegion to the resource desc; sampler
- * feedback is tier 0, so the _0003 prefix the handlers read is all.  The
- * casts below rest on that prefix. */
-#define T12_SAME_FIELD(f)                                                    \
-    C_ASSERT(offsetof(D3D12DDIARG_CREATERESOURCE_0075, f) ==                 \
-             offsetof(D3D12DDIARG_CREATERESOURCE_0003, f) &&                 \
-             sizeof(((D3D12DDIARG_CREATERESOURCE_0075 *)0)->f) ==            \
-             sizeof(((D3D12DDIARG_CREATERESOURCE_0003 *)0)->f))
-T12_SAME_FIELD(ReuseBufferGPUVA);
-T12_SAME_FIELD(ResourceType);
-T12_SAME_FIELD(Width);
-T12_SAME_FIELD(Height);
-T12_SAME_FIELD(DepthOrArraySize);
-T12_SAME_FIELD(MipLevels);
-T12_SAME_FIELD(Format);
-T12_SAME_FIELD(SampleDesc);
-T12_SAME_FIELD(Layout);
-T12_SAME_FIELD(Flags);
-T12_SAME_FIELD(InitialResourceState);
-T12_SAME_FIELD(pRowMajorLayout);
-#undef T12_SAME_FIELD
-D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
-t12CalcPrivateHeapAndResourceSizes0075(D3D12DDI_HDEVICE hDevice,
-                                       const D3D12DDIARG_CREATEHEAP_0001 *pHeap,
-                                       const D3D12DDIARG_CREATERESOURCE_0075 *pRes,
-                                       D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession)
-{
-    (void)hSession;
-    return t12CalcPrivateHeapAndResourceSizes(
-        hDevice, pHeap, (const D3D12DDIARG_CREATERESOURCE_0003 *)pRes);
-}
-
-HRESULT APIENTRY
-t12CreateHeapAndResource0075(D3D12DDI_HDEVICE hDevice,
-                             const D3D12DDIARG_CREATEHEAP_0001 *pHeapDesc,
-                             D3D12DDI_HHEAP hHeap,
-                             D3D12DDI_HRTRESOURCE hRTResource,
-                             const D3D12DDIARG_CREATERESOURCE_0075 *pResDesc,
-                             const D3D12DDI_CLEAR_VALUES *pClearValues,
-                             D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hSession,
-                             D3D12DDI_HRESOURCE hResource)
-{
-    (void)hSession;
-    return t12CreateHeapAndResource(
-        hDevice, pHeapDesc, hHeap, hRTResource,
-        (const D3D12DDIARG_CREATERESOURCE_0003 *)pResDesc, pClearValues,
-        hResource);
-}
-
-VOID APIENTRY
-t12CheckResourceAllocationInfo0075(D3D12DDI_HDEVICE hDevice,
-                                   const D3D12DDIARG_CREATERESOURCE_0075 *pRes,
-                                   D3D12DDI_RESOURCE_OPTIMIZATION_FLAGS Flags,
-                                   UINT32 AlignmentRestriction,
-                                   UINT VisibleNodeMask,
-                                   D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 *pInfo)
-{
-    t12CheckResourceAllocationInfo(
-        hDevice, (const D3D12DDIARG_CREATERESOURCE_0003 *)pRes, Flags,
-        AlignmentRestriction, VisibleNodeMask, pInfo);
 }
 
 VOID APIENTRY

@@ -17,6 +17,8 @@
  */
 
 #include "triton12.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert12.h"
 #include "triton_log.h"
 
 #include "tritonDxbc.h"
@@ -55,8 +57,6 @@ typedef struct TRITON12_BLEND    { D3D12DDI_BLEND_DESC_0010 d; }        TRITON12
 /* _0025 layout: the _0010 desc with DepthBoundsTestEnable appended.  The
  * R3 (_0022) table hands the shorter desc, which leaves the flag clear. */
 typedef struct TRITON12_DS       { D3D12DDI_DEPTH_STENCIL_DESC_0025 d; } TRITON12_DS;
-_Static_assert(offsetof(D3D12DDI_DEPTH_STENCIL_DESC_0025, DepthBoundsTestEnable) >=
-               sizeof(D3D12DDI_DEPTH_STENCIL_DESC_0010), "_0025 extends _0010");
 typedef struct TRITON12_RASTER   { D3D12DDI_RASTERIZER_DESC_0010 d; }   TRITON12_RASTER;
 typedef struct TRITON12_ROOTSIG  { ID3D12RootSignature *pRS; }          TRITON12_ROOTSIG;
 typedef struct TRITON12_PSO      { ID3D12PipelineState *pPSO; }         TRITON12_PSO;
@@ -381,7 +381,7 @@ t12CreateDepthStencilState(D3D12DDI_HDEVICE hDevice,
         return;
     memset(s, 0, sizeof(*s));
     if (pDesc)
-        memcpy(&s->d, pDesc, sizeof(*pDesc));
+        upconvert_DEPTH_STENCIL_DESC_0025(pDesc, &s->d);
 }
 
 SIZE_T APIENTRY
@@ -477,7 +477,7 @@ t12CreateRootSignature(D3D12DDI_HDEVICE hDevice,
     UINT totalRanges = 0;
     for (UINT i = 0; i < src->NumParameters; i++)
         if (src->pRootParameters[i].ParameterType ==
-            (D3D12DDI_ROOT_PARAMETER_TYPE)D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+            D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
             totalRanges += src->pRootParameters[i].DescriptorTable.NumDescriptorRanges;
 
     if (src->NumParameters &&
@@ -497,44 +497,35 @@ t12CreateRootSignature(D3D12DDI_HDEVICE hDevice,
     for (UINT i = 0; i < src->NumParameters; i++) {
         const D3D12DDI_ROOT_PARAMETER_0013 *sp = &src->pRootParameters[i];
         D3D12_ROOT_PARAMETER1 *dp = &params[i];
-        dp->ParameterType = (D3D12_ROOT_PARAMETER_TYPE)sp->ParameterType;
-        dp->ShaderVisibility = (D3D12_SHADER_VISIBILITY)sp->ShaderVisibility;
+        CONVERT_DISPATCH(ROOT_PARAMETER_TYPE, D3D12DDI, D3D12, &sp->ParameterType,
+                         &dp->ParameterType);
+        CONVERT_DISPATCH(SHADER_VISIBILITY, D3D12DDI, D3D12, &sp->ShaderVisibility,
+                         &dp->ShaderVisibility);
         switch (dp->ParameterType) {
         case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE: {
             UINT n = sp->DescriptorTable.NumDescriptorRanges;
             dp->DescriptorTable.NumDescriptorRanges = n;
             dp->DescriptorTable.pDescriptorRanges = &ranges[ri];
-            for (UINT j = 0; j < n; j++) {
-                const D3D12DDI_DESCRIPTOR_RANGE_0013 *sr =
-                    &sp->DescriptorTable.pDescriptorRanges[j];
-                D3D12_DESCRIPTOR_RANGE1 *dr = &ranges[ri + j];
-                dr->RangeType = (D3D12_DESCRIPTOR_RANGE_TYPE)sr->RangeType;
-                dr->NumDescriptors = sr->NumDescriptors;
-                dr->BaseShaderRegister = sr->BaseShaderRegister;
-                dr->RegisterSpace = sr->RegisterSpace;
-                dr->Flags = (D3D12_DESCRIPTOR_RANGE_FLAGS)sr->Flags;
-                dr->OffsetInDescriptorsFromTableStart =
-                    sr->OffsetInDescriptorsFromTableStart;
-            }
+            for (UINT j = 0; j < n; j++)
+                CONVERT_DISPATCH(DESCRIPTOR_RANGE1, D3D12DDI, D3D12,
+                                 &sp->DescriptorTable.pDescriptorRanges[j],
+                                 &ranges[ri + j]);
             ri += n;
             break;
         }
         case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
-            dp->Constants.ShaderRegister = sp->Constants.ShaderRegister;
-            dp->Constants.RegisterSpace = sp->Constants.RegisterSpace;
-            dp->Constants.Num32BitValues = sp->Constants.Num32BitValues;
+            CONVERT_DISPATCH(ROOT_CONSTANTS, D3D12DDI, D3D12, &sp->Constants,
+                             &dp->Constants);
             break;
         default: /* CBV / SRV / UAV root descriptors */
-            dp->Descriptor.ShaderRegister = sp->Descriptor.ShaderRegister;
-            dp->Descriptor.RegisterSpace = sp->Descriptor.RegisterSpace;
-            dp->Descriptor.Flags =
-                (D3D12_ROOT_DESCRIPTOR_FLAGS)sp->Descriptor.Flags;
+            CONVERT_DISPATCH(ROOT_DESCRIPTOR1, D3D12DDI, D3D12, &sp->Descriptor,
+                             &dp->Descriptor);
             break;
         }
     }
-    /* D3D12DDI_STATIC_SAMPLER matches the API layout field for field. */
     for (UINT i = 0; i < src->NumStaticSamplers; i++)
-        memcpy(&samplers[i], &src->pStaticSamplers[i], sizeof(samplers[i]));
+        CONVERT_DISPATCH(STATIC_SAMPLER_DESC, D3D12DDI, D3D12, &src->pStaticSamplers[i],
+                         &samplers[i]);
 
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC vdesc;
     memset(&vdesc, 0, sizeof(vdesc));
@@ -543,8 +534,8 @@ t12CreateRootSignature(D3D12DDI_HDEVICE hDevice,
     vdesc.Desc_1_1.pParameters = params;
     vdesc.Desc_1_1.NumStaticSamplers = src->NumStaticSamplers;
     vdesc.Desc_1_1.pStaticSamplers = samplers;
-    /* The classic 1.0 set plus the two *_HEAP_DIRECTLY_INDEXED bits. */
-    vdesc.Desc_1_1.Flags = (D3D12_ROOT_SIGNATURE_FLAGS)(src->Flags & 0xC7F);
+    CONVERT_DISPATCH(ROOT_SIGNATURE_FLAGS, D3D12DDI, D3D12, &src->Flags,
+                     &vdesc.Desc_1_1.Flags);
     hr = t12SerializeAndCreateRootSignature(p, pArgs->NodeMask, &vdesc, rs);
 
 out:
@@ -766,7 +757,7 @@ t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
 
 /* pArgs75 names the mesh/amplification stages when the runtime asked
  * through the _0075 slot; NULL from the _0022 table. */
-static HRESULT
+HRESULT
 t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
                            const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *pArgs,
                            const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 *pArgs75,
@@ -803,22 +794,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
 
     const TRITON12_BLEND *b = (const TRITON12_BLEND *)pArgs->hBlendState.pDrvPrivate;
     if (b) {
-        gd.BlendState.AlphaToCoverageEnable  = b->d.AlphaToCoverageEnable;
-        gd.BlendState.IndependentBlendEnable = b->d.IndependentBlendEnable;
-        for (int i = 0; i < 8; i++) {
-            const D3D12DDI_RENDER_TARGET_BLEND_DESC *sr = &b->d.RenderTarget[i];
-            D3D12_RENDER_TARGET_BLEND_DESC *dr = &gd.BlendState.RenderTarget[i];
-            dr->BlendEnable   = sr->BlendEnable;
-            dr->LogicOpEnable = sr->LogicOpEnable;
-            dr->SrcBlend      = (D3D12_BLEND)sr->SrcBlend;
-            dr->DestBlend     = (D3D12_BLEND)sr->DestBlend;
-            dr->BlendOp       = (D3D12_BLEND_OP)sr->BlendOp;
-            dr->SrcBlendAlpha = (D3D12_BLEND)sr->SrcBlendAlpha;
-            dr->DestBlendAlpha= (D3D12_BLEND)sr->DestBlendAlpha;
-            dr->BlendOpAlpha  = (D3D12_BLEND_OP)sr->BlendOpAlpha;
-            dr->LogicOp       = (D3D12_LOGIC_OP)sr->LogicOp;
-            dr->RenderTargetWriteMask = sr->RenderTargetWriteMask;
-        }
+        CONVERT_DISPATCH(BLEND_DESC, D3D12DDI, D3D12, &b->d, &gd.BlendState);
     } else {
         gd.BlendState.RenderTarget[0].RenderTargetWriteMask = 0xF;
     }
@@ -826,18 +802,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
 
     const TRITON12_RASTER *r = (const TRITON12_RASTER *)pArgs->hRasterizerState.pDrvPrivate;
     if (r) {
-        gd.RasterizerState.FillMode = (D3D12_FILL_MODE)r->d.FillMode;
-        gd.RasterizerState.CullMode = (D3D12_CULL_MODE)r->d.CullMode;
-        gd.RasterizerState.FrontCounterClockwise = r->d.FrontCounterClockwise;
-        gd.RasterizerState.DepthBias = r->d.DepthBias;
-        gd.RasterizerState.DepthBiasClamp = r->d.DepthBiasClamp;
-        gd.RasterizerState.SlopeScaledDepthBias = r->d.SlopeScaledDepthBias;
-        gd.RasterizerState.DepthClipEnable = r->d.DepthClipEnable;
-        gd.RasterizerState.MultisampleEnable = r->d.MultisampleEnable;
-        gd.RasterizerState.AntialiasedLineEnable = r->d.AntialiasedLineEnable;
-        gd.RasterizerState.ForcedSampleCount = r->d.ForcedSampleCount;
-        gd.RasterizerState.ConservativeRaster =
-            (D3D12_CONSERVATIVE_RASTERIZATION_MODE)r->d.ConservativeRasterizationMode;
+        CONVERT_DISPATCH(RASTERIZER_DESC, D3D12DDI, D3D12, &r->d, &gd.RasterizerState);
     } else {
         gd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         gd.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
@@ -845,22 +810,9 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     }
 
     const TRITON12_DS *ds = (const TRITON12_DS *)pArgs->hDepthStencilState.pDrvPrivate;
-    if (ds) {
-        gd.DepthStencilState.DepthEnable = ds->d.DepthEnable;
-        gd.DepthStencilState.DepthWriteMask = (D3D12_DEPTH_WRITE_MASK)ds->d.DepthWriteMask;
-        gd.DepthStencilState.DepthFunc = (D3D12_COMPARISON_FUNC)ds->d.DepthFunc;
-        gd.DepthStencilState.StencilEnable = ds->d.StencilEnable;
-        gd.DepthStencilState.StencilReadMask = ds->d.StencilReadMask;
-        gd.DepthStencilState.StencilWriteMask = ds->d.StencilWriteMask;
-        gd.DepthStencilState.FrontFace.StencilFailOp = (D3D12_STENCIL_OP)ds->d.FrontFace.StencilFailOp;
-        gd.DepthStencilState.FrontFace.StencilDepthFailOp = (D3D12_STENCIL_OP)ds->d.FrontFace.StencilDepthFailOp;
-        gd.DepthStencilState.FrontFace.StencilPassOp = (D3D12_STENCIL_OP)ds->d.FrontFace.StencilPassOp;
-        gd.DepthStencilState.FrontFace.StencilFunc = (D3D12_COMPARISON_FUNC)ds->d.FrontFace.StencilFunc;
-        gd.DepthStencilState.BackFace.StencilFailOp = (D3D12_STENCIL_OP)ds->d.BackFace.StencilFailOp;
-        gd.DepthStencilState.BackFace.StencilDepthFailOp = (D3D12_STENCIL_OP)ds->d.BackFace.StencilDepthFailOp;
-        gd.DepthStencilState.BackFace.StencilPassOp = (D3D12_STENCIL_OP)ds->d.BackFace.StencilPassOp;
-        gd.DepthStencilState.BackFace.StencilFunc = (D3D12_COMPARISON_FUNC)ds->d.BackFace.StencilFunc;
-    }
+    if (ds)
+        CONVERT_DISPATCH(DEPTH_STENCIL_DESC, D3D12DDI, D3D12, &ds->d,
+                         &gd.DepthStencilState);
 
     /* Input layout: each element's InputRegister named from the stored VS
      * -- its synthesized ISGN for DXBC, its input-signature metadata for
@@ -1030,27 +982,6 @@ t12DestroyPipelineState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINESTATE h)
     }
 }
 
-/* _0075 appends hMeshShader/hAmplificationShader to the PSO args; the
- * _0010 prefix the graphics path reads is unchanged. */
-SIZE_T APIENTRY
-t12CalcPrivatePipelineStateSize0075(D3D12DDI_HDEVICE hDevice,
-                                    const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 *pArgs)
-{
-    return t12CalcPrivatePipelineStateSize(
-        hDevice, (const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *)pArgs);
-}
-
-HRESULT APIENTRY
-t12CreatePipelineState0075(D3D12DDI_HDEVICE hDevice,
-                           const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 *pArgs,
-                           D3D12DDI_HPIPELINESTATE hPso,
-                           D3D12DDI_HRTPIPELINESTATE hRTPso)
-{
-    return t12CreatePipelineStateImpl(
-        hDevice, (const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *)pArgs, pArgs,
-        hPso, hRTPso);
-}
-
 /* _0026 keeps _0010's hRootSignature / pShaderCode / IOSignatures prefix
  * (the union gains a Mesh member), so the common store reads it as-is.
  * Mesh stages are DXIL-only, which the host takes verbatim; no
@@ -1084,7 +1015,7 @@ t12CalcPrivateMeshShaderSize(D3D12DDI_HDEVICE hDevice,
  * (none for a stream-output-only one), and the declaration kept for the
  * pipeline states built on it.  Every _0026 field the shader part reads
  * sits where the _0010 one does. */
-static void
+void
 t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
                         const D3D12DDIARG_CREATE_SHADER_0010 *pShader,
                         const D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pDecl,
@@ -1143,16 +1074,4 @@ SIZE_T APIENTRY
 t12CalcPrivateGsWithSoSize0026(D3D12DDI_HDEVICE hDevice,
                                const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0026 *pArgs)
 { (void)hDevice; (void)pArgs; return sizeof(TRITON12_SHADER); }
-
-VOID APIENTRY
-t12CreateGsWithSo0026(D3D12DDI_HDEVICE hDevice,
-                      const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0026 *pArgs,
-                      D3D12DDI_HSHADER hShader)
-{
-    t12CreateGsWithSoCommon(hDevice,
-                            (const D3D12DDIARG_CREATE_SHADER_0010 *)&pArgs->CreateShader,
-                            pArgs->pOutputStreamDecl, pArgs->NumEntries,
-                            pArgs->BufferStridesInBytes, pArgs->NumStrides,
-                            pArgs->RasterizedStream, hShader);
-}
 
