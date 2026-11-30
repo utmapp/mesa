@@ -34,6 +34,7 @@ npt_common_src = files(
   'npt_overrides_dxgi_adapter.c',
   'npt_overrides_dxgi_factory.c',
   'npt_overrides_dxgi_factorymedia.c',
+  'npt_overrides_dxgi_keyedmutex.c',
   'npt_overrides_dxgi_output.c',
   'npt_overrides_event_handles.c',
 )

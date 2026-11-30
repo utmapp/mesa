@@ -834,6 +834,10 @@ static void
 npt_d3d11_texture_aux_destroy(void *aux_raw)
 {
    struct npt_d3d11_texture_aux *aux = aux_raw;
+#ifndef NPT_CLIENT_NO_DXGI
+   /* A keyed mutex is held by the texture object, and abandoned with it. */
+   npt_keyed_mutex_resource_gone(aux->com);
+#endif
    npt_d3d_map_ring_fini(&aux->map_ring);
    free(aux);
 }

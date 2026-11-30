@@ -504,4 +504,8 @@ struct npt_d3d11_texture_aux {
 void npt_d3d11_texture_aux_init(struct npt_com_base *com,
                                 struct npt_device *dev, uint64_t host_id);
 
+/* npt_overrides_dxgi_keyedmutex.c: the texture object is being destroyed;
+ * a keyed mutex it holds is abandoned. */
+void npt_keyed_mutex_resource_gone(const void *texture);
+
 #endif /* NPT_RESOURCE_H */
