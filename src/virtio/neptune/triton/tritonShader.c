@@ -13,7 +13,7 @@
 
 #include "triton.h"
 #include "triton_log.h"
-#include "npt_workaround.h"  /* npt_host_workaround_flags() + NPT_WA_* bits */
+#include "tritonNeptune.h"
 #include "tritonDxbc.h"
 
 
@@ -840,7 +840,7 @@ BOOL tritonResolveInputLayout(PTRITON_DEVICE pD)
     }
     SIZE_T cbRecon = 0;
     void *pRecon = NULL;
-    if (npt_host_workaround_flags() & NPT_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT)
+    if (triton_npt_workaround_flags() & TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT)
         pRecon = tritonReconcileVsInputSig(vs->pBytecode, vs->cbBytecode,
                                            compReg, &cbRecon);
     if (pRecon) {

@@ -23,7 +23,7 @@
 
 #include "tritonDxbc.h"
 #include "tritonDxil.h"
-#include "npt_workaround.h"
+#include "tritonNeptune.h"
 
 /* npt_entry_d3d12.c (aliased to the public export by d3d12.def). */
 HRESULT __stdcall
@@ -924,7 +924,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
      * applies: type the VS's integer inputs from the bound vertex formats. */
     void *pReconVs = NULL;
     if (el && vsForIsgn && vsForIsgn->pDxbc && !vsForIsgn->IsDxil &&
-        (npt_host_workaround_flags() & NPT_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT)) {
+        (triton_npt_workaround_flags() & TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT)) {
         unsigned char compReg[32] = { 0 };
         for (UINT i = 0; i < el->NumElements; i++)
             if (el->Elements[i].InputRegister < 32)

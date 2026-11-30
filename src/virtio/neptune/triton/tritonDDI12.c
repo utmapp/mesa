@@ -16,24 +16,8 @@
 #include "tritonCallbacks.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
+#include "tritonNeptuneKm.h"
 #include "npt_env.h"
-
-BOOL
-npt_d3d12_host_takes_row_major_texture(void *device_wrapper);
-
-HRESULT
-npt_d3d12_create_device_internal(IUnknown *pAdapter,
-                                 D3D_FEATURE_LEVEL MinimumFeatureLevel,
-                                 REFIID riid,
-                                 void **ppDevice);
-
-HRESULT
-npt_d3d12_create_device_ddi(const struct npt_wddm_runtime *rt,
-                            D3D_FEATURE_LEVEL MinimumFeatureLevel,
-                            REFIID riid,
-                            void **ppDevice);
-
-UINT npt_d3d12_reserve_gate_rings(void *device_wrapper);
 
 /* The Neptune transport runs on the runtime's kernel device and creates
  * allocations of its own on it (its shared memory).  For those the D3D12

@@ -44,7 +44,7 @@
 extern "C" {
 #include "triton_log.h"
 #include "tritonDxbc.h"
-#include "npt_workaround.h"  /* npt_host_workaround_flags() + NPT_WA_* bits */
+#include "tritonNeptune.h"
 }
 
 using namespace dxbc_spv;
@@ -709,7 +709,7 @@ dxbc::Signature makeSignature(util::FourCC tag, SigClass cls,
          * bound. */
         if (stage == dxbc::ShaderType::eVertex && cls == SigClass::eInput
             && s.dxSysValue == SV::eNone && m && (m & (m - 1)) == 0
-            && (npt_host_workaround_flags() & NPT_WA_WIDEN_SCALAR_VS_INPUT_MASK))
+            && (triton_npt_workaround_flags() & TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK))
             m = ((m << 1) - 1u) | 0x3u;
         UINT used;
         if (cls == SigClass::eInput) {
@@ -980,7 +980,7 @@ void *tritonBuildDxbc(const UINT *pTokens, SIZE_T cbTokens,
          * changes the host asks for. */
         const bool linearize =
             stage == dxbc::ShaderType::ePixel &&
-            (npt_host_workaround_flags() & NPT_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT);
+            (triton_npt_workaround_flags() & TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT);
         UINT cLinearized = 0;
 
         CodeEditor code(pTokens, cbTokens);

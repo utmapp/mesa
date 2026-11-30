@@ -43,6 +43,56 @@ _Static_assert(TRITON_HOSTCAP_D3D12 == NPT_CAPSET_CAP_D3D12 &&
                TRITON_HOSTCAP_D3D11_TIR == NPT_CAPSET_CAP_D3D11_TIR,
                "host capset bit assignment mismatch");
 
+_Static_assert(TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK ==
+                  NPT_WA_WIDEN_SCALAR_VS_INPUT_MASK &&
+               TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT ==
+                  NPT_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT &&
+               TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT ==
+                  NPT_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT &&
+               TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR ==
+                  NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR,
+               "workaround bit assignment mismatch");
+_Static_assert(TRITON_BACKEND_UNKNOWN == NPT_HOST_BACKEND_UNKNOWN &&
+               TRITON_BACKEND_D3DMETAL == NPT_HOST_BACKEND_D3DMETAL &&
+               TRITON_BACKEND_DXMT == NPT_HOST_BACKEND_DXMT &&
+               TRITON_BACKEND_DXVK == NPT_HOST_BACKEND_DXVK &&
+               TRITON_BACKEND_VKD3D_PROTON == NPT_HOST_BACKEND_VKD3D_PROTON,
+               "back end identity mismatch");
+
+uint32_t
+triton_npt_capset_flags(void)
+{
+   return npt_adapter_probe()->caps_flags;
+}
+
+uint32_t
+triton_npt_workaround_flags(void)
+{
+   return npt_host_workaround_flags();
+}
+
+enum triton_backend
+triton_npt_backend(int api)
+{
+   const uint32_t word = npt_host_backend();
+   return (enum triton_backend)(api == 12 ? NPT_HOST_BACKEND_D3D12(word)
+                                          : NPT_HOST_BACKEND_D3D11(word));
+}
+
+bool
+triton_npt_debug(const char *name)
+{
+   if (!strcmp(name, "d3d12_list_migration"))
+      return NPT_DEBUG(D3D12_LIST_MIGRATION);
+   return false;
+}
+
+uint32_t
+triton_npt_shared_host_format(uint32_t dxgi_format)
+{
+   return npt_shared_texture_host_format(dxgi_format);
+}
+
 void
 tritonSharedBridgeAdapterProbe(struct triton_adapter_probe *out)
 {

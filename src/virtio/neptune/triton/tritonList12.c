@@ -17,7 +17,7 @@
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 
-#include "npt_env.h"
+#include "tritonNeptune.h"
 #include "tritonDdiGen12.h"
 
 
@@ -604,7 +604,12 @@ t12ExecuteIndirect(D3D12DDI_HCOMMANDLIST hList,
 void
 t12ListStampTid(PTRITON12_LIST l)
 {
-    if (!NPT_DEBUG(D3D12_LIST_MIGRATION))
+    /* Asked once: the flags are read at load, and the question is a lookup
+     * by name. */
+    static int report = -1;
+    if (report < 0)
+        report = triton_npt_debug("d3d12_list_migration");
+    if (!report)
         return;
     DWORD tid = GetCurrentThreadId();
     if (l->RecordTid == 0) {

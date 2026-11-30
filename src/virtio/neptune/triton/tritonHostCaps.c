@@ -17,38 +17,21 @@
 #include "triton_log.h"
 #include "tritonHostCaps.h"
 
-#include "npt_workaround.h"
+#include "tritonNeptune.h"
+#include "tritonNeptuneKm.h"
 #include <stdio.h>
 
 const char *
 tritonHostBackendName(UINT backend)
 {
     switch (backend) {
-    case NPT_HOST_BACKEND_D3DMETAL:     return "d3dmetal";
-    case NPT_HOST_BACKEND_DXMT:         return "dxmt";
-    case NPT_HOST_BACKEND_DXVK:         return "dxvk";
-    case NPT_HOST_BACKEND_VKD3D_PROTON: return "vkd3d-proton";
+    case TRITON_BACKEND_D3DMETAL:     return "d3dmetal";
+    case TRITON_BACKEND_DXMT:         return "dxmt";
+    case TRITON_BACKEND_DXVK:         return "dxvk";
+    case TRITON_BACKEND_VKD3D_PROTON: return "vkd3d-proton";
     default:                            return "unknown";
     }
 }
-
-/* Statically linked from npt_entry_d3d12.c / npt_entry_d3d11.c. */
-HRESULT
-npt_d3d12_create_device_internal(IUnknown *pAdapter,
-                                 D3D_FEATURE_LEVEL MinimumFeatureLevel,
-                                 REFIID riid,
-                                 void **ppDevice);
-HRESULT
-npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
-                                 D3D_DRIVER_TYPE DriverType,
-                                 HMODULE Software,
-                                 UINT Flags,
-                                 const D3D_FEATURE_LEVEL *pFeatureLevels,
-                                 UINT FeatureLevels,
-                                 UINT SDKVersion,
-                                 ID3D11Device **ppDevice,
-                                 D3D_FEATURE_LEVEL *pFeatureLevel,
-                                 ID3D11DeviceContext **ppImmediateContext);
 
 static double
 hc_elapsed_ms(const LARGE_INTEGER *t0)
@@ -65,7 +48,7 @@ BOOL
 tritonHostCaps12Snapshot(struct triton_host_caps12 *s, ID3D12Device14 **ppDev)
 {
     memset(s, 0, sizeof(*s));
-    s->backend = NPT_HOST_BACKEND_D3D12(npt_host_backend());
+    s->backend = triton_npt_backend(12);
     TR_LOG("caps[d3d12] host backend=%s", tritonHostBackendName(s->backend));
     *ppDev = NULL;
 
@@ -163,7 +146,7 @@ tritonHostCaps11Snapshot(struct triton_host_caps11 *s, ID3D11Device **ppDev,
                          ID3D11DeviceContext **ppCtx)
 {
     memset(s, 0, sizeof(*s));
-    s->backend = NPT_HOST_BACKEND_D3D11(npt_host_backend());
+    s->backend = triton_npt_backend(11);
     TR_LOG("caps[d3d11] host backend=%s", tritonHostBackendName(s->backend));
     *ppDev = NULL;
     *ppCtx = NULL;

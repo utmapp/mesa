@@ -18,35 +18,25 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "tritonNeptune.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define TRITON_SHARED_MAX_PLANES 4
 
-/* Host capset capability bits carried by triton_adapter_probe.caps_flags
- * (mirror of npt_common.h NPT_CAPSET_CAP_* -- Triton TUs cannot include
- * npt headers; tritonSharedBridge.c static_asserts the two copies
- * together).  A clear bit always means "not supported". */
-#define TRITON_HOSTCAP_D3D12                     (1u << 0)
-#define TRITON_HOSTCAP_TBDR                      (1u << 1)
-#define TRITON_HOSTCAP_EXTENDED_RESOURCE_SHARING (1u << 3)
-#define TRITON_HOSTCAP_MAP_DEFAULT_BUFFERS       (1u << 4)
-#define TRITON_HOSTCAP_SHADER_CACHE              (1u << 5)
-/* Host D3D12 backend consumes DXIL containers (SM 6.x) directly. */
-#define TRITON_HOSTCAP_DXIL                      (1u << 6)
-/* The host does target-independent rasterization by itself. */
-#define TRITON_HOSTCAP_D3D11_TIR                 (1u << 8)
 /* Adapter-scope capability probe for DDI version selection (mirror of
- * the transport's npt_adapter_probe; caps_flags carries NPT_CAPSET_CAP_*
- * bits).  Runs a one-shot D3DKMT probe on first call and latches the
+ * the transport's npt_adapter_probe; caps_flags carries the
+ * TRITON_HOSTCAP_* bits of tritonNeptune.h).  Runs a one-shot D3DKMT probe on first call and latches the
  * result process-wide. */
 struct triton_adapter_probe {
    bool viogpu;
    bool wddm2;
    bool host_ok;
    uint32_t caps_flags;
-   /* npt_host_backend(): NPT_HOST_BACKEND_D3D11() / _D3D12() of it. */
+   /* The back ends, D3D11's in the low byte and D3D12's in the next:
+    * triton_npt_backend() reads one. */
    uint32_t backend;
    /* NPT_DEBUG policy bits, resolved here so the Triton TUs need not
     * reach the npt env machinery. */

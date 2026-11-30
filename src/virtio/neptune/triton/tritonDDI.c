@@ -22,38 +22,7 @@
 #include "tritonPresent.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
-#include "npt_workaround.h"
-
-/* Statically linked from src/virtio/neptune/npt_entry_d3d11.c.  The
- * function pulls in the protocol-generated COM machinery internally;
- * declaring the extern here lets tritonCreateDevice call it without
- * dragging the protocol headers into Triton's SDK-flavoured include
- * graph. */
-extern HRESULT
-npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,
-                                 D3D_DRIVER_TYPE DriverType,
-                                 HMODULE Software,
-                                 UINT Flags,
-                                 const D3D_FEATURE_LEVEL *pFeatureLevels,
-                                 UINT FeatureLevels,
-                                 UINT SDKVersion,
-                                 ID3D11Device **ppDevice,
-                                 D3D_FEATURE_LEVEL *pFeatureLevel,
-                                 ID3D11DeviceContext **ppImmediateContext);
-
-/* The same, on a transport of its own that runs on the runtime's kernel
- * device.  *ppNptDevice is that transport's device. */
-struct npt_device;
-extern HRESULT
-npt_d3d11_create_device_ddi(const struct npt_wddm_runtime *rt,
-                            UINT Flags,
-                            const D3D_FEATURE_LEVEL *pFeatureLevels,
-                            UINT FeatureLevels,
-                            UINT SDKVersion,
-                            ID3D11Device **ppDevice,
-                            D3D_FEATURE_LEVEL *pFeatureLevel,
-                            ID3D11DeviceContext **ppImmediateContext,
-                            struct npt_device **ppNptDevice);
+#include "tritonNeptuneKm.h"
 
 /* WDDM 2.2 shader-cache-session stubs.  The runtime only drives these when
  * the driver requests a runtime cache (D3DWDDM2_2DDICAPS_SHADERCACHE,
@@ -411,8 +380,8 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * lives behind three entry points of its own, which a device whose
      * host does not ask for it never has: every WDDM 2 table begins as the
      * 2.0 one. */
-    p->waTirCoverage = (npt_host_workaround_flags() &
-                        NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR) != 0;
+    p->waTirCoverage = (triton_npt_workaround_flags() &
+                        TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR) != 0;
     if (p->waTirCoverage)
         tritonWaTirInstall(pArgs->pWDDM2_0DeviceFuncs);
     TR_LOG("CreateDevice: got Neptune device, requested level 0x%x, host level 0x%x",
@@ -694,8 +663,8 @@ static HRESULT APIENTRY tritonGetCaps(D3D10DDI_HADAPTER hAdapter,
         tritonSharedBridgeAdapterProbe(&tirProbe);
         const BOOL tir =
             (tirProbe.caps_flags & TRITON_HOSTCAP_D3D11_TIR) ||
-            (npt_host_workaround_flags() &
-             NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR);
+            (triton_npt_workaround_flags() &
+             TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR);
         if (hc->probed && hostFL > (UINT)D3D_FEATURE_LEVEL_11_0 && !tir)
             TRITON_CAP_FIXED("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel",
                              top, TRUE, hostFL, (UINT)D3D_FEATURE_LEVEL_11_0,

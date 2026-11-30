@@ -16,44 +16,8 @@
 #include "npt_env.h"
 #include "npt_common.h"
 #include "npt_wddm_node.h"
+#include "tritonNeptuneKm.h"
 
-
-/* A batch of a hardware queue: the start commands and the gate as one
- * submission (FALSE on failure). */
-extern BOOL npt_d3d12_queue_gate_submit(UINT gate_ring, void *serial_queue,
-                                        void *start_fence,
-                                        UINT64 start_value, void *drain_fence,
-                                        UINT64 drain_value,
-                                        bool (*submit)(void *data,
-                                                       uint32_t ring_idx,
-                                                       const void *cmd,
-                                                       size_t size),
-                                        void *data);
-/* Arm a GPU-true gate on the queue's drain fence reaching `value`: `submit`
- * sends the fenced submission, the GATE_WAIT as its payload, on the ring it
- * is given (FALSE on failure). */
-extern BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring,
-                                   UINT64 value,
-                                   bool (*submit)(void *data,
-                                                  uint32_t ring_idx,
-                                                  const void *cmd,
-                                                  size_t size),
-                                   void *data);
-/* Return once the host has the object: a payload which names it does not
- * travel on its ring. */
-extern void npt_d3d12_fence_roundtrip(void *fence_wrapper);
-extern void npt_d3d12_queue_roundtrip(void *queue_wrapper);
-
-/* Ring identity + decode position for the tile-mapping edge below.  Declared
- * here for the same reason as the gate above: npt_com.h / npt_ring.h carry
- * the wire protocol's own DirectX type declarations, which collide with the
- * SDK d3d12.h this file needs. */
-struct npt_ring;
-extern struct npt_ring *npt_com_object_ring_seqno(void *self,
-                                                  UINT32 *out_seqno);
-extern void npt_ring_order_after_ring(struct npt_ring *ring,
-                                      const struct npt_ring *target,
-                                      UINT32 seqno);
 
 VOID APIENTRY t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice,
                                             D3D12DDI_HCOMMANDQUEUE hQueue);

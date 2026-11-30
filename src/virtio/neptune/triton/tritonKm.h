@@ -20,6 +20,7 @@
 
 #include "virtio/wddm/wddm_virtgpu.h"
 #include "npt_wddm.h"
+#include "tritonNeptuneKm.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,13 +54,6 @@ void    tritonKmDestroy(TRITON_KM *km);
 /* Make an allocation the driver created resident (a blt-model present of an
  * allocation that is not removes the device). */
 void    tritonKmRequestResidency(TRITON_KM *km, D3DKMT_HANDLE hAllocation);
-
-/* npt_device.h (whose types collide with the SDK's): the transport device
- * behind a Neptune wrapper, referenced for the runtime device's lifetime. */
-struct npt_device;
-struct npt_device *npt_device_ref_of_wrapper(void *wrapper);
-void               npt_device_unref_runtime_destroyed(struct npt_device *dev);
-bool               npt_device_lost(struct npt_device *dev);
 
 /* The D3D11 description of a texture being exported as a shared blob. */
 typedef struct TRITON_KM_SHARED_DESC {

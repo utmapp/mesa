@@ -105,7 +105,7 @@ typedef struct TRITON_DEVICE {
     ID3D11VertexShader             *pBoundReconVS;
 
     /* Target-independent rasterization, for a host which asks for the
-     * coverage patch (NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR, latched in
+     * coverage patch (TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR, latched in
      * waTirCoverage when the device is created; tritonShader.c).  The bound
      * PS (weak, cleared from its destroy path), the bound rasterizer's
      * ForcedSampleCount, and the host PS the context last received, the
