@@ -10,6 +10,7 @@
 #include "npt_device.h"
 #ifndef NPT_CLIENT_NO_DXGI
 #include "npt_swapchain.h"
+#include "npt_ring.h"
 #endif
 
 #include "neptune-protocol/npt_protocol_guest_toplevel.h"
@@ -201,6 +202,8 @@ npt_d3d11_create_device_ddi(const struct npt_wddm_runtime *rt,
    npt_com_init();
    struct npt_device *dev = npt_device_create_ddi(rt, true);
    if (!dev) return NPT_E_FAIL;
+   /* A D3D10/11 driver's stream goes to the host when it is flushed. */
+   npt_ring_set_deferred(dev->ring);
 
    HRESULT hr = npt_d3d11_create_device_on(dev, NULL,
                                            D3D_DRIVER_TYPE_HARDWARE, Flags,

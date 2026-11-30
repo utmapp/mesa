@@ -267,6 +267,13 @@ struct npt_ring {
     * first or a parked host never wakes to make that progress. */
    bool notify_pending;
 
+   /* A deferred ring (npt_ring_set_deferred) stores its tail when the
+    * stream is flushed and not at every command: published is the
+    * position the host has been shown, which is cur on any other ring.
+    * Under lock. */
+   bool deferred;
+   uint32_t published;
+
    /* Bump allocator for per-call reply windows.  Each sync submission
     * carves a region and SET_REPLY_STREAMs it just before the command,
     * so concurrent sync calls don't fight over a fixed slot. */
@@ -395,11 +402,29 @@ void
 npt_ring_ensure_shmem_visible(struct npt_ring *ring,
                               struct npt_renderer_shmem *shmem);
 
-/* Yield-heavy poll until head is past seqno.  Returns the relax-
- * iteration count (sync-reply path feeds it to the profiler).
- * Callers may ignore the return value. */
-uint32_t
-npt_ring_wait_seqno(struct npt_ring *ring, uint32_t seqno);
+/* Returns when the host has read the ring as far as seqno, a position
+ * already recorded.  The stream is published that far first.  On a queued
+ * renderer the wait is in the kernel, on a submission the host answers
+ * when its head is there; otherwise, and when that submission cannot be
+ * made, the head is polled. */
+void
+npt_ring_sync_to(struct npt_ring *ring, uint32_t seqno);
+
+/* From now on the ring's tail is stored when something needs the host to
+ * have the stream -- npt_ring_flush, a command with a reply, a wait for
+ * the host, and every NPT_RING_PUBLISH_WATERMARK bytes recorded -- and
+ * not at every command.  Only on a queued renderer; a no-op elsewhere.
+ * What the host does with a command is then seen no earlier than the next
+ * of those, so everything which waits for the host outside the ring's own
+ * waits calls npt_ring_flush first. */
+void
+npt_ring_set_deferred(struct npt_ring *ring);
+
+/* Shows the host everything this thread has recorded on the ring, and
+ * wakes it if it may be parked.  Costs a lock on a ring which is not
+ * deferred. */
+void
+npt_ring_flush(struct npt_ring *ring);
 
 /* Non-blocking twin of npt_ring_wait_seqno: true once head is past
  * seqno (the host has run everything submitted before it). */

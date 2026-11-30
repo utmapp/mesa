@@ -303,12 +303,32 @@ npt_d3d_map_ring_fini(struct npt_d3d_map_ring *r)
    }
    struct npt_renderer *rndr = r->com->base.device->renderer;
 
-   /* No pending_seqno wait: a Map's slot choice is the only consumer and
-    * the ring is going away.  Host-side ordering is covered by COM_RELEASE
-    * (queued in npt_com_destroy before this fini runs). */
+   /* The host finds a slot's memory by its resource id when it decodes
+    * the Unmap which names it, so the memory stays until the host has read
+    * that far: the ring may not have been shown to it yet.  The release of
+    * the object itself is ordered by COM_RELEASE (queued in npt_com_destroy
+    * before this fini runs).  Nothing can be waited for once the runtime
+    * device is gone, and nothing is decoded any more then.  One wait per
+    * ring, for the furthest of its slots: the others are then passed. */
+   struct npt_ring *const dev_ring = r->com->base.device->ring;
    for (uint32_t i = 0; i < r->active_count; i++) {
-      if (r->slots[i].shmem)
-         shmem_reaper_unref(rndr, r->slots[i].shmem);
+      struct npt_d3d_map_slot *s = &r->slots[i];
+      if (!s->shmem)
+         continue;
+      if (s->in_flight && !npt_renderer_runtime_gone(rndr)) {
+         struct npt_ring *ring = s->pending_ring ? s->pending_ring : dev_ring;
+         uint32_t seqno = s->pending_seqno;
+         for (uint32_t j = i + 1; j < r->active_count; j++) {
+            const struct npt_d3d_map_slot *t = &r->slots[j];
+            if (t->shmem && t->in_flight &&
+                (t->pending_ring ? t->pending_ring : dev_ring) == ring &&
+                (int32_t)(t->pending_seqno - seqno) > 0)
+               seqno = t->pending_seqno;
+         }
+         if (ring)
+            npt_ring_sync_to(ring, seqno);
+      }
+      shmem_reaper_unref(rndr, s->shmem);
    }
    free(r->slots);
    r->slots = NULL;
@@ -333,8 +353,8 @@ wait_slot_locked(struct npt_d3d_map_ring *r, uint32_t slot)
    struct npt_ring *const pending_ring = s->pending_ring;
    const uint32_t seqno = s->pending_seqno;
    mtx_unlock(&r->lock);
-   npt_ring_wait_seqno(pending_ring ? pending_ring
-                                    : r->com->base.device->ring, seqno);
+   npt_ring_sync_to(pending_ring ? pending_ring
+                                 : r->com->base.device->ring, seqno);
    mtx_lock(&r->lock);
    /* Another Unmap may have resubmitted the slot meanwhile. */
    if (s->in_flight && s->pending_seqno == seqno &&

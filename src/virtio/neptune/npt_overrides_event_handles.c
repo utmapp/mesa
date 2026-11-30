@@ -120,8 +120,13 @@ dev1_SetEventOnMultipleFenceCompletion_override(
             pFenceValues, NumFences, Flags, event_token_handle(token));
       }
    }
+   /* The fences move when the host has run what was recorded, as in
+    * npt_event_block_until_value; a removed device's waits end. */
+   npt_ring_flush(dev->ring);
    uint32_t slices = 0;
    while (!fences_reached(ppFences, pFenceValues, NumFences, Flags)) {
+      if (npt_device_lost(dev))
+         return (HRESULT)0x887A0005L; /* DXGI_ERROR_DEVICE_REMOVED */
       if (ev)
          WaitForSingleObject(ev, EVENT_MULTI_SLICE_MS);
       else
@@ -171,6 +176,7 @@ ctx3_Flush1_override(void *self, D3D11_CONTEXT_TYPE ContextType, HANDLE hEvent)
          npt_async_ID3D11DeviceContext3_Flush1(npt_com_self_ring(self),
                                                npt_com_self_id(self),
                                                ContextType, NULL);
+         npt_ring_flush(npt_com_self_device(self)->ring);
          SetEvent(hEvent);
          return;
       }
@@ -179,6 +185,7 @@ ctx3_Flush1_override(void *self, D3D11_CONTEXT_TYPE ContextType, HANDLE hEvent)
       token ? npt_event_call_ring(self) : npt_com_self_ring(self),
       npt_com_self_id(self), ContextType,
       token ? event_token_handle(token) : NULL);
+   npt_ring_flush(npt_com_self_device(self)->ring);
 }
 
 void

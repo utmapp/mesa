@@ -221,6 +221,9 @@ fence_SetEventOnCompletion_override(void *self, UINT64 Value, HANDLE hEvent)
    npt_async_ID3D11Fence_SetEventOnCompletion(
       npt_device_method_ring(dev), npt_com_self_id(self), Value,
       (HANDLE)(uintptr_t)token);
+   /* The event is signalled when the host has run this and the Signal it
+    * waits for. */
+   npt_ring_flush(dev->ring);
    return NPT_S_OK;
 }
 
@@ -289,6 +292,9 @@ npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
    struct npt_device *dev = npt_com_self_device(fence_wrapper);
    uint32_t sync = 0;
    uint64_t sync_value = 0;
+   /* The gate is answered when the host has run the Signal of value. */
+   if (dev)
+      npt_ring_flush(dev->ring);
    if (!dev ||
        !npt_event_d3d11_gate(dev, fence_wrapper, value,
                              (const uint32_t *)primaries, primary_count,

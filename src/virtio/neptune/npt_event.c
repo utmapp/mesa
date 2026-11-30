@@ -243,6 +243,8 @@ npt_event_block_until_value(struct npt_device *dev,
       if (token)
          ops->arm(self, value, token);
    }
+   /* The value moves when the host has run what was recorded. */
+   npt_ring_flush(dev->ring);
 
    uint32_t slices = 0;
    while (!ops->reached(self, value)) {

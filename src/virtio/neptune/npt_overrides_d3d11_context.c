@@ -694,8 +694,19 @@ ctx_GetData_override(void *self, ID3D11Asynchronous *pAsync, void *pData,
       npt_async_ID3D11DeviceContext_GetData(npt_com_self_ring(self),
                                             npt_com_self_id(self), pAsync,
                                             pData, DataSize, GetDataFlags);
+      /* The flush GetData owes: the host is shown the stream, the query's
+       * End with it. */
+      npt_ring_flush(npt_com_self_device(self)->ring);
    }
    return NPT_S_FALSE;
+}
+
+/* Flush is what shows a deferred ring's stream to the host. */
+static void NPT_STDMETHODCALLTYPE
+ctx_Flush_override(void *self)
+{
+   npt_id3d11devicecontext_default_Flush(self);
+   npt_ring_flush(npt_com_self_device(self)->ring);
 }
 
 /* CopyFlags hints (DISCARD, NO_OVERWRITE) are advisory in the host
@@ -723,6 +734,7 @@ npt_overrides_d3d11_context_init(void)
                                                ctx_UpdateSubresource1_override);
    NPT_REGISTER_OVERRIDE(id3d11devicecontext, End,     ctx_End_override);
    NPT_REGISTER_OVERRIDE(id3d11devicecontext, GetData, ctx_GetData_override);
+   NPT_REGISTER_OVERRIDE(id3d11devicecontext, Flush, ctx_Flush_override);
 
    npt_com_register_family(context_tiers,
                            sizeof(struct npt_d3d11_context_aux),

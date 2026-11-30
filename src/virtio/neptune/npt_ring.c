@@ -292,8 +292,22 @@ npt_ring_tick_hz(void)
    return hz;
 }
 
+/* A deferred ring shows the host its stream at least this often, so that
+ * the host decodes a long stream while the rest of it is recorded. */
+#define NPT_RING_PUBLISH_WATERMARK (256u * 1024u)
+
 static void
 npt_ring_request_notify_locked(struct npt_ring *ring);
+
+/* Caller holds ring->lock, after recording.  Whether the tail is to be
+ * stored now: always, unless the ring is deferred and has recorded less
+ * than the watermark since the host was last shown it. */
+static inline bool
+npt_ring_publish_due(const struct npt_ring *ring)
+{
+   return !ring->deferred ||
+          ring->cur - ring->published >= NPT_RING_PUBLISH_WATERMARK;
+}
 
 /* Caller holds ring->lock, after publishing the tail.  The host parks only
  * after the ring's idle timeout without work, and it saw this ring's
@@ -308,6 +322,25 @@ npt_ring_doorbell_locked(struct npt_ring *ring)
    if (now - ring->doorbell_last_submit >= ring->doorbell_idle_ticks)
       npt_ring_request_notify_locked(ring);
    ring->doorbell_last_submit = now;
+}
+
+/* Caller holds ring->lock.  Shows the host everything recorded.  kick:
+ * ring the doorbell if the host may be parked.  A caller which hands the
+ * host a submission of this ring next passes false: that wakes the ring's
+ * thread, and it reads the tail then. */
+static void
+npt_ring_publish_locked(struct npt_ring *ring, bool kick)
+{
+   if (ring->published == ring->cur ||
+       (ring->renderer && npt_renderer_runtime_gone(ring->renderer)))
+      return;
+   npt_ring_store_tail(ring);
+   ring->published = ring->cur;
+   npt_profile_record_publish(&ring->profile);
+   if (kick)
+      npt_ring_doorbell_locked(ring);
+   else
+      ring->doorbell_last_submit = npt_ring_ticks();
 }
 
 /* Caller holds ring->lock.  Defer the doorbell to unlock: the escape
@@ -657,6 +690,9 @@ npt_ring_stages_destroy(struct npt_ring *ring)
    mtx_destroy(&ring->stages_mutex);
 }
 
+static void
+npt_ring_sync_to_locked(struct npt_ring *ring, uint32_t seqno);
+
 static bool
 npt_ring_wait_space(struct npt_ring *ring, uint32_t size)
 {
@@ -670,8 +706,9 @@ npt_ring_wait_space(struct npt_ring *ring, uint32_t size)
    if (likely(npt_ring_has_space(ring, size)))
       return true;
 
-   /* Full ring + parked host can only converge if the host wakes. */
-   npt_ring_flush_notify_locked(ring);
+   /* A full ring converges only if the host has all of it and is awake:
+    * wait for the head to be where there is room. */
+   npt_ring_sync_to_locked(ring, ring->cur + size - ring->buffer_size);
 
    /* Wait with adaptive backoff -- raw thrd_yield burns CPU when the
     * host falls behind. */
@@ -729,7 +766,12 @@ npt_ring_submit_locked(struct npt_ring *ring,
    if (!npt_ring_wait_space(ring, size))
       return false;
    npt_ring_write_buffer(ring, data, size);
-   npt_ring_store_tail(ring);
+   const bool publish = npt_ring_publish_due(ring);
+   if (publish) {
+      npt_ring_store_tail(ring);
+      ring->published = ring->cur;
+      npt_profile_record_publish(&ring->profile);
+   }
 
    const uint32_t status = npt_ring_load_status(ring);
    if (unlikely(status & NPT_RING_STATUS_FATAL_BIT)) {
@@ -741,7 +783,8 @@ npt_ring_submit_locked(struct npt_ring *ring,
       return false;
    }
 
-   npt_ring_doorbell_locked(ring);
+   if (publish)
+      npt_ring_doorbell_locked(ring);
 
    return true;
 }
@@ -1000,7 +1043,7 @@ npt_ring_seqno_passed(const struct npt_ring *ring, uint32_t seqno)
    return npt_ring_seqno_status(ring, seqno);
 }
 
-uint32_t
+static uint32_t
 npt_ring_wait_seqno(struct npt_ring *ring, uint32_t seqno)
 {
    /* Each yield is a kernel scheduler slice for virtio-gpu page
@@ -1028,13 +1071,97 @@ npt_ring_wait_seqno(struct npt_ring *ring, uint32_t seqno)
    return iter;
 }
 
+/* Caller holds ring->lock.  Shows the host the stream and, on a queued
+ * renderer, hands it a submission it answers when its head is at seqno;
+ * true with that submission's id.  False: the doorbell is owed instead
+ * (it is requested here) and the head is to be polled. */
+static bool
+npt_ring_sync_submit_locked(struct npt_ring *ring, uint32_t seqno,
+                            uint64_t *out_id)
+{
+   if (ring->renderer && npt_renderer_queued(ring->renderer)) {
+      npt_ring_publish_locked(ring, false);
+
+      struct npt_cmd_submit_ring cmd;
+      memset(&cmd, 0, sizeof(cmd));
+      cmd.header.cmd_type =
+         NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_RING,
+                                NPT_TRANSPORT_RING_SUBMIT);
+      cmd.header.cmd_size = sizeof(cmd);
+      cmd.ring_id = ring->id;
+      cmd.seqno = seqno;
+      cmd.ring_idx = NPT_RING_TIMELINE_ASYNC;
+      if (npt_renderer_submit_ring(ring->renderer, NPT_RING_SUBMIT_ASYNC,
+                                   &cmd, sizeof(cmd), NULL, 0, out_id)) {
+         npt_profile_record_sync_to(&ring->profile);
+         return true;
+      }
+      /* Not handed over: the host hears of the tail by the doorbell. */
+      npt_ring_request_notify_locked(ring);
+      return false;
+   }
+   npt_ring_publish_locked(ring, true);
+   return false;
+}
+
+/* Caller holds ring->lock, and keeps it: nothing else is recorded while
+ * the host catches up. */
+static void
+npt_ring_sync_to_locked(struct npt_ring *ring, uint32_t seqno)
+{
+   if (npt_ring_seqno_status(ring, seqno))
+      return;
+   uint64_t id = 0;
+   const bool submitted = npt_ring_sync_submit_locked(ring, seqno, &id);
+   npt_ring_flush_notify_locked(ring);
+   if (submitted)
+      npt_renderer_ring_wait(ring->renderer, NPT_RING_SUBMIT_ASYNC, id);
+   /* The answer says the head was there; this also ends on a ring or a
+    * renderer which is lost. */
+   npt_ring_wait_seqno(ring, seqno);
+}
+
+void
+npt_ring_sync_to(struct npt_ring *ring, uint32_t seqno)
+{
+   if (npt_ring_seqno_status(ring, seqno))
+      return;
+   uint64_t id = 0;
+   npt_ring_lock_acquire(&ring->lock);
+   const bool submitted = npt_ring_sync_submit_locked(ring, seqno, &id);
+   npt_ring_unlock_and_notify(ring);
+   if (submitted)
+      npt_renderer_ring_wait(ring->renderer, NPT_RING_SUBMIT_ASYNC, id);
+   npt_ring_wait_seqno(ring, seqno);
+}
+
+void
+npt_ring_set_deferred(struct npt_ring *ring)
+{
+   if (!ring || !ring->renderer || !npt_renderer_queued(ring->renderer))
+      return;
+   npt_ring_lock_acquire(&ring->lock);
+   ring->deferred = true;
+   npt_ring_lock_release(&ring->lock);
+}
+
+void
+npt_ring_flush(struct npt_ring *ring)
+{
+   if (!ring)
+      return;
+   npt_ring_stage_flush_self(ring);
+   npt_ring_lock_acquire(&ring->lock);
+   npt_ring_publish_locked(ring, true);
+   npt_ring_unlock_and_notify(ring);
+}
+
 /* Wait for the host to consume past the last EXECUTE on this ring
  * (i.e. done reading upload_shmem).  Caller holds ring->lock. */
 static void
 npt_ring_wait_upload_drained_locked(struct npt_ring *ring)
 {
-   npt_ring_flush_notify_locked(ring);
-   npt_ring_wait_seqno(ring, ring->upload_horizon_seqno);
+   npt_ring_sync_to_locked(ring, ring->upload_horizon_seqno);
 }
 
 /* Caller holds ring->lock.  *out_fresh = a new upload_shmem was
@@ -1229,7 +1356,12 @@ npt_ring_submit_locked_split(struct npt_ring *ring,
    if (payload_size)
       npt_ring_write_buffer_at(ring, cur + header_size, payload, payload_size);
    ring->cur = cur + total;
-   npt_ring_store_tail(ring);
+   const bool publish = npt_ring_publish_due(ring);
+   if (publish) {
+      npt_ring_store_tail(ring);
+      ring->published = ring->cur;
+      npt_profile_record_publish(&ring->profile);
+   }
 
    const uint32_t status = npt_ring_load_status(ring);
    if (unlikely(status & NPT_RING_STATUS_FATAL_BIT)) {
@@ -1240,7 +1372,8 @@ npt_ring_submit_locked_split(struct npt_ring *ring,
               ring->cur, (int)ring->is_tls_ring);
       return false;
    }
-   npt_ring_doorbell_locked(ring);
+   if (publish)
+      npt_ring_doorbell_locked(ring);
    return true;
 }
 
@@ -1437,6 +1570,9 @@ npt_ring_submit_command_queued(struct npt_ring *ring,
        * the queue are taken together, so the host is handed the ring's
        * submissions in the order of their positions. */
       npt_ring_lock_acquire(&ring->lock);
+      /* The command runs when the host has read the ring to here, so the
+       * ring is shown to it that far; the submission wakes it. */
+      npt_ring_publish_locked(ring, false);
       cmd.seqno = ring->cur;
       memcpy(buf, &cmd, sizeof(cmd));
       ok = npt_renderer_submit_ring(ring->renderer, NPT_RING_SUBMIT_SYNC, buf,
@@ -1674,6 +1810,7 @@ npt_ring_create(struct npt_device *device,
    ring->buffer_size = layout->buffer_size;
    ring->buffer_mask = layout->buffer_size - 1;
    ring->cur = 0;
+   ring->published = 0;
    ring->direct_size = layout->buffer_size >> NPT_RING_DIRECT_ORDER;
    assert(ring->direct_size);
 
@@ -1753,6 +1890,17 @@ npt_ring_destroy(struct npt_ring *ring)
    /* First: a thread flushing its stage at exit writes into the ring
     * buffer, which must still be mapped then. */
    npt_ring_stages_destroy(ring);
+
+   /* What was recorded and never flushed -- the releases of a device
+    * going away -- is shown to the host, which at DESTROY_RING decodes the
+    * ring up to the tail published before it, for a bounded time; the
+    * objects of what it does not reach go with the context.  It is not
+    * waited for here: a ring parked on a wait nothing will end (a queue
+    * waiting for a fence of a device which is gone) would hold this
+    * teardown forever. */
+   npt_ring_lock_acquire(&ring->lock);
+   npt_ring_publish_locked(ring, true);
+   npt_ring_unlock_and_notify(ring);
 
    /*
     * DESTROY_RING is synchronous via the renderer (not the ring) so
