@@ -270,26 +270,18 @@ t12GetPresentPrivateDriverDataSize(D3D12DDI_HDEVICE hDevice,
 
 /* ---------- list-table pfnPresent ---------- */
 
-/* Wait until the drain fence reaches v, polling its completed value on the
- * queue's high-resolution 1 ms slices (Sleep(1) quantizes to the process
- * timer resolution); this is only the fallback where no gate can be had.
- * Returns FALSE when the deadline passes first. */
-static BOOL
-t12PollDrain(PTRITON12_QUEUE q, UINT64 v, DWORD timeoutMs)
+/* A frame which cannot be queued behind a gate is not shown: the gate
+ * fails only when the host or the kernel device is gone, so the device is
+ * lost and the runtime told. */
+static void
+t12PresentUngated(PTRITON12_QUEUE q, const char *what)
 {
-    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
-    while (ID3D12Fence_GetCompletedValue(q->km.pDrainFence) < v) {
-        if (GetTickCount64() >= deadline)
-            return FALSE;
-        LARGE_INTEGER due;
-        due.QuadPart = -10000;   /* 1 ms, relative */
-        if (q->km.hPresentPaceTimer &&
-            SetWaitableTimer(q->km.hPresentPaceTimer, &due, 0, NULL, NULL, FALSE))
-            WaitForSingleObject(q->km.hPresentPaceTimer, 5);
-        else
-            Sleep(1);
-    }
-    return TRUE;
+    PTRITON12_DEVICE p = q->core.pDev;
+    npt_log("present: no gate for the %s; the device is lost", what);
+    if (!p)
+        return;
+    npt_device_set_lost(p->km.pNptDevice);
+    triton12ReportLost(p);
 }
 
 /* Fill src's companion from its frame.  A single-sample source is copied
@@ -328,6 +320,9 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
     ID3D12GraphicsCommandList10_ResourceBarrier(list, 2, b);
 }
 
+/* How long a present waits for a companion copy's allocator. */
+#define TRITON12_COPY_WAIT_MS 5000
+
 /* ---------- companion present copy ----------
  *
  * Companion-backed back buffers (tritonResourceKm12.c) render into a NATIVE
@@ -352,9 +347,10 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
  * and stays there.  The host accepts exactly this shape (native
  * optimally-tiled source, substituted linear dest, no barriers).
  *
- * Failure policy: any failure skips the copy for this frame -- the
- * compositor shows the previous frame's companion contents, which beats
- * tearing down the present.  A rig build failure latches CopyRigDead. */
+ * Failure policy: a failure to make or reset the list skips the copy for
+ * this frame -- the compositor shows the previous frame's companion
+ * contents, which beats tearing down the present.  A rig build failure
+ * latches CopyRigDead. */
 static void
 t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
 {
@@ -363,50 +359,95 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
     if (q->km.CopyRigDead || !p || !p->core.pDev)
         return;
 
-    if (!q->km.pCopyList) {
-        for (i = 0; i < TRITON12_COPY_RING; i++) {
-            if (FAILED(ID3D12Device14_CreateCommandAllocator(
-                    p->core.pDev, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                    &IID_ID3D12CommandAllocator,
-                    (void **)&q->km.pCopyAlloc[i])))
-                break;
+    /* An allocator whose list the GPU has finished: the drain value
+     * stamped at its last use has completed (the fence's completed value is
+     * read from shared memory, no call to the host).  One still in flight
+     * cannot be reset -- that would pull the commands out from under the
+     * GPU.  A present which returns with its copy in flight is the normal
+     * case, so while there is room another is made.  Past
+     * TRITON12_COPY_ALLOCS the present waits for the oldest copy: a queue
+     * which runs that far ahead of a slow host (a long shader compile) is
+     * paced, not lost.  The device's loss ends the wait early; a host which
+     * has completed nothing for TRITON12_COPY_WAIT_MS skips the copy, as a
+     * present does when it cannot make an allocator, rather than hold the
+     * application's present forever. */
+    UINT idx = TRITON12_COPY_ALLOCS;
+    const UINT64 done = q->km.pDrainFence
+                            ? ID3D12Fence_GetCompletedValue(q->km.pDrainFence) : 0;
+    for (i = 0; i < q->km.CopyAllocCount; i++) {
+        if (q->km.CopyAllocValue[i] <= done) {
+            idx = i;
+            break;
         }
-        if (i == TRITON12_COPY_RING &&
-            SUCCEEDED(ID3D12Device14_CreateCommandList(
+    }
+    if (idx == TRITON12_COPY_ALLOCS &&
+        q->km.CopyAllocCount == TRITON12_COPY_ALLOCS) {
+        UINT64 oldest = UINT64_MAX;
+        for (i = 0; i < TRITON12_COPY_ALLOCS; i++) {
+            if (q->km.CopyAllocValue[i] < oldest) {
+                oldest = q->km.CopyAllocValue[i];
+                idx = i;
+            }
+        }
+        /* UINT64_MAX: copies which were never submitted, which nothing
+         * completes. */
+        if (oldest == UINT64_MAX || !q->km.pDrainFence) {
+            TR_LOG("12.CompanionCopy: no allocator can complete; skipping copy");
+            return;
+        }
+        ULONGLONG deadline = 0;
+        for (UINT spins = 0;
+             ID3D12Fence_GetCompletedValue(q->km.pDrainFence) < oldest; ++spins) {
+            if (npt_device_lost(p->km.pNptDevice)) {
+                t12PresentUngated(q, "companion copy");
+                return;
+            }
+            if (spins < 64) {
+                SwitchToThread();
+                continue;
+            }
+            const ULONGLONG now = GetTickCount64();
+            if (!deadline) {
+                deadline = now + TRITON12_COPY_WAIT_MS;
+            } else if (now >= deadline) {
+                static LONG once;
+                if (!InterlockedExchange(&once, 1))
+                    npt_log("companion copy: the host completed no copy in "
+                            "%u ms; the present goes without one",
+                            (unsigned)TRITON12_COPY_WAIT_MS);
+                return;
+            }
+            Sleep(1);
+        }
+    }
+    if (idx == TRITON12_COPY_ALLOCS) {
+        idx = q->km.CopyAllocCount;
+        if (FAILED(ID3D12Device14_CreateCommandAllocator(
+                p->core.pDev, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &IID_ID3D12CommandAllocator, (void **)&q->km.pCopyAlloc[idx])) ||
+            !q->km.pCopyAlloc[idx]) {
+            q->km.pCopyAlloc[idx] = NULL;
+            TR_LOG("12.CompanionCopy: allocator create FAILED; skipping copy");
+            return;
+        }
+        q->km.CopyAllocValue[idx] = 0;
+        q->km.CopyAllocCount++;
+    }
+
+    if (!q->km.pCopyList) {
+        if (SUCCEEDED(ID3D12Device14_CreateCommandList(
                 p->core.pDev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                q->km.pCopyAlloc[0], NULL, &IID_ID3D12GraphicsCommandList10,
-                (void **)&q->km.pCopyList)))
+                q->km.pCopyAlloc[idx], NULL, &IID_ID3D12GraphicsCommandList10,
+                (void **)&q->km.pCopyList)) && q->km.pCopyList)
             ID3D12GraphicsCommandList10_Close(q->km.pCopyList);
         if (!q->km.pCopyList) {
-            for (i = 0; i < TRITON12_COPY_RING; i++) {
-                if (q->km.pCopyAlloc[i]) {
-                    ID3D12CommandAllocator_Release(q->km.pCopyAlloc[i]);
-                    q->km.pCopyAlloc[i] = NULL;
-                }
-            }
             q->km.CopyRigDead = TRUE;
             TR_LOG("12.CompanionCopy: rig build FAILED; presents on this "
                    "queue will show stale companions");
             npt_log("companion-copy rig build FAILED (queue %p)", (void *)q);
             return;
         }
-        TR_LOG("12.CompanionCopy: rig built (ring=%d)", TRITON12_COPY_RING);
-    }
-
-    /* Reuse gate: the drain value stamped at this allocator's last use
-     * must have completed, or its list is still in flight and Reset would
-     * pull the commands out from under the GPU.  With a ring of 4 and the
-     * present pacing depth this is virtually never waited on. */
-    const UINT idx = q->km.CopyIdx++ % TRITON12_COPY_RING;
-    if (q->km.pDrainFence && q->km.CopyAllocValue[idx] &&
-        !t12PollDrain(q, q->km.CopyAllocValue[idx], 1000)) {
-        TR_LOG("12.CompanionCopy: allocator %u still in flight "
-               "after 1s; skipping copy this frame", idx);
-        npt_log("companion-copy allocator %u STUCK 1s (v=%llu done=%llu)",
-                idx, (unsigned long long)q->km.CopyAllocValue[idx],
-                (unsigned long long)
-                    ID3D12Fence_GetCompletedValue(q->km.pDrainFence));
-        return;
+        TR_LOG("12.CompanionCopy: rig built");
     }
 
     if (FAILED(ID3D12CommandAllocator_Reset(q->km.pCopyAlloc[idx])) ||
@@ -426,14 +467,16 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
         const UINT64 start = triton12HwQueueBatchBegin(q);
         ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
         const UINT64 v = triton12HwQueueBatchEnd(q, start);
-        if (v)
-            q->km.CopyAllocValue[idx] = v;
+        /* No value: the batch could not be submitted, which loses the
+         * device; the allocator is then never reused. */
+        q->km.CopyAllocValue[idx] = v ? v : UINT64_MAX;
         return;
     }
     ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
     /* Stamp the allocator with its own drain value so the reuse gate above
      * has something to key on.  This signal also floors the present arm's
      * value: the arm increments past it, keeping values monotonic. */
+    q->km.CopyAllocValue[idx] = UINT64_MAX;
     if (q->km.pDrainFence) {
         UINT64 v;
         if (SUCCEEDED(t12DrainSignal(q, &v)))
@@ -533,8 +576,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      * independent flip, so the flip copy below is a live path.  A flip
      * whose open list carries the frame's writes (a D3D11On12 swapchain
      * records its clear, update and draw there) would show the previous
-     * frame; the presents seen so far from D3D9On12, D3D11On12 and native
-     * D3D12 have all been blts. */
+     * frame. */
     const BOOL blt = pArgs->Flags.Blt ? TRUE : FALSE;
     if (src && src->km.pCompanion && src->core.pResource) {
         if (blt && l && l->pList && !l->AwaitingReset) {
@@ -542,19 +584,13 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
             pOut->AddedGpuWork = TRUE;
         } else if (q->core.pQueue) {
             t12PresentCompanionCopy(q, src);
-            /* A blt present's copy went to the host queue directly, past
-             * the gate ExecuteCommandLists would have submitted behind it;
-             * submit that gate here so the kernel present waits for it.
-             * Without a gate nothing parks the kernel present, so wait on
-             * the CPU for the drain value already signalled behind the copy
-             * instead. */
-            if (blt && !triton12QueueGate(q) && q->km.pDrainFence &&
-                !t12PollDrain(q, t12Load64(&q->km.DrainVisible), 1000))
-                npt_log("present: blt copy not done after 1s (v=%llu "
-                        "done=%llu); presenting anyway",
-                        (unsigned long long)t12Load64(&q->km.DrainVisible),
-                        (unsigned long long)
-                            ID3D12Fence_GetCompletedValue(q->km.pDrainFence));
+            /* A blt present's copy went to the host queue directly.  On a
+             * hardware queue it went as a batch, which is a submission with
+             * its own gate, and the kernel present is queued behind that.
+             * Without one the gate ExecuteCommandLists would have submitted
+             * behind it is submitted here. */
+            if (blt && !q->km.HasHwQueue && !triton12QueueGate(q))
+                t12PresentUngated(q, "blt copy");
         }
     }
 
@@ -566,20 +602,15 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      * present, and that ExecuteCommandLists submits a gate behind which
      * the present is queued.
      *
-     * A flip present gets a gate of its own now, so that the scheduler
+     * A flip present gets a gate of its own, so that the scheduler
      * holds the flip, and the frame-ready signal DWM acts on for a
      * composited window, until the GPU has finished what this queue was
-     * given.  This thread does not wait.  Only where the gate cannot be had
-     * does it wait here for the drain value, with a bound, so that a lost
-     * completion is a late frame and not a hung present. */
+     * given.  This thread does not wait for it, here or anywhere else in a
+     * present; the one wait in a present is for a companion copy's
+     * allocator, and it is bounded (t12PresentCompanionCopy). */
     if (!blt && q->core.pQueue && q->km.pDrainFence) {
-        if (!triton12QueueGate(q) &&
-            !t12PollDrain(q, t12Load64(&q->km.DrainVisible), 1000))
-            npt_log("present: flip frame not done after 1s (v=%llu "
-                    "done=%llu); presenting anyway",
-                    (unsigned long long)t12Load64(&q->km.DrainVisible),
-                    (unsigned long long)
-                        ID3D12Fence_GetCompletedValue(q->km.pDrainFence));
+        if (!triton12QueueGate(q))
+            t12PresentUngated(q, "flip");
     }
     if (n <= 8 || (n & 255) == 0)
         TR_LOG("12.Present #%ld: src=0x%x dst=0x%x ctx=%p surfaces=%u "

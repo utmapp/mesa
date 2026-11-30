@@ -240,16 +240,6 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     npt_d3d12_fence_roundtrip(q->km.pDrainFence);
     if (q->km.HasHwQueue)
         npt_d3d12_fence_roundtrip(q->km.pStartFence);
-    /* 1 ms slice timer for the present wait's value poll (see triton12.h).
-     * Not fatal: without it the wait falls back to the event wake plus the
-     * process timer resolution. */
-    q->km.hPresentPaceTimer = CreateWaitableTimerExW(NULL, NULL,
-                                                  CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                                  TIMER_ALL_ACCESS);
-    if (!q->km.hPresentPaceTimer)
-        TR_LOG("12.CreateCommandQueue: high-res pace timer create FAILED %lu "
-               "(present wait at event/timer-resolution granularity)",
-               (unsigned long)GetLastError());
 
     /* Join the device's queue registry so later ECLs on OTHER queues can order
      * themselves behind this one (t12OrderAgainstSiblings).  Not fatal if the
@@ -354,7 +344,7 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
         ID3D12GraphicsCommandList10_Release(q->km.pCopyList);
         q->km.pCopyList = NULL;
     }
-    for (UINT ci = 0; ci < TRITON12_COPY_RING; ci++) {
+    for (UINT ci = 0; ci < TRITON12_COPY_ALLOCS; ci++) {
         if (q->km.pCopyAlloc[ci]) {
             ID3D12CommandAllocator_Release(q->km.pCopyAlloc[ci]);
             q->km.pCopyAlloc[ci] = NULL;
@@ -371,10 +361,6 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
     if (q->core.pQueue) {
         ID3D12CommandQueue_Release(q->core.pQueue);
         q->core.pQueue = NULL;
-    }
-    if (q->km.hPresentPaceTimer) {
-        CloseHandle(q->km.hPresentPaceTimer);
-        q->km.hPresentPaceTimer = NULL;
     }
 }
 

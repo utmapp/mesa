@@ -270,15 +270,6 @@ typedef struct TRITON12_QUEUE_KM {
      * actually sent: a Wait on a value whose Signal is not yet in the
      * ring is never resolved by the host's in-order submission. */
     UINT64                       DrainVisible;
-    /* High-resolution 1 ms slice timer for the present wait.  The drain
-     * fence's completed value is published through its feedback slot on a
-     * ~100 us host cadence -- a faster path than the KMD completion event
-     * (SEOC -> host eventfd -> sync worker -> virtio -> DPC -> waiter pool,
-     * a multiple-ms floor on the D3D11 side) -- so t12Present polls the
-     * value on 1 ms slices with the event as only a wake hint.  A
-     * HIGH_RESOLUTION waitable timer, not a Wait timeout: timeouts quantize
-     * to the process timer resolution (15.6 ms unless the app raised it). */
-    HANDLE                       hPresentPaceTimer;
     /* Slot in pDev->Queues, and the highest drain value this queue has already
      * ordered itself behind for each sibling slot.  Keeping the high-water
      * mark stops us re-emitting a Wait for work we are already ordered after,
@@ -287,17 +278,18 @@ typedef struct TRITON12_QUEUE_KM {
     UINT                         Slot;
     UINT64                       XQueueSeen[TRITON12_MAX_QUEUES];
     /* Present-copy rig (companion resources, tritonPresent12.c): one list
-     * re-recorded against a small allocator ring.  A ring rather than one
-     * allocator because a KMD-gated present returns with its copy still
-     * in flight; CopyAllocValue[i] is the drain-fence value whose
-     * completion proves allocator i's list has executed and it is safe to
-     * Reset.  Built lazily at the first companion present; presents on a
-     * queue are runtime-serialised, so no lock. */
-#define TRITON12_COPY_RING 4
-    ID3D12CommandAllocator      *pCopyAlloc[TRITON12_COPY_RING];
-    UINT64                       CopyAllocValue[TRITON12_COPY_RING];
+     * re-recorded against one of a few allocators.  More than one because
+     * a present returns with its copy still in flight; CopyAllocValue[i]
+     * is the drain-fence value whose completion proves allocator i's list
+     * has executed and it is safe to Reset (UINT64_MAX: never).  An
+     * allocator is made when none is free, up to TRITON12_COPY_ALLOCS;
+     * past that a present waits for the oldest.  Presents on a queue are
+     * runtime-serialised, so no lock. */
+#define TRITON12_COPY_ALLOCS 32
+    ID3D12CommandAllocator      *pCopyAlloc[TRITON12_COPY_ALLOCS];
+    UINT64                       CopyAllocValue[TRITON12_COPY_ALLOCS];
+    UINT                         CopyAllocCount;
     ID3D12GraphicsCommandList10   *pCopyList;
-    UINT                         CopyIdx;
     BOOL                         CopyRigDead; /* build failed; don't retry */
 } TRITON12_QUEUE_KM;
 
