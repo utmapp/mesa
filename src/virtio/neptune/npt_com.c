@@ -1118,11 +1118,14 @@ npt_com_init_impl(void)
    npt_overrides_d3d11_context_init();
    npt_overrides_d3d11_buffer_init();
    npt_overrides_d3d11_texture_init();
+#ifndef NPT_CLIENT_NO_DXGI
    npt_overrides_dxgi_output_init();
    npt_overrides_dxgi_factory_init();
    npt_overrides_dxgi_factorymedia_init();
    npt_overrides_dxgi_adapter_init();
    npt_overrides_dxgi_keyedmutex_init();
+   npt_overrides_dxgi_events_init();
+#endif
    npt_overrides_d3d11_fence_init();
    npt_overrides_d3d11_query_init();
 

@@ -8,7 +8,9 @@
 
 #include "npt_com.h"
 #include "npt_device.h"
+#ifndef NPT_CLIENT_NO_DXGI
 #include "npt_swapchain.h"
+#endif
 
 #include "neptune-protocol/npt_protocol_guest_toplevel.h"
 #include "neptune-protocol/npt_protocol_defs.h"
@@ -361,8 +363,13 @@ npt_d3d11_create_device_and_swap_chain_internal(IDXGIAdapter *pAdapter,
 
    IDXGISwapChain *sc_wrapper = NULL;
    if (ppSwapChain && pSwapChainDesc) {
+#ifdef NPT_CLIENT_NO_DXGI
+      /* A driver has no swap chains: its runtime makes them. */
+      HRESULT sc_hr = NPT_E_NOTIMPL;
+#else
       HRESULT sc_hr = npt_guest_swapchain_create_legacy(
          device_wrapper, pSwapChainDesc, NULL, (void **)&sc_wrapper);
+#endif
       /* E_NOTIMPL = no guest presentation backend (native Win32):
        * return a NULL swapchain with a successful device.  Real
        * failures fail the call. */

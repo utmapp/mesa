@@ -1,7 +1,7 @@
 # Copyright 2026 Turing Software LLC
 # SPDX-License-Identifier: MIT
 
-npt_common_src = files(
+npt_core_src = files(
   'npt_blob.c',
   'npt_com.c',
   'npt_cs.c',
@@ -17,9 +17,6 @@ npt_common_src = files(
   'npt_resource.c',
   'npt_d3d12_heap.c',
   'npt_shared_texture.c',
-  'npt_swapchain.c',
-  'npt_swapchain12.c',
-  'npt_swapchain_common.c',
   'npt_overrides_d3d11_buffer.c',
   'npt_overrides_d3d11_context.c',
   'npt_overrides_d3d11_device.c',
@@ -31,12 +28,24 @@ npt_common_src = files(
   'npt_overrides_d3d12_list.c',
   'npt_overrides_d3d12_queue.c',
   'npt_overrides_d3d12_resource.c',
+  'npt_overrides_event_handles.c',
+)
+
+# What makes Neptune a DXGI implementation: the swap chains, the DXGI
+# overrides and (below) the generated DXGI families.  The DLLs which stand
+# in for d3d11.dll, dxgi.dll and d3d12.dll take these; the WDDM driver,
+# whose runtime is the DXGI implementation, is built without them and with
+# NPT_CLIENT_NO_DXGI.
+npt_dxgi_src = files(
+  'npt_swapchain.c',
+  'npt_swapchain12.c',
+  'npt_swapchain_common.c',
   'npt_overrides_dxgi_adapter.c',
+  'npt_overrides_dxgi_events.c',
   'npt_overrides_dxgi_factory.c',
   'npt_overrides_dxgi_factorymedia.c',
   'npt_overrides_dxgi_keyedmutex.c',
   'npt_overrides_dxgi_output.c',
-  'npt_overrides_event_handles.c',
 )
 
 # Generated client-side COM sources from neptune-protocol.  One out-of-line
@@ -60,11 +69,17 @@ npt_client_families = import('fs').read(
 ).strip().split('\n')
 
 foreach family : npt_client_families
-  npt_common_src += files(
-    'neptune-protocol/npt_protocol_client_' + family + '.c'
-  )
+  if family.startswith('idxgi')
+    npt_dxgi_src += files(
+      'neptune-protocol/npt_protocol_client_' + family + '.c'
+    )
+  else
+    npt_core_src += files(
+      'neptune-protocol/npt_protocol_client_' + family + '.c'
+    )
+  endif
 endforeach
-npt_common_src += files(
+npt_core_src += files(
   'neptune-protocol/npt_protocol_client_table.c'
 )
 
@@ -122,7 +137,7 @@ endif
 # -Dnpt_wine=false to target native Windows.
 if npt_is_windows
   if get_option('npt_wine')
-    npt_common_src += files(
+    npt_core_src += files(
       'npt_renderer_vtest_wine.c',
       'npt_renderer_vtest_protocol.c',
       'npt_renderer_virtgpu_wine.c',
@@ -131,13 +146,15 @@ if npt_is_windows
     )
     npt_c_args += ['-D__WINE__']
   else
-    npt_common_src += files(
+    npt_core_src += files(
       'npt_renderer_vtest_protocol.c',
       'npt_renderer_virtgpu_win32.c',
     )
     npt_deps += idep_wddm_virtgpu
   endif
 endif
+
+npt_common_src = npt_core_src + npt_dxgi_src
 
 if not npt_is_windows or get_option('npt_wine')
   subdir('nptunix')

@@ -30,6 +30,13 @@ void npt_overrides_d3d12_queue_init(void);
 void npt_overrides_d3d12_list_init(void);
 void npt_overrides_dxgi_keyedmutex_init(void);
 void npt_overrides_event_handles_init(void);
+void npt_overrides_dxgi_events_init(void);
+
+struct npt_ring;
+/* The ring a call on `self` which names an event token rides, ordered
+ * after the method ring which carried the token's registration
+ * (npt_overrides_event_handles.c). */
+struct npt_ring *npt_event_call_ring(void *self);
 
 /* npt_overrides_d3d12_device.c: before a command that reads the CPU
  * descriptor at `handle` at decode time, order `ring` after the ring

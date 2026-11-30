@@ -196,12 +196,13 @@ umd_version_rc = import('windows').compile_resources(
 
 libneptune_umd = shared_library(
   'neptune_umd',
-  [npt_common_src, triton_src, triton_gen_headers, triton_ddi_check, umd_version_rc,
-   files('../npt_entry_d3d11.c', '../npt_entry_dxgi.c',
-         '../npt_entry_d3d12.c')],
+  # The client without what makes it a DXGI implementation: the runtime
+  # above the driver is that.
+  [npt_core_src, triton_src, triton_gen_headers, triton_ddi_check, umd_version_rc,
+   files('../npt_entry_d3d11.c', '../npt_entry_d3d12.c')],
   include_directories : triton_incs,
   dependencies : [npt_deps, dep_dxbc_spv_bytecode],
-  c_args : npt_c_args + ['/guard:cf'],
+  c_args : npt_c_args + ['/guard:cf', '-DNPT_CLIENT_NO_DXGI'],
   cpp_args : ['/guard:cf'],
   # Whole: the three refer to each other, and the runtime reaches the entry
   # points through tables only.
