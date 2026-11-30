@@ -6,7 +6,13 @@
  *
  * Global IID -> default-constructor registration.  Called once from
  * npt_com_init() in the consumer (mesa).
+ *
+ * A client which is no DXGI implementation (a driver under a runtime
+ * which is one) defines NPT_CLIENT_NO_DXGI and leaves the DXGI families'
+ * sources out of its build: nothing here names them then, and their
+ * slots of npt_com_families[] are NULL.
  */
+
 
 #include "npt_com.h"
 #include "npt_protocol_client_table.h"
@@ -95,6 +101,7 @@
 #include "npt_protocol_client_id3ddestructionnotifier.h"
 #include "npt_protocol_client_id3ddevicecontextstate.h"
 #include "npt_protocol_client_id3duserdefinedannotation.h"
+#ifndef NPT_CLIENT_NO_DXGI
 #include "npt_protocol_client_idxgiadapter.h"
 #include "npt_protocol_client_idxgidecodeswapchain.h"
 #include "npt_protocol_client_idxgidevice.h"
@@ -110,6 +117,7 @@
 #include "npt_protocol_client_idxgisurface.h"
 #include "npt_protocol_client_idxgiswapchain.h"
 #include "npt_protocol_client_idxgiswapchainmedia.h"
+#endif
 
 /* Indexed by npt_object_type_family[] / struct npt_com_family::index. */
 const struct npt_com_family *const npt_com_families[NPT_IFACE_FAMILY_COUNT] = {
@@ -197,6 +205,7 @@ const struct npt_com_family *const npt_com_families[NPT_IFACE_FAMILY_COUNT] = {
     [NPT_IFACE_FAMILY_ID3DDESTRUCTIONNOTIFIER] = &npt_com_family_id3ddestructionnotifier,
     [NPT_IFACE_FAMILY_ID3DDEVICECONTEXTSTATE] = &npt_com_family_id3ddevicecontextstate,
     [NPT_IFACE_FAMILY_ID3DUSERDEFINEDANNOTATION] = &npt_com_family_id3duserdefinedannotation,
+#ifndef NPT_CLIENT_NO_DXGI
     [NPT_IFACE_FAMILY_IDXGIADAPTER] = &npt_com_family_idxgiadapter,
     [NPT_IFACE_FAMILY_IDXGIDECODESWAPCHAIN] = &npt_com_family_idxgidecodeswapchain,
     [NPT_IFACE_FAMILY_IDXGIDEVICE] = &npt_com_family_idxgidevice,
@@ -212,6 +221,7 @@ const struct npt_com_family *const npt_com_families[NPT_IFACE_FAMILY_COUNT] = {
     [NPT_IFACE_FAMILY_IDXGISURFACE] = &npt_com_family_idxgisurface,
     [NPT_IFACE_FAMILY_IDXGISWAPCHAIN] = &npt_com_family_idxgiswapchain,
     [NPT_IFACE_FAMILY_IDXGISWAPCHAINMEDIA] = &npt_com_family_idxgiswapchainmedia,
+#endif
 };
 
 void
@@ -303,6 +313,7 @@ npt_com_init_default_ctors(void)
     npt_com_family_id3ddestructionnotifier.vtbl_install();
     npt_com_family_id3ddevicecontextstate.vtbl_install();
     npt_com_family_id3duserdefinedannotation.vtbl_install();
+#ifndef NPT_CLIENT_NO_DXGI
     npt_com_family_idxgiadapter.vtbl_install();
     npt_com_family_idxgidecodeswapchain.vtbl_install();
     npt_com_family_idxgidevice.vtbl_install();
@@ -318,6 +329,7 @@ npt_com_init_default_ctors(void)
     npt_com_family_idxgisurface.vtbl_install();
     npt_com_family_idxgiswapchain.vtbl_install();
     npt_com_family_idxgiswapchainmedia.vtbl_install();
+#endif
 
     /* Register every default constructor in the IID -> ctor table. */
     npt_com_register_default_ctor(&NPT_IID_ID3D10Blob,
@@ -614,6 +626,7 @@ npt_com_init_default_ctors(void)
                                   npt_id3ddevicecontextstate_client_create);
     npt_com_register_default_ctor(&NPT_IID_ID3DUserDefinedAnnotation,
                                   npt_id3duserdefinedannotation_client_create);
+#ifndef NPT_CLIENT_NO_DXGI
     npt_com_register_default_ctor(&NPT_IID_IDXGIAdapter,
                                   npt_idxgiadapter_client_create);
     npt_com_register_default_ctor(&NPT_IID_IDXGIAdapter1,
@@ -700,4 +713,5 @@ npt_com_init_default_ctors(void)
                                   npt_idxgiswapchain4_client_create);
     npt_com_register_default_ctor(&NPT_IID_IDXGISwapChainMedia,
                                   npt_idxgiswapchainmedia_client_create);
+#endif
 }
