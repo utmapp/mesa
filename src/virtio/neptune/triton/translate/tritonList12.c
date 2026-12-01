@@ -404,6 +404,7 @@ t12AtomicCopyBufferRegion(D3D12DDI_HCOMMANDLIST hList,
         (TRITON12_RESOURCE_CORE *)Dst.BaseAddress.UMD.hResource.pDrvPrivate;
     TRITON12_RESOURCE_CORE *src =
         (TRITON12_RESOURCE_CORE *)Src.BaseAddress.UMD.hResource.pDrvPrivate;
+    t12ListWrote(l, dst, FALSE);
     if (SrcBytes != 4 && SrcBytes != 8) {
         ID3D12GraphicsCommandList10_CopyBufferRegion(
             l->pList, dst->pResource, Dst.BaseAddress.UMD.Offset,
@@ -453,6 +454,15 @@ t12ResourceBarrier(D3D12DDI_HCOMMANDLIST hList, UINT Count,
                 (D3D12_RESOURCE_STATES)b->Transition.StateBefore;
             bar[n].Transition.StateAfter =
                 (D3D12_RESOURCE_STATES)b->Transition.StateAfter;
+            /* A resource which enters or leaves a state it is written in is
+             * written by this list or was by one before it; naming it once
+             * more than needed costs nothing. */
+            if ((bar[n].Transition.StateBefore | bar[n].Transition.StateAfter) &
+                (D3D12_RESOURCE_STATE_RENDER_TARGET |
+                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS |
+                 D3D12_RESOURCE_STATE_COPY_DEST |
+                 D3D12_RESOURCE_STATE_RESOLVE_DEST))
+                t12ListWrote(l, r, FALSE);
             n++;
             break;
         }
@@ -716,6 +726,8 @@ t12CopyTextureRegion(D3D12DDI_HCOMMANDLIST hList,
     t12CopyLocation(pSrc, SrcPlaced, &src);
     if (!dst.pResource || !src.pResource)
         return;
+    t12ListWrote(l, (TRITON12_RESOURCE_CORE *)pDst->BaseAddress.UMD.hResource.pDrvPrivate,
+                 FALSE);
     ID3D12GraphicsCommandList10_CopyTextureRegion(
         l->pList, &dst, DstX, DstY, DstZ, &src, (const D3D12_BOX *)pSrcBox);
 }
@@ -748,6 +760,12 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
     TRITON12_RESOURCE_CORE *b = (TRITON12_RESOURCE_CORE *)hBuffer.pDrvPrivate;
     if (!r || !r->pResource || !b || !b->pResource || !pStart || !pSize)
         return;
+    /* LINEAR_BUFFER_TO_SWIZZLED = buffer -> resource; otherwise (incl. no
+     * flags, whose buffer-side "swizzled" order equals linear for a
+     * committed resource) resource -> buffer. */
+    const BOOL toResource =
+        !!(Flags & D3D12DDI_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+    t12ListWrote(l, toResource ? r : b, FALSE);
 
     if (r->TiledHost) {
         /* Sparsely backed on the host: it owns the tile addressing. */
@@ -758,12 +776,6 @@ t12CopyTiles(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HRESOURCE hRes,
             BufferStartOffsetInBytes, (D3D12_TILE_COPY_FLAGS)Flags);
         return;
     }
-
-    /* LINEAR_BUFFER_TO_SWIZZLED = buffer -> resource; otherwise (incl. no
-     * flags, whose buffer-side "swizzled" order equals linear for a
-     * committed resource) resource -> buffer. */
-    const BOOL toResource =
-        !!(Flags & D3D12DDI_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
 
     if (r->Desc.ResourceType == D3D12DDI_RT_BUFFER) {
         /* Reserved buffer: tiles are plain spans of tile-size bytes. */
@@ -892,6 +904,7 @@ t12ResourceResolveSubresourceRegion(D3D12DDI_HCOMMANDLIST hList,
     TRITON12_RESOURCE_CORE *src = (TRITON12_RESOURCE_CORE *)hSrc.pDrvPrivate;
     if (!d || !d->pResource || !src || !src->pResource)
         return;
+    t12ListWrote(l, d, FALSE);
     TR_LOG_HOT("12.ResolveSubresourceRegion: dst=%p sub=%u (%u,%u) src=%p sub=%u fmt=%d mode=%d",
            (void *)d, DstSub, DstX, DstY, (void *)src, SrcSub, (int)Format, (int)Mode);
     ID3D12GraphicsCommandList10_ResolveSubresourceRegion(

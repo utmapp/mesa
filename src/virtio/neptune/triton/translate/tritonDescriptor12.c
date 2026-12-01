@@ -443,11 +443,49 @@ t12ListScratch(PTRITON12_LIST l)
     return sc;
 }
 
-/* A new recording: what the slots hold is written again before it is used,
- * since a recording which is never executed never writes them. */
+void
+t12ListWrote(PTRITON12_LIST l, TRITON12_RESOURCE_CORE *r, BOOL Fill)
+{
+    if (!l || !r || !r->KmSurface)
+        return;
+    for (UINT i = 0; i < l->cWritten; ++i)
+        if (l->Written[i].pRes == r && l->Written[i].Fill == Fill &&
+            l->Written[i].Serial == r->ShadowSerial)
+            return;
+    if (l->cWritten == TRITON12_WRITTEN_MAX) {
+        static LONG once;
+        if (!InterlockedExchange(&once, 1))
+            TR_LOG("12.ListWrote: a list writes more than %u surfaces the "
+                   "kernel can show; the rest are not named in its "
+                   "submission", TRITON12_WRITTEN_MAX);
+        return;
+    }
+    const UINT64 serial = t12ShadowName(l->pDev, r);
+    if (!serial)
+        return;
+    l->Written[l->cWritten].pRes = r;
+    l->Written[l->cWritten].Serial = serial;
+    l->Written[l->cWritten].Fill = Fill;
+    l->cWritten++;
+}
+
+TRITON12_RESOURCE_CORE *
+t12ListWrittenAt(PTRITON12_LIST l, UINT i, BOOL *pFill)
+{
+    if (i >= l->cWritten ||
+        !t12ShadowLive(l->pDev, l->Written[i].pRes, l->Written[i].Serial))
+        return NULL;
+    *pFill = l->Written[i].Fill;
+    return l->Written[i].pRes;
+}
+
+/* A new recording.  It has written nothing yet, and what the slots hold is
+ * written again before it is used, since a recording which is never executed
+ * never writes them. */
 void
 t12ListScratchRewind(PTRITON12_LIST l)
 {
+    l->cWritten = 0;
     if (l->pScratch)
         memset(l->pScratch->Valid, 0, sizeof(l->pScratch->Valid));
 }
@@ -513,6 +551,10 @@ t12ListView(PTRITON12_LIST l, UINT Kind, UINT Index, D3D12_CPU_DESCRIPTOR_HANDLE
     /* A view of a resource which is gone is a view of none: the host's
      * object went with it. */
     const BOOL live = !s->pRes || t12ShadowLive(p, s->pRes, s->Serial);
+    /* Every call which takes one of these views writes through it (a bind
+     * for output, a clear, a render pass). */
+    if (live)
+        t12ListWrote(l, s->pRes, FALSE);
     t12ScratchView(l, s, live, Index, pHandle);
 }
 

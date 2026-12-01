@@ -321,9 +321,14 @@ t12DrainSignal(PTRITON12_QUEUE q, UINT64 *pValue)
 /* Each object family installs its own slots into the tables the runtime
  * hands to pfnFillDDITable. */
 /* Park the queue's kernel context behind the GPU completion of everything
- * submitted to its host queue so far (see tritonQueueKm12.c).  FALSE when no
- * gate was submitted, so nothing holds the context back. */
-BOOL triton12QueueGate(PTRITON12_QUEUE q);
+ * submitted to its host queue so far (see tritonQueueKm12.c).  FALSE when the
+ * gate could not be submitted, which means the host or the kernel device is
+ * gone: the caller loses the device.  A queue with nothing to gate it, or a
+ * context the kernel would not park, runs its fences early and gets TRUE.
+ * pPrimaries: the allocations of the surfaces the kernel can show which the
+ * queue's work wrote since its last submission, named in this one. */
+BOOL triton12QueueGate(PTRITON12_QUEUE q, const D3DKMT_HANDLE *pPrimaries,
+                       UINT cPrimaries);
 
 /* As tritonReportLost: the transport lost its host, the runtime is to remove
  * the device.  TRUE when it was lost. */
@@ -337,7 +342,8 @@ triton12ReportLost(PTRITON12_DEVICE p)
 }
 void triton12SerialBatchesOn(PTRITON12_DEVICE p);
 UINT64 triton12HwQueueBatchBegin(PTRITON12_QUEUE q);
-UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start);
+UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start,
+                               const D3DKMT_HANDLE *pPrimaries, UINT cPrimaries);
 /* Host objects of handles, for the generated list entry points. */
 /* _0033 overrides: only the slots whose DDI signature changed past _0022
  * (the tables share member order, so the _0022 image is copied first). */

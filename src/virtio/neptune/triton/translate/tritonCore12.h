@@ -255,6 +255,13 @@ typedef struct TRITON12_RESOURCE_CORE {
      * forwarded for it.  FALSE means committed backing, where the
      * mapping DDIs have nothing to do. */
     BOOL                         TiledHost;
+    /* The resource has a primary allocation of its own, made by this
+     * device (its own or its companion's): a list which writes it remembers
+     * that (t12ListWrote).  No other allocation: the kernel refuses any but
+     * a primary as a written primary (STATUS_INVALID_PARAMETER) -- the
+     * companion of a back buffer a blt presents, or a resource opened from
+     * another device, whose creator shows it. */
+    BOOL                         KmSurface;
 } TRITON12_RESOURCE_CORE;
 
 typedef struct TRITON12_QUERYHEAP
@@ -304,6 +311,18 @@ typedef struct TRITON12_RECORDER
     PTRITON12_POOL               pPool;
 } TRITON12_RECORDER, *PTRITON12_RECORDER;
 
+/* A resource a list wrote which may be shown (TRITON12_LIST.Written).  Not
+ * a reference: it is the resource it was while the device's table gives it
+ * Serial, as for a view shadow.  Fill: what was written is its companion,
+ * by the copy a present records. */
+#define TRITON12_WRITTEN_MAX 16
+typedef struct TRITON12_WRITTEN
+{
+    struct TRITON12_RESOURCE_CORE   *pRes;
+    UINT64                           Serial;
+    BOOL                             Fill;
+} TRITON12_WRITTEN;
+
 typedef struct TRITON12_LIST
 {
     ID3D12GraphicsCommandList10   *pList;
@@ -323,6 +342,10 @@ typedef struct TRITON12_LIST
     /* The list's descriptors for the views it reads when it records, from
      * its first such call until it is destroyed. */
     struct TRITON12_SCRATCH     *pScratch;
+    /* What the recording writes of the surfaces the kernel can show, for
+     * the submission which executes it; from Reset to the next Reset. */
+    TRITON12_WRITTEN             Written[TRITON12_WRITTEN_MAX];
+    UINT                         cWritten;
 } TRITON12_LIST, *PTRITON12_LIST;
 
 /* tritonDescriptor12.c */
@@ -335,14 +358,20 @@ void t12ShadowCopy(TRITON12_DEVICE_CORE *p, UINT NumDest, const SIZE_T *pDestSta
                    const UINT *pDestSizes, UINT NumSrc, const SIZE_T *pSrcStarts,
                    const UINT *pSrcSizes, UINT Type);
 /* A call of the list takes the view of kind Kind at *pHandle (a bind for
- * output, a clear): with the view shadow *pHandle becomes the list's own
- * slot `Index` of that kind, which holds the view the application's
- * descriptor holds now.
+ * output, a clear): the list writes the view's resource (t12ListWrote),
+ * and with the view shadow *pHandle becomes the list's own slot `Index` of
+ * that kind, which holds the view the application's descriptor holds now.
  * *pHandle is left as it is when the descriptor is not one the shadow
  * knows. */
 void t12ListView(PTRITON12_LIST l, UINT Kind, UINT Index,
                  D3D12_CPU_DESCRIPTOR_HANDLE *pHandle);
 void t12ListScratchRewind(PTRITON12_LIST l);
+/* The list's recording writes r (Fill: r's companion).  Nothing is kept for
+ * a resource the kernel cannot show. */
+void t12ListWrote(PTRITON12_LIST l, struct TRITON12_RESOURCE_CORE *r, BOOL Fill);
+/* Entry i of what the list wrote: the resource if it is still there, else
+ * NULL. */
+struct TRITON12_RESOURCE_CORE *t12ListWrittenAt(PTRITON12_LIST l, UINT i, BOOL *pFill);
 void t12ListScratchRelease(PTRITON12_LIST l);
 
 /* ---------- heaps and resources opened again (tritonShare12.c) ---------- */

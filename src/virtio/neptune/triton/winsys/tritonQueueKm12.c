@@ -387,8 +387,44 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
  */
 struct t12_gate_submit {
     PTRITON12_QUEUE q;
+    const D3DKMT_HANDLE *primaries;
+    UINT primary_count;
     uint64_t id;
 };
+
+/* A batch which could not be submitted is neither ordered nor held back for
+ * what the runtime queues behind it: the host or the kernel device is gone,
+ * or the kernel refused the submission.  The device is lost and the runtime
+ * told. */
+static void
+t12BatchNotSubmitted(PTRITON12_QUEUE q)
+{
+    PTRITON12_DEVICE p = q->core.pDev;
+    npt_log("d3d12: a batch of queue %u was not submitted; the device is lost",
+            q->km.Slot);
+    npt_device_set_lost(p->km.pNptDevice);
+    triton12ReportLost(p);
+}
+
+/* A submission to one of a queue's hardware queues which names the surfaces
+ * its work wrote, so that the kernel shows them behind it.  One the kernel
+ * refuses fails the batch, and the device is lost (t12BatchNotSubmitted), as
+ * a refused submission loses a Venus device. */
+static NTSTATUS
+t12SubmitHwNamed(PTRITON12_QUEUE q, struct wddm_virtgpu_hw_queue *hwq,
+                 uint32_t ring_idx, const void *cmd, size_t size,
+                 const D3DKMT_HANDLE *primaries, UINT count, uint64_t *id)
+{
+    struct wddm_device *wddm = q->core.pDev->km.Km.pWddm;
+    const NTSTATUS status = wddm_virtgpu_submit_hw(wddm, hwq, true,
+                                                   (uint8_t)ring_idx, cmd, size,
+                                                   primaries, count, id);
+    if (!NT_SUCCESS(status))
+        npt_log("d3d12: the kernel refused a submission of queue %u which "
+                "named %u written surface(s) (0x%08lx)", q->km.Slot, count,
+                (unsigned long)status);
+    return status;
+}
 
 static bool
 t12GateSubmit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
@@ -396,10 +432,9 @@ t12GateSubmit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
     struct t12_gate_submit *g = (struct t12_gate_submit *)data;
     /* The queue's submissions take ids in order: one at a time. */
     AcquireSRWLockExclusive(&g->q->km.GateLock);
-    const NTSTATUS status = wddm_virtgpu_submit_hw(g->q->core.pDev->km.Km.pWddm,
-                                                   &g->q->km.GateQueue, true,
-                                                   (uint8_t)ring_idx, cmd,
-                                                   size, NULL, 0, &g->id);
+    const NTSTATUS status = t12SubmitHwNamed(g->q, &g->q->km.GateQueue, ring_idx,
+                                             cmd, size, g->primaries,
+                                             g->primary_count, &g->id);
     ReleaseSRWLockExclusive(&g->q->km.GateLock);
     return NT_SUCCESS(status);
 }
@@ -432,6 +467,8 @@ t12GateSubmit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
  */
 struct t12_hwq_submit {
     PTRITON12_QUEUE q;
+    const D3DKMT_HANDLE *primaries;
+    UINT primary_count;
     uint64_t id;
 };
 
@@ -439,22 +476,22 @@ static bool
 t12HwQueueSubmitCb(void *data, uint32_t ring_idx, const void *cmd, size_t size)
 {
     struct t12_hwq_submit *g = (struct t12_hwq_submit *)data;
-    return NT_SUCCESS(wddm_virtgpu_submit_hw(g->q->core.pDev->km.Km.pWddm,
-                                             &g->q->km.HwQueue, true,
-                                             (uint8_t)ring_idx, cmd, size,
-                                             NULL, 0, &g->id));
+    return NT_SUCCESS(t12SubmitHwNamed(g->q, &g->q->km.HwQueue, ring_idx, cmd,
+                                       size, g->primaries, g->primary_count,
+                                       &g->id));
 }
 
 /* Under SubmitLock.  *pDrain (optional): the drain value the batch ends
- * with. */
+ * with, set only when the batch was submitted.  pPrimaries: the allocations of the surfaces the batch wrote which
+ * the kernel can show. */
 static BOOL
-t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue, UINT64 *pDrain)
+t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue, UINT64 *pDrain,
+                 const D3DKMT_HANDLE *pPrimaries, UINT cPrimaries)
 {
     UINT64 v = 0;
     HRESULT hr = t12DrainSignal(q, &v);
-    if (SUCCEEDED(hr) && pDrain)
-        *pDrain = v;
-    struct t12_hwq_submit sub = { .q = q };
+    struct t12_hwq_submit sub = { .q = q, .primaries = pPrimaries,
+                                  .primary_count = cPrimaries };
     if (SUCCEEDED(hr) &&
         q->km.GateRingPlus1 &&
         npt_d3d12_queue_gate_submit(q->km.GateRingPlus1 - 1,
@@ -463,9 +500,11 @@ t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue, UINT64 *pDrain)
                                     startValue ? q->km.pStartFence : NULL,
                                     startValue, q->km.pDrainFence, v,
                                     t12HwQueueSubmitCb, &sub)) {
-        TR_LOG_HOT("12.HwQueueSubmit: start=%llu drain=%llu id=%llu",
+        TR_LOG_HOT("12.HwQueueSubmit: start=%llu drain=%llu id=%llu named=%u",
                    (unsigned long long)startValue, (unsigned long long)v,
-                   (unsigned long long)sub.id);
+                   (unsigned long long)sub.id, cPrimaries);
+        if (pDrain)
+            *pDrain = v;
         return TRUE;
     }
     static LONG fail;
@@ -498,30 +537,36 @@ triton12HwQueueBatchBegin(PTRITON12_QUEUE q)
 }
 
 UINT64
-triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start)
+triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start,
+                        const D3DKMT_HANDLE *pPrimaries, UINT cPrimaries)
 {
     UINT64 drain = 0;
-    t12HwQueueSubmit(q, start, &drain);
+    const BOOL ok = t12HwQueueSubmit(q, start, &drain, pPrimaries, cPrimaries);
     ReleaseSRWLockExclusive(&q->km.SubmitLock);
+    if (!ok)
+        t12BatchNotSubmitted(q);
     return drain;
 }
 
 BOOL
-triton12QueueGate(PTRITON12_QUEUE q)
+triton12QueueGate(PTRITON12_QUEUE q, const D3DKMT_HANDLE *pPrimaries,
+                  UINT cPrimaries)
 {
     if (q->km.HasHwQueue) {
         AcquireSRWLockExclusive(&q->km.SubmitLock);
-        const BOOL ok = t12HwQueueSubmit(q, 0, NULL);
+        const BOOL ok = t12HwQueueSubmit(q, 0, NULL, pPrimaries, cPrimaries);
         ReleaseSRWLockExclusive(&q->km.SubmitLock);
         return ok;
     }
     if (!q->km.pDrainFence || !q->km.hKMContext || !q->core.pDev || !q->km.HasGateQueue ||
         !q->km.GateRingPlus1) {
+        /* Made with nothing to gate it: its fences run early, but nothing
+         * is gone. */
         static LONG miss;
         if (miss < 4) { InterlockedIncrement(&miss);
             TR_LOG("12.QueueGate: UNGATED queue %p (no fence, context, gate "
                    "queue or gate ring)", (void *)q); }
-        return FALSE;
+        return TRUE;
     }
 
     UINT64 v;
@@ -532,13 +577,16 @@ triton12QueueGate(PTRITON12_QUEUE q)
         return FALSE;
     }
 
-    struct t12_gate_submit gate = { .q = q };
+    struct t12_gate_submit gate = { .q = q, .primaries = pPrimaries,
+                                    .primary_count = cPrimaries };
     if (!npt_d3d12_ecl_gate_arm(q->km.pDrainFence, q->km.GateRingPlus1 - 1, v,
                                 t12GateSubmit, &gate)) {
+        /* The kernel refused the submission, also without the surfaces
+         * named (t12SubmitHwNamed): as on a hardware queue, it is gone. */
         static LONG armFail;
         if (armFail < 8) { InterlockedIncrement(&armFail);
-            TR_LOG("12.QueueGate: gate arm FAILED v=%llu -- fences will run "
-                   "EARLY for this batch", (unsigned long long)v); }
+            TR_LOG("12.QueueGate: gate submission FAILED v=%llu",
+                   (unsigned long long)v); }
         return FALSE;
     }
 
@@ -553,11 +601,13 @@ triton12QueueGate(PTRITON12_QUEUE q)
                                                &q->km.GateQueue.hw.progress_fence.handle,
                                                &gate.id);
     if (!NT_SUCCESS(status)) {
+        /* The batch and its gate went out; only the context does not wait
+         * for them, which costs this batch its order, not the device. */
         static LONG subFail;
         if (subFail < 8) { InterlockedIncrement(&subFail);
             TR_LOG("12.QueueGate: wait FAILED 0x%08lx -- fences will run "
                    "EARLY for this batch", (unsigned long)status); }
-        return FALSE;
+        return status != STATUS_DEVICE_REMOVED;
     }
     static LONG gateOk;
     if (gateOk < 8) { InterlockedIncrement(&gateOk);
@@ -654,6 +704,35 @@ t12OrderAgainstSiblings(PTRITON12_QUEUE q)
     }
 }
 
+/* The allocation a submission names for a surface a list wrote: the one the
+ * kernel shows, which is the surface's own unless it has a companion, and
+ * then only the copy into that one writes it. */
+static void
+t12NameWritten(PTRITON12_LIST l, D3DKMT_HANDLE *handles, UINT *pCount)
+{
+    for (UINT i = 0; i < l->cWritten; ++i) {
+        BOOL fill = FALSE;
+        PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)t12ListWrittenAt(l, i, &fill);
+        if (!r || !r->km.hKMAllocation || r->km.ResidencyOnlyAlloc ||
+            !r->km.pCompanion != !fill)
+            continue;
+        UINT j = 0;
+        while (j < *pCount && handles[j] != r->km.hKMAllocation)
+            ++j;
+        if (j < *pCount)
+            continue;
+        if (*pCount == TRITON12_WRITTEN_MAX) {
+            static LONG once;
+            if (!InterlockedExchange(&once, 1))
+                TR_LOG("12.ExecuteCommandLists: more than %u written "
+                       "surfaces in a batch; the rest are not named",
+                       TRITON12_WRITTEN_MAX);
+            return;
+        }
+        handles[(*pCount)++] = r->km.hKMAllocation;
+    }
+}
+
 VOID APIENTRY
 t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
                        const D3D12DDI_HCOMMANDLIST *pCommandLists)
@@ -673,11 +752,14 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
     /* Forwarded in stack-sized chunks: a heap allocation that could fail
      * would drop the whole batch. */
     ID3D12CommandList *lists[64];
-    UINT n = 0, total = 0;
+    D3DKMT_HANDLE written[TRITON12_WRITTEN_MAX];
+    UINT n = 0, total = 0, cWritten = 0;
     for (UINT i = 0; i < Count; i++) {
         PTRITON12_LIST l = (PTRITON12_LIST)pCommandLists[i].pDrvPrivate;
-        if (l && l->pList)
+        if (l && l->pList) {
             lists[n++] = (ID3D12CommandList *)l->pList;
+            t12NameWritten(l, written, &cWritten);
+        }
         if (n == ARRAYSIZE(lists) || (i + 1 == Count && n)) {
             if (q->km.HasHwQueue && !start) {
                 start = ++q->km.StartValue;
@@ -689,13 +771,16 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
         }
     }
     TR_LOG_HOT("12.ExecuteCommandLists: %u list(s)", total);
+    BOOL ok = TRUE;
     if (q->km.HasHwQueue) {
         if (total)
-            t12HwQueueSubmit(q, start, NULL);
+            ok = t12HwQueueSubmit(q, start, NULL, written, cWritten);
         ReleaseSRWLockExclusive(&q->km.SubmitLock);
     } else if (total) {
-        triton12QueueGate(q);
+        ok = triton12QueueGate(q, written, cWritten);
     }
+    if (!ok)
+        t12BatchNotSubmitted(q);
 }
 
 /* pfnSignalFence and pfnWaitForFence.  The runtime signals and waits for an
@@ -896,7 +981,7 @@ t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
             pHeapStartOffsets, pRangeTileCounts,
             (D3D12_TILE_MAPPING_FLAGS)Flags);
         if (q->km.HasHwQueue)
-            triton12HwQueueBatchEnd(q, start);
+            triton12HwQueueBatchEnd(q, start, NULL, 0);
         t12TileMapPublish(q);
         return;
     }
@@ -930,7 +1015,7 @@ t12CopyTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hDst,
             (const D3D12_TILE_REGION_SIZE *)pSize,
             (D3D12_TILE_MAPPING_FLAGS)Flags);
         if (q->km.HasHwQueue)
-            triton12HwQueueBatchEnd(q, start);
+            triton12HwQueueBatchEnd(q, start, NULL, 0);
         t12TileMapPublish(q);
         return;
     }

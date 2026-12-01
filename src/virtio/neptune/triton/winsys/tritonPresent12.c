@@ -150,6 +150,7 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
         return FALSE;
     }
     r->km.hKMAllocation = ai.hAllocation;
+    r->core.KmSurface = primary;
     ReleaseSRWLockExclusive(&p->km.KmAllocLock);
     tritonKmRequestResidency(&p->km.Km, ai.hAllocation);
     TR_LOG_HOT("12.shared: exporter blob_id=0x%llx alloc=0x%x %llux%u primary=%d",
@@ -267,13 +268,17 @@ t12GetPresentPrivateDriverDataSize(D3D12DDI_HDEVICE hDevice,
 
 /* ---------- list-table pfnPresent ---------- */
 
-/* A frame which cannot be queued behind a gate is not shown: the gate
- * fails only when the host or the kernel device is gone, so the device is
- * lost and the runtime told. */
+/* A frame which cannot be queued behind a gate is not shown: the present
+ * names no allocation, as a residency placeholder's does.  The gate fails
+ * only when the host or the kernel device is gone, so the device is lost
+ * and the runtime told. */
 static void
-t12PresentUngated(PTRITON12_QUEUE q, const char *what)
+t12PresentUngated(PTRITON12_QUEUE q, D3D12DDI_PRESENT_0003 *pOut,
+                  const char *what)
 {
     PTRITON12_DEVICE p = q->core.pDev;
+    pOut->hSrcAllocation = 0;
+    pOut->hDstAllocation = 0;
     npt_log("present: no gate for the %s; the device is lost", what);
     if (!p)
         return;
@@ -349,7 +354,8 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
  * contents, which beats tearing down the present.  A rig build failure
  * latches CopyRigDead. */
 static void
-t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
+t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src,
+                        D3D12DDI_PRESENT_0003 *pOut)
 {
     PTRITON12_DEVICE p = q->core.pDev;
     UINT i;
@@ -396,7 +402,7 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
         for (UINT spins = 0;
              ID3D12Fence_GetCompletedValue(q->km.pDrainFence) < oldest; ++spins) {
             if (npt_device_lost(p->km.pNptDevice)) {
-                t12PresentUngated(q, "companion copy");
+                t12PresentUngated(q, pOut, "companion copy");
                 return;
             }
             if (spins < 64) {
@@ -463,10 +469,18 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src)
          * and stamped with the drain value it ends with. */
         const UINT64 start = triton12HwQueueBatchBegin(q);
         ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
-        const UINT64 v = triton12HwQueueBatchEnd(q, start);
-        /* No value: the batch could not be submitted, which loses the
-         * device; the allocator is then never reused. */
+        /* The copy writes the companion, which is what the surface's
+         * allocation names. */
+        const D3DKMT_HANDLE written = src->km.hKMAllocation;
+        const UINT64 v = triton12HwQueueBatchEnd(q, start, &written, written ? 1 : 0);
+        /* No value: the batch could not be submitted, which lost the
+         * device; the allocator is then never reused, and the frame, which
+         * nothing gates, is not shown. */
         q->km.CopyAllocValue[idx] = v ? v : UINT64_MAX;
+        if (!v) {
+            pOut->hSrcAllocation = 0;
+            pOut->hDstAllocation = 0;
+        }
         return;
     }
     ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
@@ -578,16 +592,19 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
     if (src && src->km.pCompanion && src->core.pResource) {
         if (blt && l && l->pList && !l->AwaitingReset) {
             t12RecordCompanionFill(l->pList, src);
+            t12ListWrote(l, &src->core, TRUE);
             pOut->AddedGpuWork = TRUE;
         } else if (q->core.pQueue) {
-            t12PresentCompanionCopy(q, src);
+            t12PresentCompanionCopy(q, src, pOut);
             /* A blt present's copy went to the host queue directly.  On a
              * hardware queue it went as a batch, which is a submission with
              * its own gate, and the kernel present is queued behind that.
              * Without one the gate ExecuteCommandLists would have submitted
              * behind it is submitted here. */
-            if (blt && !q->km.HasHwQueue && !triton12QueueGate(q))
-                t12PresentUngated(q, "blt copy");
+            if (blt && !q->km.HasHwQueue &&
+                !triton12QueueGate(q, &pOut->hSrcAllocation,
+                                   pOut->hSrcAllocation ? 1 : 0))
+                t12PresentUngated(q, pOut, "blt copy");
         }
     }
 
@@ -606,8 +623,11 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      * present; the one wait in a present is for a companion copy's
      * allocator, and it is bounded (t12PresentCompanionCopy). */
     if (!blt && q->core.pQueue && q->km.pDrainFence) {
-        if (!triton12QueueGate(q))
-            t12PresentUngated(q, "flip");
+        /* The flip shows the source: the gate names it, whichever
+         * submission wrote it last. */
+        if (!triton12QueueGate(q, &pOut->hSrcAllocation,
+                               pOut->hSrcAllocation ? 1 : 0))
+            t12PresentUngated(q, pOut, "flip");
     }
     if (n <= 8 || (n & 255) == 0)
         TR_LOG("12.Present #%ld: src=0x%x dst=0x%x ctx=%p surfaces=%u "

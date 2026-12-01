@@ -1179,9 +1179,14 @@ FUNCS12 = [
     ("Dispatch", [HLIST, "X", "Y", "Z"],
      [("invoke", LIST, "hList", "Dispatch", ["X", "Y", "Z"])]),
 
+    # A copy or a resolve names its destination for the list's submission
+    # (t12ListWrote): it may write a surface the kernel shows with no
+    # barrier to say so (implicit promotion from COMMON).
     ("ResourceCopy", [HLIST, "hDst", "hSrc"],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDst", "Dst"),
       ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hSrc", "Src"),
+      ("call", "t12ListWrote((PTRITON12_LIST)hList.pDrvPrivate, "
+               "(TRITON12_RESOURCE_CORE *)hDst.pDrvPrivate, FALSE)"),
       ("invoke", LIST, "hList", "CopyResource", ["Dst", "Src"])]),
 
     ("ResourceResolveSubresource",
@@ -1189,6 +1194,8 @@ FUNCS12 = [
       "SrcSub", "Format"],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDst", "Dst"),
       ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hSrc", "Src"),
+      ("call", "t12ListWrote((PTRITON12_LIST)hList.pDrvPrivate, "
+               "(TRITON12_RESOURCE_CORE *)hDst.pDrvPrivate, FALSE)"),
       ("invoke", LIST, "hList", "ResolveSubresource", ["Dst", "DstSub", "Src", "SrcSub", "Format"])]),
 
     # The views hold host GPU addresses in structures laid out as the API's.
@@ -1322,6 +1329,8 @@ FUNCS12 += [
        "DstRes"),
       ("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "Src.BaseAddress.UMD.hResource",
        "SrcRes"),
+      ("call", "t12ListWrote((PTRITON12_LIST)hList.pDrvPrivate, "
+               "(TRITON12_RESOURCE_CORE *)Dst.BaseAddress.UMD.hResource.pDrvPrivate, FALSE)"),
       ("invoke", LIST, "hList", "CopyBufferRegion",
        ["DstRes", "Dst.BaseAddress.UMD.Offset", "SrcRes", "Src.BaseAddress.UMD.Offset",
         "SrcBytes"])]),
@@ -1329,6 +1338,8 @@ FUNCS12 += [
     ("DiscardResource", [HLIST, "hResource", "pArgs"],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
       ("skip_if", "!Resource", "A resource the host never made has nothing to discard."),
+      ("call", "t12ListWrote((PTRITON12_LIST)hList.pDrvPrivate, "
+               "(TRITON12_RESOURCE_CORE *)hResource.pDrvPrivate, FALSE)"),
       ("convert_opt", "DISCARD_REGION", "pArgs", "Region"),
       ("invoke", LIST, "hList", "DiscardResource", ["Resource", "Region"])]),
 
