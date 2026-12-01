@@ -400,7 +400,7 @@ void APIENTRY
 tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOut)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    if (!pD || !pOut) { if (pOut) *pOut = 0; return; }
+    if (!pOut) return;
     *pOut = 0;
     if ((UINT)Format < 256u) {
         const LONG64 e = tritonCacheLoad(&s_fmtCache[Format]);
@@ -515,7 +515,7 @@ tritonCheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format
                                     UINT SampleCount, UINT *pNumQualityLevels)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    if (!pD || !pNumQualityLevels) { if (pNumQualityLevels) *pNumQualityLevels = 0; return; }
+    if (!pNumQualityLevels) return;
     /* Answer from the same cached mask CheckFormatSupport builds, so quality
      * and the MULTISAMPLE_RENDERTARGET bit cannot diverge: D3DMetal reports
      * MSAA quality for R10G10B10_XR_BIAS_A2_UNORM while reporting zero format
@@ -540,7 +540,7 @@ tritonCheckMultisampleQualityLevels_1_3(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Fo
                                         UINT *pNumQualityLevels)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    if (!pD || !pNumQualityLevels) { if (pNumQualityLevels) *pNumQualityLevels = 0; return; }
+    if (!pNumQualityLevels) return;
     /* The ordinary (Flags == 0) WDDM 1.3 query has the same contract as the
      * legacy DDI, so route it through the family-normalized 11.x handler.
      * Going straight to Device3 here would expose the raw per-format host

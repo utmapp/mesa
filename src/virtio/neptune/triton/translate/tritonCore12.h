@@ -31,6 +31,29 @@ struct triton_host_caps12;
  * COPY (D3D12_COMMAND_LIST_TYPE 0..3). */
 #define TRITON12_POOL_TYPES 4
 
+#define TRITON12_LIVE_BUCKETS 256u
+struct TRITON12_LIVE;
+struct TRITON12_SCRATCH;
+
+/* Create*View for descriptors which belong to one command list, sent in the
+ * list's own stream (the view shadow, TRITON12_DEVICE_CORE.pListViews). */
+struct triton12_list_views {
+    void (*pfnCreateRtv)(ID3D12GraphicsCommandList10 *pList,
+                         ID3D12Device14 *pDev, ID3D12Resource *pResource,
+                         const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
+                         D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+    void (*pfnCreateDsv)(ID3D12GraphicsCommandList10 *pList,
+                         ID3D12Device14 *pDev, ID3D12Resource *pResource,
+                         const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
+                         D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+    void (*pfnCreateUav)(ID3D12GraphicsCommandList10 *pList,
+                         ID3D12Device14 *pDev, ID3D12Resource *pResource,
+                         ID3D12Resource *pCounterResource,
+                         const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
+                         D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+};
+
+struct TRITON12_HEAP_RANGE;
 
 /* TRITON12_DEVICE: what translating a DDI call needs. */
 typedef struct TRITON12_DEVICE_CORE {
@@ -53,6 +76,12 @@ typedef struct TRITON12_DEVICE_CORE {
     HRESULT (WINAPI *pfnSerializeVersionedRootSignature)(
         const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *pDesc, ID3DBlob **ppBlob,
         ID3DBlob **ppErrorBlob);
+    /* The view shadow (tritonDescriptor12.c), for an implementation which
+     * runs a list later than it was recorded: the views written to its
+     * slots are created again in the list's own stream by these.  NULL: no
+     * shadow, which is right for an implementation which reads a list's
+     * CPU descriptors when the list is recorded. */
+    const struct triton12_list_views *pListViews;
     /* Host TiledResourcesTier (D3D12_OPTIONS on the inner device),
      * probed once at device create.  >= 1 means the host backs reserved
      * resources sparsely and honours UpdateTileMappings, so
@@ -89,6 +118,25 @@ typedef struct TRITON12_DEVICE_CORE {
      * memory does not grow with every list the application makes. */
     UINT                         ScratchUsers[TRITON12_POOL_TYPES];
     UINT                         ScratchCreated[TRITON12_POOL_TYPES];
+
+    /* The resources a shadow or a list's record of what it wrote names, by
+     * address, with the serial each was given (a chained table), and, for
+     * the view shadow, the descriptor sets of lists which are gone, for the
+     * next list.  Under ShadowLock. */
+    SRWLOCK                      ShadowLock;
+    struct TRITON12_LIVE        *apLive[TRITON12_LIVE_BUCKETS];
+    UINT64                       NextShadowSerial;
+    struct TRITON12_SCRATCH     *pScratchFree;
+    /* The shadowed descriptor heaps by the CPU handles they hold, sorted by
+     * the first: the translation creates every heap, so it knows each
+     * handle's.  Under HeapRangeLock. */
+    SRWLOCK                      HeapRangeLock;
+    struct TRITON12_HEAP_RANGE  *pHeapRanges;
+    UINT                         cHeapRanges;
+    UINT                         capHeapRanges;
+    /* CBV/SRV/UAV heaps holding the shadow of an unordered access view:
+     * while there is none, copies of that heap type carry nothing. */
+    LONG                         UavShadowHeaps;
 } TRITON12_DEVICE_CORE;
 
 /* The same device, for the code which is given its core. */
@@ -98,10 +146,74 @@ triton12Core(D3D12DDI_HDEVICE hDevice)
     return (TRITON12_DEVICE_CORE *)hDevice.pDrvPrivate;
 }
 
+/* ---------- the views a command list reads when it is recorded ----------
+ *
+ * OMSetRenderTargets and the Clear*View calls take CPU descriptors, which
+ * D3D12 reads when the call is recorded: the application may write the slot
+ * again before the list is executed.  So that an implementation underneath
+ * which runs a list's calls later than they were recorded (a Neptune host)
+ * may, the driver keeps what each such slot holds -- the resource and the
+ * view description of every render target, depth stencil and unordered
+ * access view written to a heap a CPU handle can name -- and at those calls
+ * writes the view again, into a slot of the list's own, in the list's
+ * stream, and records the call with that slot (tritonDescriptor12.c).  The
+ * view shadow is the winsys's to ask for (pListViews); without it a call
+ * records the application's handle. */
+#define TRITON12_SHADOW_RTV 1u
+#define TRITON12_SHADOW_DSV 2u
+#define TRITON12_SHADOW_UAV 3u
+
+struct TRITON12_RESOURCE_CORE;
+
+typedef struct TRITON12_VIEW_SHADOW
+{
+    UINT                             Kind;
+    /* Not references: a descriptor does not keep its resource.  Serial is
+     * the resource's ShadowSerial when the view was written; the resource
+     * is the same one, and alive, while the device's table says so
+     * (t12ShadowLive). */
+    struct TRITON12_RESOURCE_CORE   *pRes;
+    UINT64                           Serial;
+    struct TRITON12_RESOURCE_CORE   *pCounter;
+    UINT64                           CounterSerial;
+    union {
+        D3D12_RENDER_TARGET_VIEW_DESC    Rtv;
+        D3D12_DEPTH_STENCIL_VIEW_DESC    Dsv;
+        D3D12_UNORDERED_ACCESS_VIEW_DESC Uav;
+    } Desc;
+} TRITON12_VIEW_SHADOW;
+
 typedef struct TRITON12_DESCRIPTOR_HEAP
 {
     ID3D12DescriptorHeap        *pHeap;
+    UINT                         Type;   /* D3D12_DESCRIPTOR_HEAP_TYPE */
+    UINT                         Count;
+    /* A render target or depth stencil heap, or a CBV/SRV/UAV heap which is
+     * not shader visible: what a CPU handle given to a list can name, on a
+     * device with the view shadow. */
+    BOOL                         Shadowed;
+    UINT64                       CpuStart;
+    UINT                         Increment;
+    /* Count pointers, one per slot which holds a view of the three kinds;
+     * allocated when the first is written.  The application orders the
+     * writes of a slot with its reads, as it does for the heap itself. */
+    TRITON12_VIEW_SHADOW *volatile *ppSlots;
 } TRITON12_DESCRIPTOR_HEAP, *PTRITON12_DESCRIPTOR_HEAP;
+
+/* A list's own descriptors: eight render targets, a depth stencil view and
+ * an unordered access view.  Held is what each holds on the host as far as
+ * this recording goes; a slot is written again only when that changes. */
+#define TRITON12_SCRATCH_RTVS  8u
+#define TRITON12_SCRATCH_SLOTS (TRITON12_SCRATCH_RTVS + 2u)
+typedef struct TRITON12_SCRATCH
+{
+    struct TRITON12_SCRATCH     *pNext;
+    ID3D12DescriptorHeap        *pHeap[3];   /* RTV, DSV, CBV/SRV/UAV */
+    SIZE_T                       Start[3];
+    UINT                         Inc[3];
+    BOOL                         Valid[TRITON12_SCRATCH_SLOTS];
+    TRITON12_VIEW_SHADOW         Held[TRITON12_SCRATCH_SLOTS];
+} TRITON12_SCRATCH;
 
 /* TRITON12_HEAP: what translating a DDI call needs. */
 typedef struct TRITON12_HEAP_CORE {
@@ -134,6 +246,10 @@ typedef struct TRITON12_RESOURCE_CORE {
     D3D12DDI_HRTRESOURCE         hRTResource;
     /* Cached host GPU VA (pfnCheckResourceVirtualAddress). */
     UINT64                       GpuVa;
+    /* Nonzero once a view shadow names the resource: its entry in the
+     * device's table, which DestroyHeapAndResource takes out
+     * (t12ShadowResourceGone). */
+    UINT64                       ShadowSerial;
     /* Reserved (tiled) resource created on the host with
      * CreateReservedResource: the tile-mapping and CopyTiles DDIs are
      * forwarded for it.  FALSE means committed backing, where the
@@ -202,7 +318,30 @@ typedef struct TRITON12_LIST
     /* 1 + the scratch allocator pool whose recording this list still
      * references (ScratchUsers), 0 once its reset rebound it. */
     UINT                         ScratchPoolPlus1;
+    /* The list's descriptors for the views it reads when it records, from
+     * its first such call until it is destroyed. */
+    struct TRITON12_SCRATCH     *pScratch;
 } TRITON12_LIST, *PTRITON12_LIST;
+
+/* tritonDescriptor12.c */
+void t12ShadowResourceGone(TRITON12_DEVICE_CORE *p, struct TRITON12_RESOURCE_CORE *r);
+void t12ShadowDeviceFini(TRITON12_DEVICE_CORE *p);
+void t12HeapShadowInit(TRITON12_DEVICE_CORE *p, PTRITON12_DESCRIPTOR_HEAP h,
+                       UINT Type, UINT Count, BOOL ShaderVisible);
+void t12HeapShadowFini(TRITON12_DEVICE_CORE *p, PTRITON12_DESCRIPTOR_HEAP h);
+void t12ShadowCopy(TRITON12_DEVICE_CORE *p, UINT NumDest, const SIZE_T *pDestStarts,
+                   const UINT *pDestSizes, UINT NumSrc, const SIZE_T *pSrcStarts,
+                   const UINT *pSrcSizes, UINT Type);
+/* A call of the list takes the view of kind Kind at *pHandle (a bind for
+ * output, a clear): with the view shadow *pHandle becomes the list's own
+ * slot `Index` of that kind, which holds the view the application's
+ * descriptor holds now.
+ * *pHandle is left as it is when the descriptor is not one the shadow
+ * knows. */
+void t12ListView(PTRITON12_LIST l, UINT Kind, UINT Index,
+                 D3D12_CPU_DESCRIPTOR_HANDLE *pHandle);
+void t12ListScratchRewind(PTRITON12_LIST l);
+void t12ListScratchRelease(PTRITON12_LIST l);
 
 /* ---------- heaps and resources opened again (tritonShare12.c) ---------- */
 

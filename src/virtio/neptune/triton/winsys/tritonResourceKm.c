@@ -104,11 +104,6 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
 {
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
-    if (!pD || !r) {
-        TR_LOG("CreateResource: missing pDrvPrivate");
-        return;
-    }
-
     tritonResourceCoreInit(&r->core, pArgs, hRTResource);
     r->km.pPresentCompanion = NULL;
     /* A resource is a display primary only when the runtime supplies
@@ -363,10 +358,6 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
 {
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
-    if (!pD || !r) {
-        tritonSetCreateError(&pD->core, E_INVALIDARG);
-        return;
-    }
     /* Cleared before any failure return: DestroyResource follows a failed
      * open too, and the runtime's memory for the resource holds whatever
      * was there before (a host texture, an allocation of another

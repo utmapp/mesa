@@ -197,7 +197,7 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
 {
     TRITON_DEVICE_CORE *  pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     TRITON_RESOURCE_CORE *r  = (TRITON_RESOURCE_CORE *)(hResource.pDrvPrivate);
-    if (!pD || !r || !r->pResource || !pMapped) return;
+    if (!pMapped) return;
 
     UINT mapFlags = 0;
     if (Flags & D3D10_DDI_MAP_FLAG_DONOTWAIT) mapFlags |= D3D11_MAP_FLAG_DO_NOT_WAIT;

@@ -508,6 +508,8 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
         ID3D12Resource_Release(r->km.pCompanion);
         r->km.pCompanion = NULL;
     }
+    if (r)
+        t12ShadowResourceGone(&p->core, &r->core);
     if (r && r->core.pResource) {
         ID3D12Resource_Release(r->core.pResource);
         r->core.pResource = NULL;

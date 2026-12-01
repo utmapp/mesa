@@ -122,7 +122,6 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD || !s) return;
     s->core.kind           = kind;
     s->pBytecode      = NULL;
     s->cbBytecode     = 0;
@@ -270,7 +269,6 @@ tritonGsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD) return;
     pD->pCurrentGS = s;
     if (s && s->fSoOnly) {
         tritonBindSoOnlyGS(pD);
@@ -385,7 +383,6 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD || !s) return;
     s->core.kind            = TRITON_SHADER_GS;
     s->pBytecode      = NULL;
     s->cbBytecode     = 0;

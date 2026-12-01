@@ -67,7 +67,7 @@ tritonQueryGetData(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery,
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_QUERY  q  = (PTRITON_QUERY)(hQuery.pDrvPrivate);
-    if (!pD || !q || !q->pQuery) return;
+    if (!q->pQuery) return;
     /* DDI's D3D10_DDI_GET_DATA_FLAG values match D3D11_ASYNC_GETDATA_DONOTFLUSH.
      * GetData returns S_FALSE when the query result isn't ready. The DDI's
      * QueryGetData is VOID, so we propagate that via pfnSetErrorCb so the
@@ -129,7 +129,7 @@ tritonDiscard(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
               VOID *hResourceOrView, const D3D10_DDI_RECT *pRects, UINT NumRects)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    if (!pD || !hResourceOrView) return;
+    if (!hResourceOrView) return;
     ID3D11View *pView = NULL;
     switch (HandleType) {
     case D3D10DDI_HT_RESOURCE: {
@@ -170,7 +170,7 @@ tritonClearView(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
                 const D3D10_DDI_RECT *pRect, UINT NumRects)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    if (!pD || !hView) return;
+    if (!hView) return;
     /* PFND3D11_1DDI_CLEARVIEW: valid types are RTV, UAV, and the video
      * view family. DSV uses pfnClearDepthStencilView instead. */
     ID3D11View *pView = NULL;
@@ -236,7 +236,6 @@ static void
 tritonCreateQueryCommon(TRITON_DEVICE_CORE *pD, PTRITON_QUERY q,
                         const D3DWDDM2_0DDIARG_CREATEQUERY *a)
 {
-    if (!pD || !q) return;
     q->pQuery = NULL;
     q->Stats10 = a->Query == D3D10DDI_QUERY_PIPELINESTATS;
 

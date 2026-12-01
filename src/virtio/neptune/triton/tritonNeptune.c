@@ -18,6 +18,7 @@
 #include "npt_dispatch.h"
 #include "npt_env.h"
 #include "npt_event.h"
+#include "npt_overrides.h"
 #include "npt_renderer.h"
 #include "npt_shared_texture.h"
 #include "npt_workaround.h"

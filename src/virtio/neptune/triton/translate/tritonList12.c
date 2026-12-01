@@ -318,18 +318,19 @@ t12ResetCommandList0040(D3D12DDI_HCOMMANDLIST hList,
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
     PTRITON12_RECORDER rec =
         pArgs ? (PTRITON12_RECORDER)pArgs->hDrvCommandRecorder.pDrvPrivate : NULL;
-    if (!l || !l->pList || !l->pDev || !rec || !rec->pPool) {
-        static LONG once;
-        if (!InterlockedExchange(&once, 1))
-            TR_LOG("12.ResetCommandList(0040): recorder %p has no target pool",
-                   (void *)rec);
+    if (!rec || !rec->pPool) {
+        t12ListError(l, "ResetCommandList(0040): recorder has no target pool",
+                     E_INVALIDARG);
         return;
     }
     ID3D12CommandAllocator *alloc = t12PoolAllocator(
         l->pDev, rec->pPool, (D3D12_COMMAND_LIST_TYPE)l->ApiType);
-    if (!alloc)
+    if (!alloc) {
+        t12ListError(l, "ResetCommandList(0040): no allocator", E_OUTOFMEMORY);
         return;
+    }
     l->AwaitingReset = FALSE;
+    t12ListScratchRewind(l);
     HRESULT hr = ID3D12GraphicsCommandList10_Reset(l->pList, alloc, NULL);
     TR_LOG_HOT("12.ResetCommandList(0040) -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
@@ -350,6 +351,7 @@ t12DestroyCommandList(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDLIST hList)
         l->pList = NULL;
     }
     t12ScratchRelease(l->pDev, l);
+    t12ListScratchRelease(l);
 }
 
 /* ---------- list table (D3D12DDI_COMMAND_LIST_FUNCS_3D_0022) ---------- */
@@ -381,6 +383,7 @@ t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
     PTRITON12_ALLOCATOR a =
         (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
+    t12ListScratchRewind(l);
     HRESULT hr = ID3D12GraphicsCommandList10_Reset(l->pList, a->pAlloc, NULL);
     TR_LOG_HOT("12.ResetCommandList -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
@@ -633,13 +636,25 @@ t12OMSetRenderTargets(D3D12DDI_HCOMMANDLIST hList, UINT Num,
     UINT n = (Num > 8) ? 8 : Num;
     TR_LOG_HOT("12.OMSetRenderTargets: num=%u single=%d dsv=%d", Num, (int)SingleHandle,
            (int)(pDSV != NULL));
-    /* SingleHandle: the API reads only rts[0] as a range start. */
-    for (UINT i = 0; i < n && pRTs; i++)
-        rts[i].ptr = (SIZE_T)pRTs[SingleHandle ? 0 : i].ptr;
-    if (pDSV)
+    /* The views are read now (tritonCore12.h, "the views a command list
+     * reads"): each goes into the list's own slot and is bound from there,
+     * so the handles are given one by one whatever SingleHandle says.  The
+     * descriptors of a range follow each other by the heap's increment. */
+    const UINT inc = (SingleHandle && n > 1)
+        ? ID3D12Device14_GetDescriptorHandleIncrementSize(l->pDev->pDev,
+                                                          D3D12_DESCRIPTOR_HEAP_TYPE_RTV)
+        : 0;
+    for (UINT i = 0; i < n && pRTs; i++) {
+        rts[i].ptr = SingleHandle ? (SIZE_T)pRTs[0].ptr + (SIZE_T)i * inc
+                                  : (SIZE_T)pRTs[i].ptr;
+        t12ListView(l, TRITON12_SHADOW_RTV, i, &rts[i]);
+    }
+    if (pDSV) {
         dsv.ptr = (SIZE_T)pDSV->ptr;
+        t12ListView(l, TRITON12_SHADOW_DSV, 0, &dsv);
+    }
     ID3D12GraphicsCommandList10_OMSetRenderTargets(
-        l->pList, n, (n && pRTs) ? rts : NULL, SingleHandle,
+        l->pList, n, (n && pRTs) ? rts : NULL, FALSE,
         pDSV ? &dsv : NULL);
 }
 

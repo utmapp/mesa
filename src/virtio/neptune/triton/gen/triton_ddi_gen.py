@@ -1150,6 +1150,7 @@ FUNCS12 = [
      [HLIST, "View", "Color",
       "NumRects", "pRects"],
      [("convert", "CPU_DESCRIPTOR_HANDLE", "View", "Cpu"),
+      ("call", "t12ListView((PTRITON12_LIST)hList.pDrvPrivate, TRITON12_SHADOW_RTV, 0, &Cpu)"),
       ("invoke", LIST, "hList", "ClearRenderTargetView",
        ["Cpu", "Color", "NumRects", "(const D3D12_RECT *)pRects"])]),
 
@@ -1157,6 +1158,7 @@ FUNCS12 = [
      [HLIST, "View", "Flags", "Depth",
       "Stencil", "NumRects", "pRects"],
      [("convert", "CPU_DESCRIPTOR_HANDLE", "View", "Cpu"),
+      ("call", "t12ListView((PTRITON12_LIST)hList.pDrvPrivate, TRITON12_SHADOW_DSV, 0, &Cpu)"),
       ("invoke", LIST, "hList", "ClearDepthStencilView",
        ["Cpu", "(D3D12_CLEAR_FLAGS)Flags", "Depth", "Stencil", "NumRects",
         "(const D3D12_RECT *)pRects"])]),
@@ -1212,6 +1214,7 @@ FUNCS12 = [
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
       ("convert", "GPU_DESCRIPTOR_HANDLE", "GpuHandle", "Gpu"),
       ("convert", "CPU_DESCRIPTOR_HANDLE", "CpuHandle", "Cpu"),
+      ("call", "t12ListView((PTRITON12_LIST)hList.pDrvPrivate, TRITON12_SHADOW_UAV, 0, &Cpu)"),
       ("invoke", LIST, "hList", "ClearUnorderedAccessViewUint",
        ["Gpu", "Cpu", "Resource", "Values", "NumRects", "(const D3D12_RECT *)pRects"])]),
 
@@ -1222,6 +1225,7 @@ FUNCS12 = [
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hResource", "Resource"),
       ("convert", "GPU_DESCRIPTOR_HANDLE", "GpuHandle", "Gpu"),
       ("convert", "CPU_DESCRIPTOR_HANDLE", "CpuHandle", "Cpu"),
+      ("call", "t12ListView((PTRITON12_LIST)hList.pDrvPrivate, TRITON12_SHADOW_UAV, 0, &Cpu)"),
       ("invoke", LIST, "hList", "ClearUnorderedAccessViewFloat",
        ["Gpu", "Cpu", "Resource", "Values", "NumRects", "(const D3D12_RECT *)pRects"])]),
 
@@ -1343,6 +1347,8 @@ FUNCS12 += [
      ["hDevice", "NumDest", "pDestStarts", "pDestSizes", "NumSrc", "pSrcStarts",
       "pSrcSizes", "Type"],
      [("convert_enum", "DESCRIPTOR_HEAP_TYPE", "Type", "HeapType"),
+      ("call", "t12ShadowCopy(triton12Core(hDevice), NumDest, (const SIZE_T *)pDestStarts, "
+               "pDestSizes, NumSrc, (const SIZE_T *)pSrcStarts, pSrcSizes, HeapType)"),
       ("invoke", DEV12, "hDevice", "CopyDescriptors",
        ["NumDest", "(const D3D12_CPU_DESCRIPTOR_HANDLE *)pDestStarts", "pDestSizes",
         "NumSrc", "(const D3D12_CPU_DESCRIPTOR_HANDLE *)pSrcStarts", "pSrcSizes",
@@ -1352,6 +1358,8 @@ FUNCS12 += [
      [("convert", "CPU_DESCRIPTOR_HANDLE", "Dest", "ApiDest"),
       ("convert", "CPU_DESCRIPTOR_HANDLE", "Src", "ApiSrc"),
       ("convert_enum", "DESCRIPTOR_HEAP_TYPE", "Type", "HeapType"),
+      ("call", "t12ShadowCopy(triton12Core(hDevice), 1, &ApiDest.ptr, &Num, 1, &ApiSrc.ptr, "
+               "&Num, HeapType)"),
       ("invoke", DEV12, "hDevice", "CopyDescriptorsSimple",
        ["Num", "ApiDest", "ApiSrc", "HeapType"])]),
 
@@ -1394,9 +1402,13 @@ FUNCS12 += [
       ("convert_desc", "DESCRIPTOR_HEAP_DESC", "pArgs", "Desc"),
       ("invoke_hr", DEV12, "hDevice", "CreateDescriptorHeap",
        ["&Desc", "&IID_ID3D12DescriptorHeap", "(void **)&h->pHeap"]),
-      ("on_fail", "log"), ("return", "hr")]),
+      ("on_fail", "log"),
+      ("call", "t12HeapShadowInit(triton12Core(hDevice), h, Desc.Type, Desc.NumDescriptors, "
+               "(Desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0)"),
+      ("return", "hr")]),
     ("DestroyDescriptorHeap", ["hDevice", "hDescriptorHeap"],
-     [("unused", "hDevice"),
+     [("call", "t12HeapShadowFini(triton12Core(hDevice), "
+               "(PTRITON12_DESCRIPTOR_HEAP)hDescriptorHeap.pDrvPrivate)"),
       ("release", "TRITON12_DESCRIPTOR_HEAP", "hDescriptorHeap", "pHeap",
        "ID3D12DescriptorHeap")]),
 

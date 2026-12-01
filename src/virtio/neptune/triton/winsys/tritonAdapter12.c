@@ -105,6 +105,47 @@ t12KmCreateHwQueueOn(void *data, uintptr_t owner, D3DDDICB_CREATEHWQUEUE *pCreat
     return p->core.pUMCallbacks50->pfnCreateHwQueueCb(hQueue, pCreate);
 }
 
+/* What the translation is given of the Neptune client (the callbacks of
+ * TRITON12_DEVICE_CORE).  A Neptune host runs a list's calls after the list
+ * is recorded, so the views a list reads are shadowed, its own ones made on
+ * the device. */
+static void
+t12NptListCreateRtv(ID3D12GraphicsCommandList10 *pList, ID3D12Device14 *pDev,
+                    ID3D12Resource *pResource,
+                    const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
+                    D3D12_CPU_DESCRIPTOR_HANDLE Dest)
+{
+    (void)pList;
+    ID3D12Device14_CreateRenderTargetView(pDev, pResource, pDesc, Dest);
+}
+
+static void
+t12NptListCreateDsv(ID3D12GraphicsCommandList10 *pList, ID3D12Device14 *pDev,
+                    ID3D12Resource *pResource,
+                    const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
+                    D3D12_CPU_DESCRIPTOR_HANDLE Dest)
+{
+    (void)pList;
+    ID3D12Device14_CreateDepthStencilView(pDev, pResource, pDesc, Dest);
+}
+
+static void
+t12NptListCreateUav(ID3D12GraphicsCommandList10 *pList, ID3D12Device14 *pDev,
+                    ID3D12Resource *pResource, ID3D12Resource *pCounterResource,
+                    const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
+                    D3D12_CPU_DESCRIPTOR_HANDLE Dest)
+{
+    (void)pList;
+    ID3D12Device14_CreateUnorderedAccessView(pDev, pResource, pCounterResource,
+                                             pDesc, Dest);
+}
+
+static const struct triton12_list_views kT12NptListViews = {
+    .pfnCreateRtv = t12NptListCreateRtv,
+    .pfnCreateDsv = t12NptListCreateDsv,
+    .pfnCreateUav = t12NptListCreateUav,
+};
+
 /* ---------- adapter funcs ---------- */
 
 static SIZE_T APIENTRY
@@ -289,6 +330,9 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
 
     p->core.pfnSerializeVersionedRootSignature =
         npt_D3D12SerializeVersionedRootSignature;
+    /* A Neptune host runs a list later than it was recorded: the views a
+     * list reads at record time are made again in its stream. */
+    p->core.pListViews = &kT12NptListViews;
 
     {
         const struct triton_host_caps12 *hc = triton12HostCaps(pAdapter);
@@ -354,6 +398,8 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
     }
     /* Before the device: the entries hold its children. */
     triton12ShareFini(p);
+    /* Likewise the descriptor heaps lists recorded through. */
+    t12ShadowDeviceFini(&p->core);
     if (p->core.pDev) {
         ID3D12Device14_Release(p->core.pDev);
         p->core.pDev = NULL;
