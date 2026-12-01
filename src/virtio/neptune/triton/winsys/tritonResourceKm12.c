@@ -15,6 +15,7 @@
  */
 
 #include "tritonDevice12.h"
+#include "tritonSharedBridge.h"
 #include "tritonResourceNpt.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
@@ -578,6 +579,110 @@ t12ReclaimResources(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
+/* A texture another device shared -- of this process or of another -- which
+ * its allocation's private data describes (TRITON_ALLOC_PRIVATE: the
+ * exporting device replaced the resource's placeholder allocation by the
+ * export before the handle was made, t12CheckResourceAllocationHandle).  The
+ * host opens the exported texture on this device, by the resource id the
+ * kernel driver gave the allocation. */
+static BOOL
+t12OpenForeignTexture(PTRITON12_DEVICE p, const D3D12DDIARG_OPENHEAP_0003 *pOpen,
+                      PTRITON12_HEAP h, PTRITON12_RESOURCE r)
+{
+    const D3DDDI_OPENALLOCATIONINFO *oa = &pOpen->pOpenAllocationInfo[0];
+    const void *priv = oa->pPrivateDriverData;
+    const UINT privSize = oa->PrivateDriverDataSize;
+    const VIRTIO_WDDM_CreateAllocation *k = (const VIRTIO_WDDM_CreateAllocation *)priv;
+    const TRITON_ALLOC_PRIVATE *ap = (const TRITON_ALLOC_PRIVATE *)priv;
+    if (!priv || privSize < sizeof(*ap) || k->base.tag != VIRTIO_WDDM_ALLOCATE_BLOB_TAG ||
+        ap->Magic != TRITON_ALLOC_MAGIC || ap->Size != sizeof(*ap))
+        return FALSE;
+
+    struct triton_shared_texture_desc desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.blob_id          = k->base.blob.id;
+    desc.plane_count      = k->num_planes;
+    desc.texture_layout   = ap->TextureLayout;
+    desc.modifier         = k->modifier;
+    desc.allocation_size  = ap->ExportSize;
+    for (UINT i = 0; i < k->num_planes && i < TRITON_SHARED_MAX_PLANES; i++) {
+        desc.planes[i].offset = k->planes[i].offset;
+        desc.planes[i].pitch  = k->planes[i].stride;
+    }
+    desc.width            = ap->Width;
+    desc.height           = ap->Height;
+    desc.mip_levels       = ap->MipLevels;
+    desc.array_size       = ap->ArraySize;
+    desc.format           = ap->Format;
+    desc.sample_count     = ap->SampleCount;
+    desc.usage            = ap->Usage;
+    desc.bind_flags       = ap->BindFlags;
+    desc.cpu_access_flags = ap->CpuAccessFlags;
+    desc.misc_flags       = ap->MiscFlags;
+
+    /* The resource id is the one the kernel driver wrote into the private
+     * data when it made the exporter's allocation (DxgkDdiCreateAllocation),
+     * which is the private data the runtime hands an opener; it attached the
+     * resource to this device's virtio context when the runtime opened the
+     * allocation here.
+     *
+     * No exporter chooses it.  The kernel driver writes it, after the
+     * allocation is made, into the private data of every allocation it
+     * makes, whatever that held: Adapter::allocate_full (virtio-drivers-
+     * windows-rs) refuses any tag but the blob and 3D ones and more than
+     * one allocation, so no allocation exists without it -- the runtime's,
+     * the kernel's standard allocations and one a process makes itself
+     * with D3DKMTCreateAllocation alike.  What dxgkrnl keeps and hands an
+     * opener is that private data as the kernel driver left it: exporters
+     * pass 0 (tritonNptFillSharedAlloc), and every open sampled read a
+     * nonzero id.  Nothing changes an allocation's private data once it
+     * is made. */
+    const uint32_t res_id = k->res_id;
+    if (!res_id) {
+        TR_LOG("12.OpenHeapAndResource: no resource id for allocation 0x%x",
+               oa->hAllocation);
+        return FALSE;
+    }
+    ID3D12Resource *res = tritonSharedBridgeOpenRes12(p->core.pDev, res_id, &desc);
+    if (!res) {
+        TR_LOG("12.OpenHeapAndResource: the host did not open resource %u (%ux%u "
+               "format %u)", res_id, ap->Width, ap->Height, ap->Format);
+        return FALSE;
+    }
+
+    r->core.pResource = res;
+    r->core.Desc.ResourceType = D3D12DDI_RT_TEXTURE2D;
+    r->core.Desc.Width = ap->Width;
+    r->core.Desc.Height = ap->Height;
+    r->core.Desc.DepthOrArraySize = (UINT16)(ap->ArraySize ? ap->ArraySize : 1);
+    r->core.Desc.MipLevels = (UINT16)(ap->MipLevels ? ap->MipLevels : 1);
+    r->core.Desc.Format = (DXGI_FORMAT)ap->Format;
+    r->core.Desc.SampleDesc.Count = ap->SampleCount ? ap->SampleCount : 1;
+    r->core.Desc.Layout = D3D12DDI_TL_UNDEFINED;
+    r->core.Desc.Flags =
+        ((ap->BindFlags & D3D11_BIND_RENDER_TARGET) ? D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET : 0) |
+        ((ap->BindFlags & D3D11_BIND_SHADER_RESOURCE) ? D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE : 0) |
+        ((ap->BindFlags & D3D11_BIND_UNORDERED_ACCESS) ? D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS : 0) |
+        D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS;
+    r->core.Desc.InitialResourceState = pOpen->InitialResourceState;
+    /* pfnMapHeap arrives on the heap's handle. */
+    h->core.pResource = r->core.pResource;
+    /* Residency is per device: the exporter's does not cover this one. */
+    tritonKmRequestResidency(&p->km.Km, oa->hAllocation);
+    /* Opened for simultaneous access, as a texture made so is: the device's
+     * batches run one at a time from here on (triton12SerialBatchesOn). */
+    triton12SerialBatchesOn(p);
+    TR_LOG("12.OpenHeapAndResource: opened resource %u of another device (%ux%u "
+           "format %u)", res_id, ap->Width, ap->Height, ap->Format);
+    /* What the other device exported is the surface its kernel allocation
+     * names.  For a render target that is the companion its presents fill
+     * (triton12CreateCompanion), not the texture: nothing at the create says
+     * that the application will share it, so it was made as every render
+     * target is.  This device then sees what the other last presented, and
+     * what it writes stays in the companion. */
+    return TRUE;
+}
+
 HRESULT APIENTRY
 t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
                        const D3D12DDIARG_OPENHEAP_0003 *pOpen,
@@ -594,15 +699,17 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
     r->core.hRTResource = hRTResource;
 
     /* A heap or resource of this device, opened on it again: the same host
-     * objects.  Anything else would have to be imported on the host, which
-     * can not be done yet; the runtime removes the device for any failure
-     * here. */
+     * objects.  A texture of another device: the host opens what that one
+     * exported.  Heaps and buffers of another device can not be opened yet;
+     * the runtime removes the device for any failure here. */
     if (pOpen->NumAllocations < 1 || !pOpen->pOpenAllocationInfo ||
-        !triton12ShareOpen(p, pOpen->pOpenAllocationInfo[0].pPrivateDriverData,
-                           pOpen->pOpenAllocationInfo[0].PrivateDriverDataSize,
-                           h, r)) {
-        TR_LOG("12.OpenHeapAndResource: %u allocation(s), not shared from "
-               "this device -- NOTIMPL", pOpen->NumAllocations);
+        (!triton12ShareOpen(p, pOpen->pOpenAllocationInfo[0].pPrivateDriverData,
+                            pOpen->pOpenAllocationInfo[0].PrivateDriverDataSize,
+                            h, r) &&
+         !t12OpenForeignTexture(p, pOpen, h, r))) {
+        TR_LOG("12.OpenHeapAndResource: %u allocation(s), neither shared from "
+               "this device nor a texture of another -- NOTIMPL",
+               pOpen->NumAllocations);
         return E_NOTIMPL;
     }
     if (r->core.pResource) {

@@ -11,8 +11,9 @@
  * the device keeps what the key names: the host objects and what Triton
  * knows about them.  An open on the same device takes another reference to
  * those objects.  An open from another device or process finds no entry
- * and fails; that needs the host to import the object, which it can not do
- * yet.
+ * here: a texture is then opened through the host from its allocation's
+ * description (t12OpenForeignTexture), and a heap or buffer of another
+ * device fails.
  *
  * An entry lives until the heap or resource it was made for and every one
  * opened from it are destroyed, so a resource can be opened after the one

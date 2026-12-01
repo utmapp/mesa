@@ -68,6 +68,11 @@ bool tritonSharedBridgeExportBlob(void *pResourceWrapper,
 void *tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
                                 const struct triton_shared_texture_desc *desc);
 
+/* The same on an ID3D12Device* wrapper; returns the ID3D12Resource*
+ * wrapper. */
+void *tritonSharedBridgeOpenRes12(void *pDeviceWrapper, uint32_t res_id,
+                                  const struct triton_shared_texture_desc *desc);
+
 #ifdef __cplusplus
 }
 #endif

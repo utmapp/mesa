@@ -412,7 +412,8 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
         desc.misc_flags       = ap->MiscFlags;
         /* Written into the private data by the kernel driver when it made
          * the allocation (DxgkDdiCreateAllocation), which is the private
-         * data the runtime hands an opener; no exporter chooses it. */
+         * data the runtime hands an opener; no exporter chooses it
+         * (t12OpenForeignTexture). */
         res_id = k->res_id;
     } else if (priv && privSize >= sizeof(*k) &&
                k->base.tag == VIRTIO_WDDM_ALLOCATE_3D_TAG) {
