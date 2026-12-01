@@ -38,7 +38,7 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
 }
 
 /* Flush the frame to the host and order the present context behind its
- * completion on the GPU.
+ * completion on the GPU (tritonSubmitGate).
  *
  * Nothing host-side flushes the producing context on present: the scanout and
  * DWM sample the texture's shared memory directly, so an unflushed frame would
@@ -60,58 +60,25 @@ tritonPresentUnlock(PTRITON_DEVICE pD)
  *
  * There is no other way to present: a frame which cannot be gated is not
  * shown.  The gate fails only when the host or the kernel device is gone, so
- * the device is then lost, and the caller returns that to the runtime.
+ * the device is then lost, and the caller returns that to the runtime.  The
+ * DXGI DDIs report it by their return value; pfnSetErrorCb is for the DDIs
+ * which return nothing, so a VOID caller reports it itself
+ * (tritonReportLost).
  *
- * The command does not name the frame's primary as one it writes, though
- * the kernel call has a place for that: what dxgkrnl does with a command
- * to a hardware queue which names a primary still queued for a flip is not
- * known, the kernel driver reads nothing of it, and the wait above already
- * orders the present. */
+ * The command names the primaries the frame wrote
+ * (tritonSubmitTakePrimaries): it is the frame's only submission to the
+ * kernel, so it is the one dxgkrnl can hold a flip of those primaries
+ * behind.  The present context's wait for it is what orders the present.
+ * The stream goes to the host with the Flush. */
 HRESULT
 tritonPresentSync(PTRITON_DEVICE pD)
 {
-   UINT sync = 0;
-   UINT64 syncValue = 0;
-   BOOL gated = FALSE;
-
-   if (tritonReportLost(pD))
+   if (npt_device_lost(pD->km.pNptDevice))
       return D3DDDIERR_DEVICEREMOVED;
 
-   tritonPresentLock(pD);
-   if (pD->core.pCtx && pD->km.pPresentFence && pD->km.hKMContext) {
-      const UINT64 v = ++pD->km.presentFenceValue;
-      if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->core.pCtx,
-                                                pD->km.pPresentFence, v))) {
-         /* The frame's stream, as the submission which names what it
-          * wrote. */
-         tritonSubmitFlush(pD, D3D11_CONTEXT_TYPE_ALL, NULL, NULL);
-         /* Under the lock: the gates of a device's frames go out in the
-          * order of their values, on one ring. */
-         gated = npt_d3d11_fence_gate(pD->km.pPresentFence, v, NULL, 0,
-                                      &sync, &syncValue);
-      }
-   }
-   tritonPresentUnlock(pD);
-
-   if (gated) {
-      const struct wddm_exec_context_virtual ctx = {
-         .d3d = (uintptr_t)pD->km.hKMContext,
-      };
-      const D3DKMT_HANDLE hSync = sync;
-      EnterCriticalSection(&pD->km.kmCtxLock);
-      const NTSTATUS status = wddm_wait_syncs_from_gpu(pD->km.Km.pWddm, &ctx,
-                                                       1, &hSync, &syncValue);
-      LeaveCriticalSection(&pD->km.kmCtxLock);
-      if (!NT_SUCCESS(status)) {
-         TR_LOG("present: the present context can not wait for the frame "
-                "(0x%08lx)", (unsigned long)status);
-         gated = FALSE;
-      }
-   }
-   if (!gated) {
+   if (!tritonSubmitGate(pD)) {
       TR_LOG("present: no gate for the frame; the device is lost");
       npt_device_set_lost(pD->km.pNptDevice);
-      tritonReportLost(pD);
       return D3DDDIERR_DEVICEREMOVED;
    }
 

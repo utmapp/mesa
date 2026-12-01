@@ -573,7 +573,8 @@ tritonReleaseResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
      * wait.  A device which cannot gate is lost, and its frame no longer
      * matters, but the token still goes back: the device which acquires the
      * surface next waits for it. */
-    (void)tritonPresentSync(pD);
+    if (FAILED(tritonPresentSync(pD)))
+        tritonReportLost(pD);
     if (h && pD->km.hKMContext) {
         const struct wddm_exec_context_virtual ctx = {
             .d3d = (uintptr_t)pD->km.hKMContext,

@@ -67,7 +67,8 @@ typedef struct TRITON_KMD_DEVICE {
      * no implicit cross-device sync, so without an explicit fence the
      * KMD/DWM scans out a half-rendered backbuffer.  Made with the device,
      * which is not created without it: there is no present without the
-     * gate (tritonPresentSync). */
+     * gate (tritonPresentSync).  A Flush gates the kernel context on it
+     * the same way (tritonSubmitGate). */
     ID3D11Fence                    *pPresentFence;
     UINT64                          presentFenceValue;
     /* The stream's position (npt_d3d11_context_position) when the last

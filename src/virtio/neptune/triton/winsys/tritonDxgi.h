@@ -29,10 +29,14 @@ void tritonInstallDXGIFuncs(PTRITON_DEVICE pD,
  * kernel which names the primaries written since the last one; called as
  * the context is used.  TRUE when the submission was made, with the fence
  * and the value which say that the host has read the stream. */
+UINT tritonSubmitTakePrimaries(PTRITON_DEVICE pD, D3DKMT_HANDLE *handles);
 BOOL tritonSubmitFlush(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type, UINT *pSync,
                        UINT64 *pSyncValue);
-/* The Flush DDI: tritonSubmitFlush, and the device's kernel context waits
- * for the submission. */
+/* The stream to the host, and the device's kernel context ordered behind
+ * the GPU's completion of it; FALSE when there is no gate (the device is
+ * gone). */
+BOOL tritonSubmitGate(PTRITON_DEVICE pD);
+/* The Flush DDI: tritonSubmitGate. */
 void tritonFlushOrdered(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type);
 void tritonSubmitFlushWritten(TRITON_DEVICE_CORE *pCore);
 
