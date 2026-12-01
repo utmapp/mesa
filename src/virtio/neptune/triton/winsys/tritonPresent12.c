@@ -155,7 +155,7 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     tritonKmRequestResidency(&p->km.Km, ai.hAllocation);
     TR_LOG_HOT("12.shared: exporter blob_id=0x%llx alloc=0x%x %llux%u primary=%d",
            (unsigned long long)ap.Kmd.base.blob.id, ai.hAllocation,
-           (unsigned long long)r->Desc.Width, r->Desc.Height, primary);
+           (unsigned long long)r->core.Desc.Width, r->core.Desc.Height, primary);
     return TRUE;
 }
 
@@ -252,7 +252,7 @@ t12CheckResourceAllocationHandle(D3D12DDI_HDEVICE hDevice,
     if (r->km.ResidencyOnlyAlloc)
         return 0;
     TR_LOG_HOT("12.CheckResourceAllocationHandle: r=%p -> 0x%x", (void *)r,
-           r->hKMAllocation);
+           r->km.hKMAllocation);
     return r->km.hKMAllocation;
 }
 

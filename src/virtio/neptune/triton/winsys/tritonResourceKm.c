@@ -92,7 +92,7 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     tritonKmRequestResidency(&pD->km.Km, ai.hAllocation);
     TR_LOG_HOT("shared: exporter blob_id=0x%llx res_id=%u alloc=0x%x %ux%u primary=%d",
                (unsigned long long)ap.Kmd.base.blob.id, ap.Kmd.res_id,
-               ai.hAllocation, r->Width, r->Height, primary);
+               ai.hAllocation, r->core.Width, r->core.Height, primary);
     return TRUE;
 }
 
@@ -500,7 +500,7 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
      * this one. */
     tritonKmRequestResidency(&pD->km.Km, pArgs->pOpenAllocationInfo[0].hAllocation);
     TR_LOG_HOT("shared: consumer opened res_id=%u %ux%u", res_id,
-               r->Width, r->Height);
+               r->core.Width, r->core.Height);
 }
 
 /* D3D10_DDI_MAP enum values match D3D11_MAP (READ=1, WRITE=2,

@@ -91,7 +91,7 @@ triton12CreateCompanion(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     }
     TR_LOG_HOT("12.CreateCompanion: %llux%u fmt=%d alloc=0x%x",
            (unsigned long long)desc->Width, desc->Height, (int)desc->Format,
-           r->hKMAllocation);
+           r->km.hKMAllocation);
     return S_OK;
 }
 
