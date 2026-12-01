@@ -217,6 +217,35 @@ tritonOmBindTargets(D3D10DDI_HDEVICE hDevice,
     ID3D11DeviceContext4_OMSetRenderTargetsAndUnorderedAccessViews(
         pD->pCtx, NumRTVs, aRTV, pDSV,
         UAVStartSlot, NumUAVs, aUAV, NumUAVs ? pUAVInitialCounts : NULL);
+    /* What the draws from here on write, of what can be a primary; what was
+     * bound until now may have been drawn to. */
+    TRITON_RESOURCE_CORE *apOutput[TRITON_BOUND_OUTPUT_MAX];
+    UINT cOutput = 0;
+    for (UINT i = 0; i < NumRTVs + NumUAVs; ++i) {
+        TRITON_RESOURCE_CORE *r = NULL;
+        if (i < NumRTVs) {
+            PTRITON_RTVIEW v = phRTVs ? (PTRITON_RTVIEW)(phRTVs[i].pDrvPrivate) : NULL;
+            r = v ? v->pResource : NULL;
+        } else {
+            PTRITON_UAVIEW u = phUAVs
+                ? (PTRITON_UAVIEW)(phUAVs[i - NumRTVs].pDrvPrivate) : NULL;
+            r = u ? u->pResource : NULL;
+        }
+        if (r && (r->BindFlags & D3D10_DDI_BIND_PRESENT) &&
+            cOutput < TRITON_BOUND_OUTPUT_MAX)
+            apOutput[cOutput++] = r;
+    }
+    /* Nearly every bind names nothing which can be presented and replaces
+     * none which does: only the others take the lock. */
+    if (cOutput || pD->cBoundOutput) {
+        tritonContextLock(pD);
+        for (UINT i = 0; i < pD->cBoundOutput; ++i)
+            tritonMarkWritten(pD, pD->apBoundOutput[i]);
+        for (UINT i = 0; i < cOutput; ++i)
+            pD->apBoundOutput[i] = apOutput[i];
+        pD->cBoundOutput = cOutput;
+        tritonContextUnlock(pD);
+    }
     *pHasTargets = pDSV != NULL;
     for (UINT i = 0; i < NumRTVs && !*pHasTargets; ++i)
         *pHasTargets = aRTV[i] != NULL;

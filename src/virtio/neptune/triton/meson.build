@@ -50,6 +50,7 @@ triton_winsys_src = files(
   'winsys/tritonHostCapsList.c',
   'winsys/tritonLog.c',
   'winsys/tritonPresent.c',
+  'winsys/tritonSubmit.c',
   'winsys/tritonKm.c',
 )
 

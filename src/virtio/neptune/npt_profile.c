@@ -206,6 +206,7 @@ npt_profile_agg_snapshot(struct npt_profile_ring *agg)
       agg->notifies            += p->notifies;
       agg->kernel_syncs        += p->kernel_syncs;
       agg->kernel_waits        += p->kernel_waits;
+      agg->kernel_flushes      += p->kernel_flushes;
       agg->publishes           += p->publishes;
       agg->indirect_submits    += p->indirect_submits;
       agg->full_waits          += p->full_waits;
@@ -402,6 +403,7 @@ npt_profile_dump(const char *reason)
       agg.notifies            += p->notifies;
       agg.kernel_syncs        += p->kernel_syncs;
       agg.kernel_waits        += p->kernel_waits;
+      agg.kernel_flushes      += p->kernel_flushes;
       agg.publishes           += p->publishes;
       agg.indirect_submits    += p->indirect_submits;
       agg.full_waits          += p->full_waits;
@@ -416,7 +418,7 @@ npt_profile_dump(const char *reason)
 
       npt_log("NPT-PROF-GUEST-RING reason=%s ring_id=%llu kind=%s "
               "is_tls=%d submits=%llu async=%llu sync=%llu bytes=%llu "
-              "notify=%llu ksync=%llu kwait=%llu publish=%llu indirect=%llu full_waits=%llu "
+              "notify=%llu ksync=%llu kwait=%llu kflush=%llu publish=%llu indirect=%llu full_waits=%llu "
               "space_iters=%llu reply_waits=%llu reply_iters=%llu "
               "submit_ns=%llu reply_ns=%llu rt=%llu "
               "stage_flushes=%llu stage_bytes=%llu",
@@ -431,6 +433,7 @@ npt_profile_dump(const char *reason)
               (unsigned long long)p->notifies,
               (unsigned long long)p->kernel_syncs,
               (unsigned long long)p->kernel_waits,
+              (unsigned long long)p->kernel_flushes,
               (unsigned long long)p->publishes,
               (unsigned long long)p->indirect_submits,
               (unsigned long long)p->full_waits,
@@ -446,7 +449,7 @@ npt_profile_dump(const char *reason)
    mtx_unlock(&npt_profile.rings_mutex);
 
    npt_log("NPT-PROF-GUEST reason=%s submits=%llu async=%llu sync=%llu "
-           "bytes=%llu notify=%llu ksync=%llu kwait=%llu publish=%llu indirect=%llu full_waits=%llu "
+           "bytes=%llu notify=%llu ksync=%llu kwait=%llu kflush=%llu publish=%llu indirect=%llu full_waits=%llu "
            "space_iters=%llu reply_waits=%llu reply_iters=%llu "
            "submit_ns=%llu reply_ns=%llu rt=%llu "
            "stage_flushes=%llu stage_bytes=%llu",
@@ -458,6 +461,7 @@ npt_profile_dump(const char *reason)
            (unsigned long long)agg.notifies,
            (unsigned long long)agg.kernel_syncs,
            (unsigned long long)agg.kernel_waits,
+           (unsigned long long)agg.kernel_flushes,
            (unsigned long long)agg.publishes,
            (unsigned long long)agg.indirect_submits,
            (unsigned long long)agg.full_waits,

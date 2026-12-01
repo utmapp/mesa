@@ -803,6 +803,7 @@ FUNCS = [
      [HDEV, "hRenderTargetView", "ColorRGBA"],
      [("unwrap", "D3D10DDI_HRENDERTARGETVIEW", "ID3D11RenderTargetView",
        "hRenderTargetView", "View"),
+      ("call", "tritonMarkWrittenRtv(hDevice, hRenderTargetView)"),
       ("invoke", CTX, "hDevice", "ClearRenderTargetView", ["View", "ColorRGBA"])]),
 
     ("ClearDepthStencilView",
@@ -819,6 +820,7 @@ FUNCS = [
       "Values"],
      [("unwrap", "D3D11DDI_HUNORDEREDACCESSVIEW", "ID3D11UnorderedAccessView",
        "hUnorderedAccessView", "View"),
+      ("call", "tritonMarkWrittenUav(hDevice, hUnorderedAccessView)"),
       ("invoke", CTX, "hDevice", "ClearUnorderedAccessViewUint", ["View", "Values"])]),
 
     ("ClearUAVFloat",
@@ -826,6 +828,7 @@ FUNCS = [
       "Values"],
      [("unwrap", "D3D11DDI_HUNORDEREDACCESSVIEW", "ID3D11UnorderedAccessView",
        "hUnorderedAccessView", "View"),
+      ("call", "tritonMarkWrittenUav(hDevice, hUnorderedAccessView)"),
       ("invoke", CTX, "hDevice", "ClearUnorderedAccessViewFloat", ["View", "Values"])]),
 
     ("CopyStructureCount",
@@ -841,6 +844,7 @@ FUNCS = [
      [HDEV, "hShaderResourceView"],
      [("unwrap", "D3D10DDI_HSHADERRESOURCEVIEW", "ID3D11ShaderResourceView",
        "hShaderResourceView", "View"),
+      ("call", "tritonMarkWrittenSrv(hDevice, hShaderResourceView)"),
       ("invoke", CTX, "hDevice", "GenerateMips", ["View"])]),
 
     ("CsSetUAVs",
@@ -850,6 +854,9 @@ FUNCS = [
      [("range", "StartSlot", "NumViews", "D3D11_1_UAV_SLOT_COUNT"),
       ("unwrap_many", "D3D11DDI_HUNORDEREDACCESSVIEW", "ID3D11UnorderedAccessView",
        "phViews", "Views", "NumViews", "D3D11_1_UAV_SLOT_COUNT"),
+      # Written by the dispatches which follow, as far as the next flush
+      # takes what was written.
+      ("call", "tritonMarkWrittenUavs(hDevice, phViews, NumViews)"),
       ("invoke", CTX, "hDevice", "CSSetUnorderedAccessViews",
        ["StartSlot", "NumViews", "Views", "pUAVInitialCounts"])]),
 
@@ -859,6 +866,7 @@ FUNCS = [
       "RowPitch", "DepthPitch", "CopyFlags"],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("convert_opt", "BOX", "pDstBox", "DstBox"),
+      ("call", "tritonMarkWrittenResource(hDevice, hDstResource)"),
       ("invoke", CTX, "hDevice", "UpdateSubresource1",
        ["Dst", "DstSubresource", "DstBox", "pSysMemUP", "RowPitch", "DepthPitch",
         COPY_FLAGS])]),
@@ -867,6 +875,7 @@ FUNCS = [
      [HDEV, "hDstResource", "hSrcResource"],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
+      ("call", "tritonMarkWrittenResource(hDevice, hDstResource)"),
       ("invoke", CTX, "hDevice", "CopyResource", ["Dst", "Src"])]),
 
     ("ResourceCopyRegion_11_1",
@@ -877,6 +886,7 @@ FUNCS = [
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
       ("convert_opt", "BOX", "pSrcBox", "SrcBox"),
+      ("call", "tritonMarkWrittenResource(hDevice, hDstResource)"),
       ("invoke", CTX, "hDevice", "CopySubresourceRegion1",
        ["Dst", "DstSubresource", "DstX", "DstY", "DstZ", "Src", "SrcSubresource",
         "SrcBox", COPY_FLAGS])]),
@@ -887,6 +897,7 @@ FUNCS = [
       "ResolveFormat"],
      [("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hDstResource", "Dst"),
       ("unwrap", "D3D10DDI_HRESOURCE", "ID3D11Resource", "hSrcResource", "Src"),
+      ("call", "tritonMarkWrittenResource(hDevice, hDstResource)"),
       ("invoke", CTX, "hDevice", "ResolveSubresource",
        ["Dst", "DstSubresource", "Src", "SrcSubresource", "ResolveFormat"])]),
 

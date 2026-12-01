@@ -43,6 +43,10 @@ struct TRITON_ELEMENTLAYOUT;
  * points at the whole, which begins with the core.
  *
  * The core: what translating a DDI call into a D3D11 call needs. */
+/* As many primaries as one submission names. */
+#define TRITON_WRITTEN_MAX       16
+#define TRITON_BOUND_OUTPUT_MAX  16
+
 typedef struct TRITON_DEVICE_CORE {
     D3D10DDI_HRTDEVICE              hRTDevice;
     UINT                            uIfVersion;
@@ -92,6 +96,20 @@ typedef struct TRITON_DEVICE_CORE {
      * context on the runtime's thread alone. */
     void (*pfnContextLock)(struct TRITON_DEVICE_CORE *pD);
     void (*pfnContextUnlock)(struct TRITON_DEVICE_CORE *pD);
+
+    /* What a flush may have to tell the kernel it wrote (WrittenPrimaries):
+     * the resources made to be presented which a call has written since the
+     * last flush, and the ones bound for output, which a draw writes.
+     * Which of them are primaries, and their allocations, is the flush's
+     * business (tritonSubmitFlush).  A present's flush reads them on a
+     * thread of its own, so they are used between pfnContextLock and
+     * pfnContextUnlock; only resources made to be presented get that far. */
+    struct TRITON_RESOURCE_CORE    *apWritten[TRITON_WRITTEN_MAX];
+    UINT                            cWritten;
+    struct TRITON_RESOURCE_CORE    *apBoundOutput[TRITON_BOUND_OUTPUT_MAX];
+    UINT                            cBoundOutput;
+    /* Flushes when apWritten is full. */
+    void (*pfnFlushWritten)(struct TRITON_DEVICE_CORE *pD);
 
     /* The format the winsys creates a shared or presentable texture of a
      * DXGI format with, where it is not the format itself (a Neptune host
@@ -183,6 +201,42 @@ tritonContextUnlock(TRITON_DEVICE_CORE *pD)
         pD->pfnContextUnlock(pD);
 }
 
+/* A call wrote r.  Only a resource made to be presented can be a primary;
+ * nothing else is remembered. */
+static inline void
+tritonMarkWritten(TRITON_DEVICE_CORE *pD, TRITON_RESOURCE_CORE *r)
+{
+    if (!pD || !r || !(r->BindFlags & D3D10_DDI_BIND_PRESENT))
+        return;
+    tritonContextLock(pD);
+    UINT i = 0;
+    while (i < pD->cWritten && pD->apWritten[i] != r)
+        ++i;
+    if (i == pD->cWritten) {
+        if (pD->cWritten == TRITON_WRITTEN_MAX && pD->pfnFlushWritten)
+            pD->pfnFlushWritten(pD);
+        if (pD->cWritten < TRITON_WRITTEN_MAX)
+            pD->apWritten[pD->cWritten++] = r;
+    }
+    tritonContextUnlock(pD);
+}
+
+/* r is going away, or changes what it stands for. */
+static inline void
+tritonForgetWritten(TRITON_DEVICE_CORE *pD, const TRITON_RESOURCE_CORE *r)
+{
+    if (!(r->BindFlags & D3D10_DDI_BIND_PRESENT))
+        return;
+    tritonContextLock(pD);
+    for (UINT i = 0; i < pD->cWritten; ++i)
+        if (pD->apWritten[i] == r)
+            pD->apWritten[i--] = pD->apWritten[--pD->cWritten];
+    for (UINT i = 0; i < pD->cBoundOutput; ++i)
+        if (pD->apBoundOutput[i] == r)
+            pD->apBoundOutput[i--] = pD->apBoundOutput[--pD->cBoundOutput];
+    tritonContextUnlock(pD);
+}
+
 /* Views keep the host desc they were created with, so recreating them after
  * a back-buffer rotation (tritonResourceRecreateViews, every flip-model
  * present) needs no GetDesc round trip to the host. */
@@ -213,6 +267,47 @@ typedef struct TRITON_UAVIEW {
     TRITON_VIEWLINK                 link;
     D3D11_UNORDERED_ACCESS_VIEW_DESC1 Desc1;
 } TRITON_UAVIEW, *PTRITON_UAVIEW;
+
+/* For the generated entry points: the destination a call names. */
+static inline void
+tritonMarkWrittenResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
+{
+    tritonMarkWritten((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate,
+                      (TRITON_RESOURCE_CORE *)hResource.pDrvPrivate);
+}
+
+static inline void
+tritonMarkWrittenRtv(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRENDERTARGETVIEW hView)
+{
+    const TRITON_RTVIEW *v = (const TRITON_RTVIEW *)hView.pDrvPrivate;
+    tritonMarkWritten((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate,
+                      v ? v->pResource : NULL);
+}
+
+static inline void
+tritonMarkWrittenSrv(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADERRESOURCEVIEW hView)
+{
+    const TRITON_SRVIEW *v = (const TRITON_SRVIEW *)hView.pDrvPrivate;
+    tritonMarkWritten((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate,
+                      v ? v->pResource : NULL);
+}
+
+static inline void
+tritonMarkWrittenUav(D3D10DDI_HDEVICE hDevice, D3D11DDI_HUNORDEREDACCESSVIEW hView)
+{
+    const TRITON_UAVIEW *v = (const TRITON_UAVIEW *)hView.pDrvPrivate;
+    tritonMarkWritten((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate,
+                      v ? v->pResource : NULL);
+}
+
+/* Compute shader UAVs: the dispatches after the bind write them. */
+static inline void
+tritonMarkWrittenUavs(D3D10DDI_HDEVICE hDevice,
+                      const D3D11DDI_HUNORDEREDACCESSVIEW *phViews, UINT NumViews)
+{
+    for (UINT i = 0; phViews && i < NumViews; ++i)
+        tritonMarkWrittenUav(hDevice, phViews[i]);
+}
 
 typedef struct TRITON_BLENDSTATE {
     ID3D11BlendState1       *pState;

@@ -1077,6 +1077,7 @@ npt_ring_wait_seqno(struct npt_ring *ring, uint32_t seqno)
  * (it is requested here) and the head is to be polled. */
 static bool
 npt_ring_sync_submit_locked(struct npt_ring *ring, uint32_t seqno,
+                            const uint32_t *primaries, unsigned primary_count,
                             uint64_t *out_id)
 {
    if (ring->renderer && npt_renderer_queued(ring->renderer)) {
@@ -1092,10 +1093,9 @@ npt_ring_sync_submit_locked(struct npt_ring *ring, uint32_t seqno,
       cmd.seqno = seqno;
       cmd.ring_idx = NPT_RING_TIMELINE_ASYNC;
       if (npt_renderer_submit_ring(ring->renderer, NPT_RING_SUBMIT_ASYNC,
-                                   &cmd, sizeof(cmd), NULL, 0, out_id)) {
-         npt_profile_record_sync_to(&ring->profile);
+                                   &cmd, sizeof(cmd), primaries,
+                                   primary_count, out_id))
          return true;
-      }
       /* Not handed over: the host hears of the tail by the doorbell. */
       npt_ring_request_notify_locked(ring);
       return false;
@@ -1112,8 +1112,11 @@ npt_ring_sync_to_locked(struct npt_ring *ring, uint32_t seqno)
    if (npt_ring_seqno_status(ring, seqno))
       return;
    uint64_t id = 0;
-   const bool submitted = npt_ring_sync_submit_locked(ring, seqno, &id);
+   const bool submitted =
+      npt_ring_sync_submit_locked(ring, seqno, NULL, 0, &id);
    npt_ring_flush_notify_locked(ring);
+   if (submitted)
+      npt_profile_record_sync_to(&ring->profile);
    if (submitted)
       npt_renderer_ring_wait(ring->renderer, NPT_RING_SUBMIT_ASYNC, id);
    /* The answer says the head was there; this also ends on a ring or a
@@ -1128,7 +1131,10 @@ npt_ring_sync_to(struct npt_ring *ring, uint32_t seqno)
       return;
    uint64_t id = 0;
    npt_ring_lock_acquire(&ring->lock);
-   const bool submitted = npt_ring_sync_submit_locked(ring, seqno, &id);
+   const bool submitted =
+      npt_ring_sync_submit_locked(ring, seqno, NULL, 0, &id);
+   if (submitted)
+      npt_profile_record_sync_to(&ring->profile);
    npt_ring_unlock_and_notify(ring);
    if (submitted)
       npt_renderer_ring_wait(ring->renderer, NPT_RING_SUBMIT_ASYNC, id);
@@ -1154,6 +1160,35 @@ npt_ring_flush(struct npt_ring *ring)
    npt_ring_lock_acquire(&ring->lock);
    npt_ring_publish_locked(ring, true);
    npt_ring_unlock_and_notify(ring);
+}
+
+bool
+npt_ring_flush_submit(struct npt_ring *ring, const uint32_t *primaries,
+                      unsigned primary_count, uint32_t *out_sync,
+                      uint64_t *out_value)
+{
+   if (!ring)
+      return false;
+   npt_ring_stage_flush_self(ring);
+   uint64_t id = 0;
+   npt_ring_lock_acquire(&ring->lock);
+   /* Position, primaries and the submission's place in its queue are taken
+    * together: the kernel is told of the streams in the order the host is
+    * shown them. */
+   const bool submitted =
+      npt_ring_sync_submit_locked(ring, ring->cur, primaries, primary_count,
+                                  &id);
+   if (submitted)
+      npt_profile_record_kernel_flush(&ring->profile);
+   npt_ring_unlock_and_notify(ring);
+   if (submitted && out_sync && out_value) {
+      uint64_t now = 0;
+      if (!npt_renderer_ring_progress(ring->renderer, NPT_RING_SUBMIT_ASYNC,
+                                      out_sync, &now))
+         return false;
+      *out_value = id;
+   }
+   return submitted;
 }
 
 /* Wait for the host to consume past the last EXECUTE on this ring

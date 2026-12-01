@@ -177,11 +177,15 @@ tritonClearView(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
     switch (HandleType) {
     case D3D10DDI_HT_RENDERTARGETVIEW: {
         PTRITON_RTVIEW v = (PTRITON_RTVIEW)(hView);
-        pView = v ? (ID3D11View *)v->pRTV : NULL; break;
+        pView = v ? (ID3D11View *)v->pRTV : NULL;
+        tritonMarkWritten(pD, v ? v->pResource : NULL);
+        break;
     }
     case D3D11DDI_HT_UNORDEREDACCESSVIEW: {
         PTRITON_UAVIEW v = (PTRITON_UAVIEW)(hView);
-        pView = v ? (ID3D11View *)v->pUAV : NULL; break;
+        pView = v ? (ID3D11View *)v->pUAV : NULL;
+        tritonMarkWritten(pD, v ? v->pResource : NULL);
+        break;
     }
     default: break;
     }

@@ -132,7 +132,8 @@ typedef struct TRITON_RESOURCE_KM {
     /* TRUE when this resource is a display primary (BIND_PRESENT with
      * pPrimaryDesc): its host texture is a linear dmabuf export and its
      * KM allocation is a flippable scanout primary the KMD scans out
-     * via SET_SCANOUT_BLOB. */
+     * via SET_SCANOUT_BLOB.  It describes the storage, so identity
+     * rotation moves it with hKMAllocation. */
     BOOL                   IsPresentable;
 
     /* KM allocation backing this resource's virtio-gpu blob (shared
@@ -159,6 +160,9 @@ typedef struct TRITON_RESOURCE_KM {
      * any other shape presents through (the host exports only that shape);
      * hKMAllocation then names its blob.  NULL otherwise. */
     ID3D11Resource        *pPresentCompanion;
+    /* The companion was copied to since the last flush named it
+     * (tritonSubmitFlush). */
+    BOOL                   CompanionWritten;
 } TRITON_RESOURCE_KM;
 
 typedef struct TRITON_RESOURCE {

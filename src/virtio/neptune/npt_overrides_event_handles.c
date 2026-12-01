@@ -188,6 +188,51 @@ ctx3_Flush1_override(void *self, D3D11_CONTEXT_TYPE ContextType, HANDLE hEvent)
    npt_ring_flush(npt_com_self_device(self)->ring);
 }
 
+/* Flush1 for a driver on a runtime device: the stream goes to the kernel as
+ * a submission which names the primaries it wrote (npt_ring_flush_submit). */
+BOOL
+npt_d3d11_context_flush(void *context_wrapper, D3D11_CONTEXT_TYPE ContextType,
+                        const UINT *primaries, UINT primary_count,
+                        UINT *out_sync, UINT64 *out_sync_value);
+
+BOOL
+npt_d3d11_context_flush(void *context_wrapper, D3D11_CONTEXT_TYPE ContextType,
+                        const UINT *primaries, UINT primary_count,
+                        UINT *out_sync, UINT64 *out_sync_value)
+{
+   struct npt_device *dev = npt_com_self_device(context_wrapper);
+   npt_async_ID3D11DeviceContext3_Flush1(npt_com_self_ring(context_wrapper),
+                                         npt_com_self_id(context_wrapper),
+                                         ContextType, NULL);
+   uint32_t sync = 0;
+   uint64_t value = 0;
+   if (!npt_ring_flush_submit(dev->ring, (const uint32_t *)primaries,
+                              primary_count, &sync, &value))
+      return 0;
+   if (out_sync && out_sync_value) {
+      *out_sync = sync;
+      *out_sync_value = value;
+   }
+   return 1;
+}
+
+/* The kernel context the flushes of a device's stream are submitted on
+ * (npt_d3d11_context_flush), for the runtime's callbacks. */
+BOOL
+npt_d3d11_flush_kernel_context(void *context_wrapper, HANDLE *out_context);
+
+BOOL
+npt_d3d11_flush_kernel_context(void *context_wrapper, HANDLE *out_context)
+{
+   struct npt_device *dev = npt_com_self_device(context_wrapper);
+   void *ctx = NULL;
+   if (!dev || !npt_renderer_ring_context(dev->renderer,
+                                          NPT_RING_SUBMIT_ASYNC, &ctx))
+      return 0;
+   *out_context = (HANDLE)ctx;
+   return 1;
+}
+
 void
 npt_overrides_event_handles_init(void)
 {

@@ -426,8 +426,22 @@ npt_ring_set_deferred(struct npt_ring *ring);
 void
 npt_ring_flush(struct npt_ring *ring);
 
-/* Non-blocking twin of npt_ring_wait_seqno: true once head is past
- * seqno (the host has run everything submitted before it). */
+/* npt_ring_flush as a submission to the kernel, on a queued renderer: the
+ * stream recorded so far, with the allocation handles of the primaries it
+ * wrote, on the asynchronous queue; the host answers it when it has read
+ * the stream.  False when it was not made: on a queued renderer the
+ * kernel device is then gone, and the stream is published without waking
+ * the host; on any other the ring was flushed as npt_ring_flush
+ * does.  *out_sync, the asynchronous queue's progress fence, reaches
+ * *out_value when the submission is answered: a wait for it queued on
+ * another kernel context orders that context behind the stream. */
+bool
+npt_ring_flush_submit(struct npt_ring *ring, const uint32_t *primaries,
+                      unsigned primary_count, uint32_t *out_sync,
+                      uint64_t *out_value);
+
+/* True once the host's head is past seqno (it has run everything
+ * recorded before it). */
 bool
 npt_ring_seqno_passed(const struct npt_ring *ring, uint32_t seqno);
 

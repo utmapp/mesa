@@ -221,18 +221,8 @@ struct npt_renderer_ops {
     * as far as they say; each queue's are answered in the order they were
     * made, and *out_id is the value its progress fence takes.  primaries
     * are the allocation handles of the primaries the stream wrote, for the
-    * asynchronous queue.  Callers serialise the submissions of a ring. */
-   /* Windows kernel driver: a command to the frame queue -- a hardware
-    * queue of the kernel device the renderer runs on, of its own, so a
-    * command the host holds does not hold up submit_cmd_sync -- with a
-    * payload the host runs when the scheduler lets the command through: a
-    * gate wait, which names its own fence, so the command is answered when
-    * that fence is reached and nothing has to be paired with it.
-    * primaries are the allocation handles of the primaries the frame ends
-    * in.  *out_sync, the queue's progress fence, reaches *out_value when the
-    * command is answered.  A wait for that value which is queued on another
-    * kernel context (a present context) orders that context behind the
-    * frame without a thread having to wait. */
+    * asynchronous queue; a submission the kernel refuses loses the
+    * renderer.  Callers serialise the submissions of a ring. */
    bool (*submit_ring)(struct npt_renderer *renderer,
                        enum npt_ring_submit_kind kind, const void *payload,
                        size_t size, const uint32_t *primaries,
@@ -250,6 +240,23 @@ struct npt_renderer_ops {
                          enum npt_ring_submit_kind kind, uint32_t *out_sync,
                          uint64_t *out_value);
 
+   /* The kernel context a submit_ring queue is on, as the handle the
+    * runtime's callbacks take: for a call which names every context of the
+    * device a stream is submitted on. */
+   bool (*ring_context)(struct npt_renderer *renderer,
+                        enum npt_ring_submit_kind kind, void **out_context);
+
+   /* Windows kernel driver: a command to the frame queue -- a hardware
+    * queue of the kernel device the renderer runs on, of its own, so a
+    * command the host holds does not hold up submit_cmd_sync -- with a
+    * payload the host runs when the scheduler lets the command through: a
+    * gate wait, which names its own fence, so the command is answered when
+    * that fence is reached and nothing has to be paired with it.
+    * primaries are the allocation handles of the primaries the frame ends
+    * in.  *out_sync, the queue's progress fence, reaches *out_value when the
+    * command is answered.  A wait for that value which is queued on another
+    * kernel context (a present context) orders that context behind the
+    * frame without a thread having to wait. */
    bool (*submit_gate)(struct npt_renderer *renderer, uint32_t ring_idx,
                        const void *cmd, size_t size,
                        const uint32_t *primaries, unsigned primary_count,
@@ -587,6 +594,14 @@ npt_renderer_ring_wait(struct npt_renderer *renderer,
 {
    return renderer->ops.ring_wait &&
           renderer->ops.ring_wait(renderer, kind, id);
+}
+
+static inline bool
+npt_renderer_ring_context(struct npt_renderer *renderer,
+                          enum npt_ring_submit_kind kind, void **out_context)
+{
+   return renderer->ops.ring_context &&
+          renderer->ops.ring_context(renderer, kind, out_context);
 }
 
 static inline bool

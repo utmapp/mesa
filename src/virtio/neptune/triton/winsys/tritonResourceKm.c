@@ -272,6 +272,9 @@ tritonResourceSyncPresentCompanion(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE r)
         ID3D11DeviceContext4_CopySubresourceRegion(pD->pCtx, r->km.pPresentCompanion,
                                                    0, 0, 0, 0, r->core.pResource, 0,
                                                    NULL);
+    /* The companion's allocation is the one the present names. */
+    r->km.CompanionWritten = TRUE;
+    tritonMarkWritten(pD, &r->core);
 }
 
 void APIENTRY
@@ -281,6 +284,8 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
     if (!r) return;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
 
+    /* Its allocation is going with it: no flush names it any more. */
+    tritonForgetWritten(&pD->core, &r->core);
 
     if (r->core.pResource) {
         ID3D11Resource_Release(r->core.pResource);
@@ -527,14 +532,13 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
 /* WDDM 2.1: sync-token acquire/release for cross-process shared-resource
  * handoff.  From the 2.1 interface up the runtime stops flushing around
  * shared/redirection surfaces itself and delegates producer-side
- * publication to pfnReleaseResource, so Release must flush the device's
- * pending work: the surface contents have to be submitted (and
- * host-ordered) before the consumer's acquire, or DWM composes whatever
- * bytes the surface happens to hold.
+ * publication to pfnReleaseResource, or DWM composes whatever bytes the
+ * surface happens to hold.
  *
- * Acquire needs no wait of its own: submissions execute in order on the
- * host ring, and dxgkrnl serializes the cross-process handoff on the KM
- * sync token before scheduling the acquirer. */
+ * Release gates the device's work (tritonPresentSync) and releases the
+ * runtime's sync token on the present context; Acquire acquires it on the
+ * contexts this device submits on, so the kernel holds them behind the
+ * other devices' releases. */
 
 void APIENTRY
 tritonAcquireResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
@@ -542,17 +546,22 @@ tritonAcquireResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
     (void)hRes;
     /* The runtime's sync token for the surface, on the context this device
-     * presents and hands surfaces on with: the kernel then holds what is
-     * queued on it behind what the other devices rendered before they
-     * released the surface.  That orders kernel packets; the rendering this
-     * device sends its host is ordered by the host ring. */
+     * presents and hands surfaces on with and on the one its flushes are
+     * submitted on: the kernel then holds what is queued on them behind
+     * what the other devices rendered before they released the surface.
+     * That orders kernel packets.  The stream itself the host reads from
+     * the ring as soon as it is published, whenever the kernel lets the
+     * flush's submission through; what orders the rendering is that the
+     * other device's release waited for its own. */
     if (pD && h && pD->km.hKMContext) {
-        const struct wddm_exec_context_virtual ctx = {
-            .d3d = (uintptr_t)pD->km.hKMContext,
-        };
+        struct wddm_exec_context_virtual ctx[2] = { { .d3d = (uintptr_t)pD->km.hKMContext } };
+        unsigned count = 1;
+        HANDLE flushContext = NULL;
+        if (npt_d3d11_flush_kernel_context(pD->core.pCtx, &flushContext))
+            ctx[count++].d3d = (uintptr_t)flushContext;
         EnterCriticalSection(&pD->km.kmCtxLock);
         const NTSTATUS status =
-            wddm_acquire_sync_token(pD->km.Km.pWddm, (uintptr_t)h, 1, &ctx);
+            wddm_acquire_sync_token(pD->km.Km.pWddm, (uintptr_t)h, count, ctx);
         LeaveCriticalSection(&pD->km.kmCtxLock);
         if (!NT_SUCCESS(status) && status != STATUS_NOT_SUPPORTED)
             TR_LOG("AcquireResource: sync token 0x%08lx", (unsigned long)status);

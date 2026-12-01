@@ -225,6 +225,8 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
         pMapped->RowPitch = pMapped->DepthPitch = 0;
         return;
     }
+    if (DDIMap != D3D10_DDI_MAP_READ)
+        tritonMarkWritten(pD, r);
     pMapped->pData      = m.pData;
     pMapped->RowPitch   = m.RowPitch;
     pMapped->DepthPitch = m.DepthPitch;

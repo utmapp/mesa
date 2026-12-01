@@ -25,6 +25,17 @@ extern "C" {
 void tritonInstallDXGIFuncs(PTRITON_DEVICE pD,
                             const D3D10DDIARG_CREATEDEVICE *pArgs);
 
+/* tritonSubmit.c.  Flush1 of the immediate context as a submission to the
+ * kernel which names the primaries written since the last one; called as
+ * the context is used.  TRUE when the submission was made, with the fence
+ * and the value which say that the host has read the stream. */
+BOOL tritonSubmitFlush(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type, UINT *pSync,
+                       UINT64 *pSyncValue);
+/* The Flush DDI: tritonSubmitFlush, and the device's kernel context waits
+ * for the submission. */
+void tritonFlushOrdered(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type);
+void tritonSubmitFlushWritten(TRITON_DEVICE_CORE *pCore);
+
 
 void tritonPresentLock(PTRITON_DEVICE pD);
 void tritonPresentUnlock(PTRITON_DEVICE pD);

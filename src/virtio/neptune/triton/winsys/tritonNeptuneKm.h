@@ -63,6 +63,19 @@ BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
                           const UINT *primaries, UINT primary_count,
                           UINT *out_sync, UINT64 *out_sync_value);
 
+/* ---- the flush of a D3D11 device (npt_overrides_event_handles.c) ---- */
+
+/* Flush1 without an event, as a submission to the kernel which names the
+ * allocations of the primaries the stream wrote.  TRUE when it was made:
+ * *out_sync then reaches *out_sync_value when the host has read the stream. */
+BOOL npt_d3d11_context_flush(void *context_wrapper,
+                             D3D11_CONTEXT_TYPE ContextType,
+                             const UINT *primaries, UINT primary_count,
+                             UINT *out_sync, UINT64 *out_sync_value);
+
+/* The kernel context those submissions are made on. */
+BOOL npt_d3d11_flush_kernel_context(void *context_wrapper, HANDLE *out_context);
+
 /* ---- D3D12 (npt_overrides_d3d12_*.c) ---- */
 
 UINT npt_d3d12_reserve_gate_rings(void *device_wrapper);

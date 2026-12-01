@@ -212,6 +212,16 @@ npt_vgw32_wait(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
    return status;
 }
 
+/* A submission the kernel refused: what it carried is lost, and so is the
+ * device, as a refused submission loses a Venus device. */
+static void
+npt_vgw32_submit_refused(struct npt_virtgpu *gpu, const char *what,
+                         NTSTATUS status)
+{
+   npt_log("virtgpu: %s failed 0x%lx; the device is lost", what, status);
+   npt_renderer_set_lost(&gpu->base);
+}
+
 /* Make an allocation resident and wait for the paging operation.  Without
  * MustSucceed: one that cannot be made resident fails alone, where
  * MustSucceed would put the whole device in error. */
@@ -341,7 +351,11 @@ npt_vgw32_submit_cmd_sync(struct npt_renderer *r, const void *data,
       npt_vgw32_queue_submit(gpu, &gpu->sync,
                              gpu->queued ? NPT_RING_TIMELINE_SYNC : 0, data,
                              size, NULL, 0, &id);
-   if (NT_SUCCESS(status) && npt_vgw32_progress(&gpu->sync) < id)
+   if (!NT_SUCCESS(status)) {
+      npt_vgw32_submit_refused(gpu, "submit_cmd_sync", status);
+      return false;
+   }
+   if (npt_vgw32_progress(&gpu->sync) < id)
       status = npt_vgw32_wait(gpu, &gpu->sync, id);
    if (!NT_SUCCESS(status)) {
       npt_log("virtgpu: submit_cmd_sync (%zu bytes) failed 0x%lx", size,
@@ -374,9 +388,9 @@ npt_vgw32_submit_ring(struct npt_renderer *r, enum npt_ring_submit_kind kind,
                              payload, size, (const D3DKMT_HANDLE *)primaries,
                              primary_count, &id);
    if (!NT_SUCCESS(status)) {
-      npt_log("virtgpu: submit_ring (%s, %zu bytes) failed 0x%lx",
-              kind == NPT_RING_SUBMIT_SYNC ? "sync" : "async", size, status);
-      npt_vgw32_check_lost(gpu, status);
+      npt_vgw32_submit_refused(gpu, kind == NPT_RING_SUBMIT_SYNC
+                                       ? "submit_ring (sync)"
+                                       : "submit_ring (async)", status);
       return false;
    }
    *out_id = id;
@@ -424,6 +438,18 @@ npt_vgw32_ring_progress(struct npt_renderer *r, enum npt_ring_submit_kind kind,
 }
 
 static bool
+npt_vgw32_ring_context(struct npt_renderer *r, enum npt_ring_submit_kind kind,
+                       void **out_context)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   struct npt_vgw32_queue *queue = npt_vgw32_ring_queue(gpu, kind);
+   if (npt_renderer_runtime_gone(r) || !queue->has_ctx || !wddm_device_is_d3dddi(gpu->wddm))
+      return false;
+   *out_context = (HANDLE)queue->ctx.d3d;
+   return true;
+}
+
+static bool
 npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
                       const void *cmd, size_t size,
                       const uint32_t *primaries, unsigned primary_count,
@@ -437,8 +463,7 @@ npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
                              (const D3DKMT_HANDLE *)primaries, primary_count,
                              &id);
    if (!NT_SUCCESS(status)) {
-      npt_log("virtgpu: submit_gate (ring %u) failed 0x%lx", ring_idx, status);
-      npt_vgw32_check_lost(gpu, status);
+      npt_vgw32_submit_refused(gpu, "submit_gate", status);
       return false;
    }
    *out_sync = gpu->frame.q.hw.progress_fence.handle;
@@ -607,6 +632,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
       gpu->base.ops.submit_ring = npt_vgw32_submit_ring;
       gpu->base.ops.ring_wait = npt_vgw32_ring_wait;
       gpu->base.ops.ring_progress = npt_vgw32_ring_progress;
+      gpu->base.ops.ring_context = npt_vgw32_ring_context;
    }
    if (gpu->frame.has_queue) {
       gpu->base.ops.submit_gate = npt_vgw32_submit_gate;

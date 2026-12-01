@@ -278,6 +278,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     p->core.pWa = &p->wa;
     p->core.pfnContextLock = tritonWinsysContextLock;
     p->core.pfnContextUnlock = tritonWinsysContextUnlock;
+    p->core.pfnFlushWritten = tritonSubmitFlushWritten;
     p->core.pfnSharedFormat = tritonNptSharedFormat;
 
     TR_LOG("CreateDevice: Interface=0x%08x Version=0x%08x Flags=0x%08x",
@@ -712,6 +713,6 @@ tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
         return FALSE;
     D3D11_CONTEXT_TYPE type;
     CONVERT_DISPATCH(CONTEXT_TYPE, D3DWDDM2_0DDI, D3D11, &ContextType, &type);
-    ID3D11DeviceContext4_Flush1(pD->core.pCtx, type, NULL);
+    tritonFlushOrdered(pD, type);
     return TRUE;
 }

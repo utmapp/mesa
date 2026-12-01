@@ -82,7 +82,9 @@ tritonPresentSync(PTRITON_DEVICE pD)
       const UINT64 v = ++pD->km.presentFenceValue;
       if (SUCCEEDED(ID3D11DeviceContext4_Signal(pD->core.pCtx,
                                                 pD->km.pPresentFence, v))) {
-         ID3D11DeviceContext4_Flush(pD->core.pCtx);
+         /* The frame's stream, as the submission which names what it
+          * wrote. */
+         tritonSubmitFlush(pD, D3D11_CONTEXT_TYPE_ALL, NULL, NULL);
          /* Under the lock: the gates of a device's frames go out in the
           * order of their values, on one ring. */
          gated = npt_d3d11_fence_gate(pD->km.pPresentFence, v, NULL, 0,
@@ -324,13 +326,27 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
       }
    }
 
+   /* What was written is remembered by resource, and the resources are
+    * about to stand for other allocations.  Under the lock: another
+    * swapchain's present takes the list on a thread of its own.  What is
+    * bound for output is not flushed for: a rotation follows a present,
+    * whose gate took it, so that would be a kernel submission a frame which
+    * names nothing.  The rotation below stays under it too: that present
+    * reads the allocation and primary flag of every resource it names. */
+   tritonPresentLock(pD);
+   if (pD->core.cWritten)
+      tritonSubmitFlush(pD, D3D11_CONTEXT_TYPE_ALL, NULL, NULL);
+
    /* Flip-model back buffers (windowed shared textures AND scanout
     * primaries) are DISTINCT host textures, each with its own blob-
     * backed KM allocation that consumers have imported.  Left-rotate
     * the backing tuples (resource[i] adopts resource[i+1]'s storage;
     * MSDN: "0 <= 1, 1 <= 2, etc."), keeping (host texture, present
     * companion, allocation) together so present tokens keep naming the storage
-    * that was actually rendered.  The runtime resource stays: it is the
+    * that was actually rendered.  What describes the storage goes with it:
+    * whether it is a primary (a flush names only primaries, and the kernel
+    * refuses any other allocation as one) and whether its companion was
+    * written since a flush named it.  The runtime resource stays: it is the
     * resource's own identity, and the one DestroyResource frees the
     * allocations by. */
    {
@@ -339,6 +355,8 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
       ID3D11Resource *tmpComp   = r0->km.pPresentCompanion;
       D3DKMT_HANDLE   tmpAlloc  = r0->km.hKMAllocation;
       BOOL            tmpShared = r0->km.IsShared;
+      BOOL            tmpPrimary = r0->km.IsPresentable;
+      BOOL            tmpCompW  = r0->km.CompanionWritten;
       for (i = 0; i + 1 < n; ++i) {
          PTRITON_RESOURCE a = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i];
          PTRITON_RESOURCE b = (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i + 1];
@@ -346,6 +364,8 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
          a->km.pPresentCompanion = b->km.pPresentCompanion;
          a->km.hKMAllocation = b->km.hKMAllocation;
          a->km.IsShared      = b->km.IsShared;
+         a->km.IsPresentable = b->km.IsPresentable;
+         a->km.CompanionWritten = b->km.CompanionWritten;
       }
       {
          PTRITON_RESOURCE last =
@@ -354,8 +374,11 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
          last->km.pPresentCompanion = tmpComp;
          last->km.hKMAllocation = tmpAlloc;
          last->km.IsShared      = tmpShared;
+         last->km.IsPresentable = tmpPrimary;
+         last->km.CompanionWritten = tmpCompW;
       }
    }
+   tritonPresentUnlock(pD);
 
    /* Host views wrapping these resources still target the pre-rotation
     * textures; rebuild them in place. */
@@ -435,6 +458,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                               src->core.pResource, SrcSubresource,
                                               (DXGI_FORMAT)dst->core.Format);
       tritonPresentUnlock(pD);
+      tritonMarkWritten(&pD->core, &dst->core);
       {
          const HRESULT shr = Flags.Present ? tritonPresentSync(pD) : S_OK;
          InterlockedDecrement(&pD->km.presentInFlight);
@@ -480,6 +504,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                           &dstRect, &src->core, SrcSubresource,
                                           &srcRect, how);
          if (SUCCEEDED(shr)) {
+            tritonMarkWritten(&pD->core, &dst->core);
             {
                const HRESULT phr = Flags.Present ? tritonPresentSync(pD) : S_OK;
                InterlockedDecrement(&pD->km.presentInFlight);
@@ -520,12 +545,19 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                                  &box);
       tritonPresentUnlock(pD);
    }
+   tritonMarkWritten(&pD->core, &dst->core);
    /* A presentation blt is the present: no pfnPresentCb follows it, so the
     * wait orders whatever dxgkrnl queues next on the present context.  A blt
-    * which is not one is a rendering operation inside the stream: the next
-    * present, shared-surface release or resolve covers it. */
+    * which is not one goes to the host with the stream recorded before it,
+    * as upstream's drivers flush one: what the runtime blts for itself (into
+    * a redirection or shared surface) another device reads next.  No gate:
+    * nothing is queued behind it on the present context. */
    {
-      const HRESULT shr = Flags.Present ? tritonPresentSync(pD) : S_OK;
+      HRESULT shr = S_OK;
+      if (Flags.Present)
+         shr = tritonPresentSync(pD);
+      else
+         tritonSubmitFlush(pD, D3D11_CONTEXT_TYPE_ALL, NULL, NULL);
       InterlockedDecrement(&pD->km.presentInFlight);
       return shr;
    }
