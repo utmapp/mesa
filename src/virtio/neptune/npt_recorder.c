@@ -177,8 +177,6 @@ npt_recorder_create(struct npt_device *dev)
     * may be given one looks at `recorder` first. */
    ring->id = dev->ring->id;
    ring->renderer = dev->renderer;
-   ring->device = dev;
-   list_inithead(&ring->instance_head);
    ring->recorder = rec;
    return ring;
 }

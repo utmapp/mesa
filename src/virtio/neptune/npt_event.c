@@ -518,8 +518,7 @@ npt_event_arm(struct npt_device *dev, void *hEvent)
    atomic_fetch_add(&st->app_arms[ring_idx - st->ring_base], 1);
 
    /* Same dispatch thread as the SetEventOnCompletion that follows
-    * and the DC::Signal that triggers the fence.  Pre-DC fallback
-    * to primary is safe (nothing's racing yet). */
+    * and the DC::Signal that triggers the fence. */
    mtx_lock(&st->arm_mutex);
    bool arm_ok = npt_dispatch_event_arm_fence(npt_device_method_ring(dev),
                                               token, ring_idx);

@@ -13,7 +13,6 @@
 #include "tritonConvert12.h"
 #include "triton_log.h"
 
-#include "npt_env.h"
 #include "npt_common.h"
 #include "npt_wddm_node.h"
 #include "tritonNeptuneKm.h"
@@ -21,8 +20,6 @@
 
 VOID APIENTRY t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice,
                                             D3D12DDI_HCOMMANDQUEUE hQueue);
-/* Defined with the tile-mapping entry points at the end of this file. */
-static void t12TileMapOrder(PTRITON12_QUEUE q);
 
 SIZE_T APIENTRY
 t12CalcPrivateCommandQueueSize(D3D12DDI_HDEVICE hDevice,
@@ -43,8 +40,7 @@ t12CreateCommandQueue(D3D12DDI_HDEVICE hDevice,
 static BOOL
 t12HwQueueEnabled(PTRITON12_DEVICE p)
 {
-    npt_env_init();
-    if (NPT_DEBUG(NO_D3D12_HWQUEUE) || !p->core.pUMCallbacks50)
+    if (!p->core.pUMCallbacks50)
         return FALSE;
     /* Once per device; CreateCommandQueue is free-threaded. */
     if (!p->km.QueueLockInit)
@@ -289,16 +285,6 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
             }
             break;
         }
-        LeaveCriticalSection(&p->km.QueueLock);
-    }
-
-    /* The edge names this queue's ring, which dies with the queue's COM
-     * wrapper below; drop it before it can dangle. */
-    if (p->km.QueueLockInit && q->core.pQueue) {
-        struct npt_ring *ring = npt_com_object_ring_seqno(q->core.pQueue, NULL);
-        EnterCriticalSection(&p->km.QueueLock);
-        if (p->km.TileMapRing == ring)
-            p->km.TileMapRing = NULL;
         LeaveCriticalSection(&p->km.QueueLock);
     }
 
@@ -644,20 +630,12 @@ triton12QueueGate(PTRITON12_QUEUE q, const D3DKMT_HANDLE *pPrimaries,
  * A queue which is a hardware queue does not have this problem
  * (t12HwQueueSubmit): there the start of a batch follows the scheduler.
  *
- * It also serialises async compute against graphics, so the overlap is lost.
- * NPT_DEBUG=no_d3d12_xqueue_order turns it off. */
-static BOOL
-t12XQueueOrderEnabled(void)
-{
-    npt_env_init();
-    return !NPT_DEBUG(NO_D3D12_XQUEUE_ORDER);
-}
-
+ * It also serialises async compute against graphics, so the overlap is lost. */
 static void
 t12OrderAgainstSiblings(PTRITON12_QUEUE q)
 {
     PTRITON12_DEVICE p = q->core.pDev;
-    if (!p->km.QueueLockInit || !t12XQueueOrderEnabled())
+    if (!p->km.QueueLockInit)
         return;
 
     /* Snapshot under the lock, then issue the waits outside it:
@@ -888,57 +866,11 @@ C_ASSERT(sizeof(D3D12DDI_TILED_RESOURCE_COORDINATE) == sizeof(D3D12_TILED_RESOUR
 C_ASSERT(sizeof(D3D12DDI_TILE_REGION_SIZE) == sizeof(D3D12_TILE_REGION_SIZE));
 C_ASSERT(sizeof(D3D12DDI_TILE_RANGE_FLAGS) == sizeof(D3D12_TILE_RANGE_FLAGS));
 
-/* The wire UpdateTileMappings is fire-and-forget and nothing downstream
- * orders it: an app fence placed after it retires on the KMD, which says
- * nothing about the host, and t12OrderAgainstSiblings only edges sibling
- * queues against this queue's ECL drains.  A copy queue's tile fills can
- * therefore reach the host before the map does and land on a tile that is
- * still unmapped (seen as black terrain).
- *
- * The host applies the mapping when the queue's ring decodes the command,
- * and publishes its decode position into that ring's shared memory.  So
- * record where the update sits, and have anything that could consume it
- * from a DIFFERENT ring carry an ordering edge to that position: the host
- * holds that ring at the edge until the mapping is applied, and this
- * thread never waits.  Work submitted on the mapping queue itself is
- * behind the update in its own ring and needs nothing, and an
- * ExecuteCommandLists on any queue already orders itself after every
- * ring's tail (npt_overrides_d3d12_queue.c); what is left to edge are
- * Signals and further mapping updates.
- *
- * Unmaps carry an edge too.  Reading an unmapped tile is undefined, so an
- * unmap racing dependent work needs no ordering of its own -- but a later
- * map of the same tiles from another queue does, and the edge is the only
- * thing that orders it against the unmap. */
-static void
-t12TileMapPublish(PTRITON12_QUEUE q)
-{
-    PTRITON12_DEVICE p = q->core.pDev;
-    UINT32 seqno = 0;
-    struct npt_ring *ring = npt_com_object_ring_seqno(q->core.pQueue, &seqno);
-    if (!p->km.QueueLockInit || !ring)
-        return;
-    EnterCriticalSection(&p->km.QueueLock);
-    p->km.TileMapRing = ring;
-    p->km.TileMapSeqno = seqno;
-    LeaveCriticalSection(&p->km.QueueLock);
-}
-
-static void
-t12TileMapOrder(PTRITON12_QUEUE q)
-{
-    PTRITON12_DEVICE p = q->core.pDev;
-    if (!p->km.QueueLockInit)
-        return;
-    struct npt_ring *ring = npt_com_object_ring_seqno(q->core.pQueue, NULL);
-    /* Under QueueLock: the queue which published the edge clears it under
-     * the same lock before its ring goes. */
-    EnterCriticalSection(&p->km.QueueLock);
-    struct npt_ring *edge = p->km.TileMapRing;
-    if (edge && ring && edge != ring)
-        npt_ring_order_after_ring(ring, edge, p->km.TileMapSeqno);
-    LeaveCriticalSection(&p->km.QueueLock);
-}
+/* The host applies a mapping when it decodes it from the device's one
+ * ring, so whatever any queue sends after it is behind it there: work of
+ * another queue reaches the ring with an ExecuteCommandLists, which first
+ * publishes what every thread has staged
+ * (npt_overrides_d3d12_queue.c). */
 
 VOID APIENTRY
 t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
@@ -968,9 +900,6 @@ t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
         if (!InterlockedExchange(&onceF, 1))
             TR_LOG("12.UpdateTileMappings: forwarding to the host (sparse "
                    "backing; regions=%u ranges=%u)", NumRegions, NumRanges);
-        /* Against a pending edge from another queue, so mappings apply in
-         * the order the app issued them. */
-        t12TileMapOrder(q);
         const UINT64 start = q->km.HasHwQueue ? triton12HwQueueBatchBegin(q) : 0;
         ID3D12CommandQueue_UpdateTileMappings(
             q->core.pQueue, r->core.pResource, NumRegions,
@@ -982,7 +911,6 @@ t12UpdateTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hRes,
             (D3D12_TILE_MAPPING_FLAGS)Flags);
         if (q->km.HasHwQueue)
             triton12HwQueueBatchEnd(q, start, NULL, 0);
-        t12TileMapPublish(q);
         return;
     }
     static LONG once;
@@ -1006,7 +934,6 @@ t12CopyTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hDst,
         static LONG onceF;
         if (!InterlockedExchange(&onceF, 1))
             TR_LOG("12.CopyTileMappings: forwarding to the host (sparse backing)");
-        t12TileMapOrder(q);
         const UINT64 start = q->km.HasHwQueue ? triton12HwQueueBatchBegin(q) : 0;
         ID3D12CommandQueue_CopyTileMappings(
             q->core.pQueue, d->core.pResource,
@@ -1016,7 +943,6 @@ t12CopyTileMappings(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDI_HRESOURCE hDst,
             (D3D12_TILE_MAPPING_FLAGS)Flags);
         if (q->km.HasHwQueue)
             triton12HwQueueBatchEnd(q, start, NULL, 0);
-        t12TileMapPublish(q);
         return;
     }
     static LONG once;

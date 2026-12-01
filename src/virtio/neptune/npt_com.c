@@ -266,8 +266,6 @@ npt_com_default_addref(void *self)
 
 static void npt_com_destroy(struct npt_com_base *com);
 static void npt_com_destroy_cascade(struct npt_com_base *com);
-static struct npt_ring *npt_com_acquire_dc_sc_ring(struct npt_device *dev);
-static void npt_com_release_dc_sc_ring(struct npt_device *dev);
 
 uint32_t NPT_STDMETHODCALLTYPE
 npt_com_default_release(void *self)
@@ -332,27 +330,15 @@ npt_com_destroy(struct npt_com_base *com)
    npt_com_memo_flush(com);
 
    /* Order: cache_remove (concurrent lookup misses us), aux_release,
-    * COM_RELEASE, DC/SC ring unref (after ring's batch sees the
-    * COM_RELEASE), aux_destroy, free, then drop device refs (the last
+    * COM_RELEASE, aux_destroy, free, then drop device refs (the last
     * release may destroy dev). */
    if (com->base.device)
       npt_device_wrapper_cache_remove(com->base.device, com->base.id);
    if (com->aux_release)
       com->aux_release(com->aux);
    npt_com_send_release(com->base.device, com->base.id);
-   if (com->base.device && com->base.instance_ring) {
-      if (com->base.private_instance_ring) {
-         struct npt_device *dev = com->base.device;
-         mtx_lock(&dev->instance_rings_mutex);
-         list_del(&com->base.instance_ring->instance_head);
-         mtx_unlock(&dev->instance_rings_mutex);
-         npt_ring_destroy(com->base.instance_ring);
-      } else {
-         npt_com_release_dc_sc_ring(com->base.device);
-      }
-      com->base.instance_ring = NULL;
-      com->base.private_instance_ring = false;
-   }
+   /* The instance ring is its owner's to free (aux_destroy). */
+   com->base.instance_ring = NULL;
    if (com->aux_destroy)
       com->aux_destroy(com->aux);
    atomic_fetch_sub_explicit(&com->base.priv_ref, NPT_PRIV_REF_DYING,
@@ -392,89 +378,6 @@ npt_com_destroy_cascade(struct npt_com_base *com)
    npt_com_drop_hold_cascade(identity);
 }
 
-/*
- * Pin DC* / SC* IIDs (single-threaded-per-instance by D3D11/DXGI
- * contract) onto the shared DC/SC ring so host dispatch stays serial.
- * Off when multi_ring_enabled is false (primary is then the only
- * dispatch thread, so there's nothing to protect).
- */
-static bool
-npt_com_iid_needs_instance_ring(const struct npt_device *dev,
-                                const GUID *iid)
-{
-   if (!dev->multi_ring_enabled)
-      return false;
-   static const GUID *const dc_sc_iids[] = {
-      &NPT_IID_ID3D11DeviceContext,
-      &NPT_IID_ID3D11DeviceContext1,
-      &NPT_IID_ID3D11DeviceContext2,
-      &NPT_IID_ID3D11DeviceContext3,
-      &NPT_IID_ID3D11DeviceContext4,
-      /* A method of the context in all but name: its calls are ordered
-       * with the context's. */
-      &NPT_IID_ID3D11NeptuneExtContext,
-      &NPT_IID_IDXGISwapChain,
-      &NPT_IID_IDXGISwapChain1,
-      &NPT_IID_IDXGISwapChain2,
-      &NPT_IID_IDXGISwapChain3,
-      &NPT_IID_IDXGISwapChain4,
-      &NPT_IID_IDXGISwapChainMedia,
-      /* D3D12 command queues are pinned explicitly by type via
-       * npt_com_pin_queue_ring (the generic path can't see the queue
-       * desc); command lists deliberately stay on TLS rings for
-       * parallel recording. */
-   };
-   for (size_t i = 0;
-        i < sizeof(dc_sc_iids) / sizeof(dc_sc_iids[0]); i++) {
-      if (npt_com_iid_equal(iid, dc_sc_iids[i]))
-         return true;
-   }
-   return false;
-}
-
-/*
- * Lazily create dev's shared DC/SwapChain ring.  DXGI requires Present
- * on the same thread as the immediate context, and the host D3D
- * library has no internal locks coordinating DC vs SC vs Device, so
- * every DC* and SC* wrapper multiplexes through one ring per device.
- */
-static struct npt_ring *
-npt_com_acquire_dc_sc_ring(struct npt_device *dev)
-{
-   /* Fast path only while a holder keeps the ring alive: the last
-    * release destroys it under the mutex, so a ref taken from a zero
-    * count could land on a freed ring. */
-   uint32_t refs =
-      atomic_load_explicit(&dev->dc_sc_ring_refs, memory_order_relaxed);
-   while (refs) {
-      if (atomic_compare_exchange_weak_explicit(&dev->dc_sc_ring_refs, &refs,
-                                                refs + 1,
-                                                memory_order_acquire,
-                                                memory_order_relaxed))
-         return atomic_load_explicit(&dev->dc_sc_ring, memory_order_acquire);
-   }
-
-   mtx_lock(&dev->instance_rings_mutex);
-   struct npt_ring *ring =
-      atomic_load_explicit(&dev->dc_sc_ring, memory_order_relaxed);
-   if (!ring) {
-      const size_t extra_size = sizeof(uint32_t);
-      struct npt_ring_layout layout;
-      npt_ring_get_layout(NPT_DC_SC_RING_BUFFER_SIZE, extra_size, &layout);
-      const uint64_t ring_id = atomic_fetch_add(&dev->next_ring_id, 1);
-      ring = npt_ring_create(dev, &layout, ring_id, false /* is_tls_ring */);
-      if (ring) {
-         list_addtail(&ring->instance_head, &dev->instance_rings);
-         atomic_store_explicit(&dev->dc_sc_ring, ring, memory_order_release);
-      }
-   }
-   if (ring)
-      atomic_fetch_add_explicit(&dev->dc_sc_ring_refs, 1,
-                                memory_order_relaxed);
-   mtx_unlock(&dev->instance_rings_mutex);
-   return ring;
-}
-
 void *
 npt_com_family_aux(void *self, void (*aux_destroy)(void *aux))
 {
@@ -486,76 +389,11 @@ npt_com_family_aux(void *self, void (*aux_destroy)(void *aux))
    return NULL;
 }
 
-static void npt_com_release_dc_sc_ring(struct npt_device *dev);
-
-struct npt_ring *
-npt_com_object_ring_seqno(void *self, uint32_t *out_seqno)
-{
-   struct npt_ring *ring = npt_com_self_ring(self);
-   if (out_seqno)
-      *out_seqno = ring ? npt_ring_seqno_now(ring) : 0;
-   return ring;
-}
-
-void
-npt_com_pin_queue_ring(void *self, bool direct)
-{
-   struct npt_com_base *com = self;
-   struct npt_device *dev = com ? com->base.device : NULL;
-   if (!dev || !dev->multi_ring_enabled || com->base.instance_ring)
-      return;
-
-   if (direct) {
-      /* Share the DC/SC ring so submissions serialize with present. */
-      com->base.instance_ring = npt_com_acquire_dc_sc_ring(dev);
-      return;
-   }
-
-   struct npt_ring_layout layout;
-   npt_ring_get_layout(NPT_DC_SC_RING_BUFFER_SIZE, sizeof(uint32_t),
-                       &layout);
-   const uint64_t ring_id = atomic_fetch_add(&dev->next_ring_id, 1);
-   struct npt_ring *ring = npt_ring_create(dev, &layout, ring_id,
-                                           false /* is_tls_ring */);
-   if (!ring)
-      return; /* fall back to the caller's TLS ring */
-
-   mtx_lock(&dev->instance_rings_mutex);
-   list_addtail(&ring->instance_head, &dev->instance_rings);
-   mtx_unlock(&dev->instance_rings_mutex);
-
-   com->base.instance_ring = ring;
-   com->base.private_instance_ring = true;
-}
-
-static void
-npt_com_release_dc_sc_ring(struct npt_device *dev)
-{
-   if (atomic_fetch_sub_explicit(&dev->dc_sc_ring_refs, 1,
-                                 memory_order_acq_rel) != 1)
-      return;
-   mtx_lock(&dev->instance_rings_mutex);
-   struct npt_ring *ring =
-      atomic_load_explicit(&dev->dc_sc_ring, memory_order_relaxed);
-   /* Re-check refs: another thread may have acquired between our
-    * dec and the mutex. */
-   if (ring &&
-       atomic_load_explicit(&dev->dc_sc_ring_refs, memory_order_relaxed) == 0) {
-      list_del(&ring->instance_head);
-      atomic_store_explicit(&dev->dc_sc_ring, (struct npt_ring *)NULL,
-                            memory_order_release);
-      mtx_unlock(&dev->instance_rings_mutex);
-      npt_ring_destroy(ring);
-      return;
-   }
-   mtx_unlock(&dev->instance_rings_mutex);
-}
-
-/* A wrapper for `id` from `entry`'s constructor with its self hold, aux
- * and instance ring, not yet published to the cache. */
+/* A wrapper for `id` from `entry`'s constructor with its self hold and
+ * aux, not yet published to the cache. */
 static struct npt_com_base *
 npt_com_build(struct npt_device *dev, const struct npt_com_ctor_entry *entry,
-              const GUID *ctor_iid, uint64_t id)
+              uint64_t id)
 {
    struct npt_com_base *com = entry->ctor(dev, id);
    if (!com)
@@ -569,16 +407,13 @@ npt_com_build(struct npt_device *dev, const struct npt_com_ctor_entry *entry,
       if (com->aux && entry->aux_init)
          entry->aux_init(com, dev, id);
    }
-   if (!com->base.instance_ring &&
-       npt_com_iid_needs_instance_ring(dev, ctor_iid))
-      com->base.instance_ring = npt_com_acquire_dc_sc_ring(dev);
    return com;
 }
 
 /* Undo a wrapper that was built but never published to the cache: the
  * cache holds another wrapper for its id, which owns the host ref. */
 static void
-npt_com_discard_unpublished(struct npt_device *dev, struct npt_com_base *com)
+npt_com_discard_unpublished(struct npt_com_base *com)
 {
    /* Its holds can be the last ones on those: drop them the way a
     * destroyed wrapper does. */
@@ -586,10 +421,6 @@ npt_com_discard_unpublished(struct npt_device *dev, struct npt_com_base *com)
    com->base.parent = NULL;
    npt_com_drop_hold_cascade(com->identity);
    com->identity = NULL;
-   if (com->base.instance_ring) {
-      npt_com_release_dc_sc_ring(dev);
-      com->base.instance_ring = NULL;
-   }
    atomic_store(&com->base.pub_ref, 0);
    atomic_store(&com->base.priv_ref, 0);
    if (com->aux_destroy)
@@ -630,7 +461,7 @@ npt_com_get_or_wrap(struct npt_device *dev, const GUID *iid,
          return NULL;
       }
 
-      struct npt_com_base *com = npt_com_build(dev, entry, iid, host_id);
+      struct npt_com_base *com = npt_com_build(dev, entry, host_id);
       if (!com)
          return NULL;
       com->base.parent = parent_wrapper;
@@ -642,7 +473,7 @@ npt_com_get_or_wrap(struct npt_device *dev, const GUID *iid,
                                                                com, &outcome);
       if (outcome == NPT_WRAPPER_CACHE_PUBLISHED)
          return com;
-      npt_com_discard_unpublished(dev, com);
+      npt_com_discard_unpublished(com);
       if (outcome == NPT_WRAPPER_CACHE_TAKEN)
          return winner;
       if (outcome == NPT_WRAPPER_CACHE_FAILED)
@@ -754,10 +585,8 @@ npt_com_wrap_canonical(struct npt_device *dev,
          npt_iid_from_object_type((npt_object_type)ref->type);
       const struct npt_com_ctor_entry *entry =
          ctor_iid ? npt_com_table_lookup_entry_mut(ctor_iid) : NULL;
-      if (!entry || !entry->iid || !entry->ctor) {
-         ctor_iid = iid;
+      if (!entry || !entry->iid || !entry->ctor)
          entry = iid ? npt_com_table_lookup_entry_mut(iid) : NULL;
-      }
       if (!entry || !entry->iid || !entry->ctor) {
          npt_log("npt_com_wrap_canonical: no ctor for type %u",
                  (unsigned)ref->type);
@@ -765,7 +594,7 @@ npt_com_wrap_canonical(struct npt_device *dev,
          return NULL;
       }
 
-      struct npt_com_base *com = npt_com_build(dev, entry, ctor_iid, id);
+      struct npt_com_base *com = npt_com_build(dev, entry, id);
       if (!com) {
          npt_ring_send_com_release_immediate(dev, id);
          return NULL;
@@ -785,18 +614,18 @@ npt_com_wrap_canonical(struct npt_device *dev,
       void *winner =
          npt_device_wrapper_cache_insert_if_absent(dev, id, com, &outcome);
       if (outcome == NPT_WRAPPER_CACHE_TAKEN) {
-         npt_com_discard_unpublished(dev, com);
+         npt_com_discard_unpublished(com);
          npt_com_confirm_tier(winner, iid, ref->type);
          npt_ring_send_com_release_immediate(dev, id);
          return winner;
       }
       if (outcome == NPT_WRAPPER_CACHE_RETRY) {
-         npt_com_discard_unpublished(dev, com);
+         npt_com_discard_unpublished(com);
          thrd_yield();
          continue;
       }
       if (outcome == NPT_WRAPPER_CACHE_FAILED) {
-         npt_com_discard_unpublished(dev, com);
+         npt_com_discard_unpublished(com);
          npt_ring_send_com_release_immediate(dev, id);
          return NULL;
       }

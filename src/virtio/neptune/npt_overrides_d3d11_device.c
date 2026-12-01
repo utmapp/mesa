@@ -68,18 +68,11 @@ dev_CreateBuffer_override(void *self,
                                        pInitialData != NULL);
    }
 
-   /* Sync under multi-ring (cross-ring Create->Use race), async on
-    * single-ring (FIFO ordering covers it). */
+   /* Async: ring FIFO orders the Create ahead of every use. */
    ID3D11Buffer *raw = NULL;
-   HRESULT hr;
-   if (dev->multi_ring_enabled) {
-      hr = npt_call_ID3D11Device_CreateBuffer(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-   } else {
-      npt_async_ID3D11Device_CreateBuffer(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-      hr = (HRESULT)0;  /* deferred-fatal: assume S_OK */
-   }
+   npt_async_ID3D11Device_CreateBuffer(
+      npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
+   HRESULT hr = (HRESULT)0;  /* deferred-fatal: assume S_OK */
 
    if (NPT_SUCCEEDED(hr) && raw && pInitialData && pInitialData->pSysMem &&
        pDesc && pDesc->ByteWidth > 0) {
@@ -241,17 +234,11 @@ dev_CreateTexture1D_override(void *self,
                                        pInitialData != NULL);
    }
 
-   /* Sync/async policy: see dev_CreateBuffer_override. */
+   /* Async: see dev_CreateBuffer_override. */
    ID3D11Texture1D *raw = NULL;
-   HRESULT hr;
-   if (dev->multi_ring_enabled) {
-      hr = npt_call_ID3D11Device_CreateTexture1D(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-   } else {
-      npt_async_ID3D11Device_CreateTexture1D(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-      hr = (HRESULT)0;
-   }
+   npt_async_ID3D11Device_CreateTexture1D(
+      npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
+   HRESULT hr = (HRESULT)0;
 
    if (NPT_SUCCEEDED(hr) && raw && pDesc) {
       const struct npt_d3d11_texture_desc d = {
@@ -296,17 +283,11 @@ dev_CreateTexture2D_override(void *self,
                                        pInitialData != NULL);
    }
 
-   /* Sync/async policy: see dev_CreateBuffer_override. */
+   /* Async: see dev_CreateBuffer_override. */
    ID3D11Texture2D *raw = NULL;
-   HRESULT hr;
-   if (dev->multi_ring_enabled) {
-      hr = npt_call_ID3D11Device_CreateTexture2D(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-   } else {
-      npt_async_ID3D11Device_CreateTexture2D(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-      hr = (HRESULT)0;
-   }
+   npt_async_ID3D11Device_CreateTexture2D(
+      npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
+   HRESULT hr = (HRESULT)0;
 
    if (NPT_SUCCEEDED(hr) && raw && pDesc) {
       const struct npt_d3d11_texture_desc d = {
@@ -351,17 +332,11 @@ dev_CreateTexture3D_override(void *self,
                                        pInitialData != NULL);
    }
 
-   /* Sync/async policy: see dev_CreateBuffer_override. */
+   /* Async: see dev_CreateBuffer_override. */
    ID3D11Texture3D *raw = NULL;
-   HRESULT hr;
-   if (dev->multi_ring_enabled) {
-      hr = npt_call_ID3D11Device_CreateTexture3D(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-   } else {
-      npt_async_ID3D11Device_CreateTexture3D(
-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
-      hr = (HRESULT)0;
-   }
+   npt_async_ID3D11Device_CreateTexture3D(
+      npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
+   HRESULT hr = (HRESULT)0;
 
    if (NPT_SUCCEEDED(hr) && raw && pDesc) {
       const struct npt_d3d11_texture_desc d = {
@@ -408,15 +383,9 @@ dev3_CreateTexture2D1_override(void *self,
    }
 
    ID3D11Texture2D1 *raw = NULL;
-   HRESULT hr;
-   if (dev->multi_ring_enabled) {
-      hr = npt_call_ID3D11Device3_CreateTexture2D1(
-         npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
-   } else {
-      npt_async_ID3D11Device3_CreateTexture2D1(
-         npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
-      hr = (HRESULT)0;
-   }
+   npt_async_ID3D11Device3_CreateTexture2D1(
+      npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
+   HRESULT hr = (HRESULT)0;
 
    if (NPT_SUCCEEDED(hr) && raw && pDesc1) {
       const struct npt_d3d11_texture_desc d = {
@@ -462,15 +431,9 @@ dev3_CreateTexture3D1_override(void *self,
    }
 
    ID3D11Texture3D1 *raw = NULL;
-   HRESULT hr;
-   if (dev->multi_ring_enabled) {
-      hr = npt_call_ID3D11Device3_CreateTexture3D1(
-         npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
-   } else {
-      npt_async_ID3D11Device3_CreateTexture3D1(
-         npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
-      hr = (HRESULT)0;
-   }
+   npt_async_ID3D11Device3_CreateTexture3D1(
+      npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
+   HRESULT hr = (HRESULT)0;
 
    if (NPT_SUCCEEDED(hr) && raw && pDesc1) {
       const struct npt_d3d11_texture_desc d = {

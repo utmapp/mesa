@@ -32,10 +32,9 @@ struct npt_object {
    _Atomic uint32_t priv_ref;
    struct npt_device *device;
    struct npt_com_base *parent;
-   /* Non-NULL for single-threaded-per-instance interfaces (DC*, SC*)
-    * to keep host dispatch serial across guest threads; NULL for
-    * thread-safe-by-contract interfaces, which fall through to the
-    * caller's TLS ring. */
+   /* Non-NULL for a wrapper whose calls go somewhere of its own (a
+    * command list's recorder, npt_recorder.h); NULL for the rest, whose
+    * calls go on the device's ring. */
    struct npt_ring *instance_ring;
    /* Number of npt_device_acquire refs inherited by this wrapper.
     * Each top-level entry point bumps this on the returned wrapper
@@ -43,26 +42,19 @@ struct npt_object {
     * issues exactly this many releases. */
    _Atomic uint32_t device_ref_holds;
 
-   /* Per-object wire ordering across TLS rings.  Interfaces whose calls
+   /* Per-object wire ordering across threads.  Interfaces whose calls
     * are sequential by API contract but may legally migrate threads
     * BETWEEN calls (D3D12 command lists: single-threaded recording, no
     * thread affinity) set ring_ordered at wrapper construction.  When a
-    * flagged object's next call lands on a different ring than its
-    * previous one, npt_com_self_ring orders the new ring after the
-    * previous one on the host, so it decodes this object's commands in
-    * call order.  Without this, a recording handoff split a list's
-    * commands across two rings with no ordering, and the host draws the
-    * result out of order. */
+    * flagged object's next call comes from a different thread than its
+    * previous one, npt_com_self_ring publishes what the previous thread
+    * staged, so the host decodes this object's commands in call
+    * order. */
    bool ring_ordered;
-   _Atomic uint64_t order_ring_id;
-   /* Single-ring model: the staging index (npt_ring_stage_self_index)
-    * of the thread that last submitted on this object, so a call from
-    * another thread first publishes what that thread still holds. */
+   /* The staging index (npt_ring_stage_self_index) of the thread that
+    * last submitted on this object, so a call from another thread first
+    * publishes what that thread still holds. */
    _Atomic uint32_t stage_index;
-   /* instance_ring is this object's PRIVATE ring (not the shared DC/SC
-    * ring): npt_com_destroy destroys it instead of unrefing the shared
-    * ring.  Set only by npt_com_pin_queue_ring. */
-   bool private_instance_ring;
 };
 
 /* Added to priv_ref for the duration of npt_com_destroy, so no count it
@@ -84,8 +76,6 @@ npt_object_init(struct npt_object *obj, uint64_t host_id,
    obj->instance_ring = NULL;
    atomic_store_explicit(&obj->device_ref_holds, 0, memory_order_relaxed);
    obj->ring_ordered = false;
-   obj->private_instance_ring = false;
-   atomic_store_explicit(&obj->order_ring_id, 0, memory_order_relaxed);
    atomic_store_explicit(&obj->stage_index, 0, memory_order_relaxed);
 }
 

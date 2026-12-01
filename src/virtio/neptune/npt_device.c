@@ -9,7 +9,6 @@
 #include "npt_env.h"
 #include "npt_event.h"
 #include "npt_recorder.h"
-#include "npt_tls.h"
 #include "npt_workaround.h"
 #include "npt_ring.h"
 
@@ -340,34 +339,15 @@ npt_device_create_on(struct npt_renderer *renderer, bool is_private)
    atomic_store(&dev->next_ring_id, 1);
    npt_wrapper_cache_init(&dev->wrapper_cache);
 
-   mtx_init(&dev->tls_rings_mutex, mtx_plain);
-   list_inithead(&dev->tls_rings);
-   npt_tls_once_init();
-
-   mtx_init(&dev->instance_rings_mutex, mtx_plain);
-   list_inithead(&dev->instance_rings);
-   atomic_store_explicit(&dev->dc_sc_ring, (struct npt_ring *)NULL,
-                         memory_order_relaxed);
-   atomic_store_explicit(&dev->dc_sc_ring_refs, 0, memory_order_relaxed);
-
-   /* One ring per device.  The per-thread rings (NPT_PERF=multi_ring, gone)
-    * measured +0.3% Time Spy GT1 and -5% presentloop against one ring, and
-    * their ring handoff had a leak and a use-after-free; nothing turns them
-    * on any more. */
-   dev->multi_ring_enabled = false;
-
+   /* One ring per device: every wrapper's commands go through it, so ring
+    * FIFO orders creates before uses and writes before reads. */
    struct npt_ring_layout layout;
-   const uint32_t primary_size = dev->multi_ring_enabled
-      ? NPT_RING_BUFFER_SIZE_MULTI
-      : NPT_RING_BUFFER_SIZE_SINGLE;
-   npt_ring_get_layout(primary_size, 0, &layout);
+   npt_ring_get_layout(NPT_RING_BUFFER_SIZE, 0, &layout);
 
    uint64_t ring_id = atomic_fetch_add(&dev->next_ring_id, 1);
-   dev->ring = npt_ring_create(dev, &layout, ring_id, false /* primary */);
+   dev->ring = npt_ring_create(dev, &layout, ring_id);
    if (!dev->ring) {
       npt_log("failed to create ring");
-      mtx_destroy(&dev->instance_rings_mutex);
-      mtx_destroy(&dev->tls_rings_mutex);
       npt_wrapper_cache_fini(&dev->wrapper_cache);
       npt_renderer_destroy(dev->renderer);
       free(dev);
@@ -375,7 +355,7 @@ npt_device_create_on(struct npt_renderer *renderer, bool is_private)
    }
    /* One ring for the device: recording threads stage into it
     * (npt_ring.h, "Per-thread staging"). */
-   dev->ring->staging = !dev->multi_ring_enabled;
+   dev->ring->staging = true;
 
    npt_shmem_pool_init(&dev->data_pool, NPT_DATA_SHMEM_MIN_ALLOC);
    npt_shmem_pool_init(&dev->map_pool,  NPT_MAP_POOL_INITIAL_SIZE);
@@ -472,25 +452,9 @@ npt_device_destroy(struct npt_device *dev)
    }
    mtx_destroy(&dev->feedback_pool_init_mutex);
 
-   /* Tear down TLS rings before primary.  Two-stage: this destroys
-    * the ring and clears tr->ring; the tls_ring struct is freed by the
-    * thread's tss dtor. */
-   mtx_lock(&dev->tls_rings_mutex);
-   list_for_each_entry_safe(struct npt_tls_ring, tr, &dev->tls_rings,
-                            dev_head) {
-      /* Reinit so concurrent thread-exit dtors see empty and skip. */
-      list_delinit(&tr->dev_head);
-      mtx_unlock(&dev->tls_rings_mutex);
-      npt_tls_destroy_ring(tr);
-      mtx_lock(&dev->tls_rings_mutex);
-   }
-   mtx_unlock(&dev->tls_rings_mutex);
-
    npt_ring_destroy(dev->ring);
    /* After the ring: its references were the last readers of the chunks. */
    npt_recorder_pool_fini(dev);
-   mtx_destroy(&dev->instance_rings_mutex);
-   mtx_destroy(&dev->tls_rings_mutex);
    npt_wrapper_cache_fini(&dev->wrapper_cache);
    /* The pools above handed their shmems to the reaper; retire the ones
     * that name this renderer before it goes away. */
@@ -781,9 +745,5 @@ npt_device_alloc_feedback_slot(struct npt_device *dev,
 struct npt_ring *
 npt_device_method_ring(struct npt_device *dev)
 {
-   if (!dev)
-      return NULL;
-   struct npt_ring *r =
-      atomic_load_explicit(&dev->dc_sc_ring, memory_order_acquire);
-   return r ? r : dev->ring;
+   return dev ? dev->ring : NULL;
 }

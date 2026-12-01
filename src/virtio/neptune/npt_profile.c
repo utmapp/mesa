@@ -180,17 +180,6 @@ npt_profile_cmp_desc(const void *a, const void *b)
    return 0;
 }
 
-/* For the kind= field on NPT-PROF-GUEST-RING. */
-static const char *
-npt_profile_ring_kind(const struct npt_ring *ring)
-{
-   if (ring->is_tls_ring)
-      return "tls";
-   if (ring->device && ring == ring->device->ring)
-      return "primary";
-   return "instance";
-}
-
 /* Sum each ring's profile counters into one aggregate. */
 static void
 npt_profile_agg_snapshot(struct npt_profile_ring *agg)
@@ -204,10 +193,6 @@ npt_profile_agg_snapshot(struct npt_profile_ring *agg)
       agg->submits_sync        += p->submits_sync;
       agg->bytes_submitted     += p->bytes_submitted;
       agg->notifies            += p->notifies;
-      agg->kernel_syncs        += p->kernel_syncs;
-      agg->kernel_waits        += p->kernel_waits;
-      agg->kernel_flushes      += p->kernel_flushes;
-      agg->publishes           += p->publishes;
       agg->indirect_submits    += p->indirect_submits;
       agg->full_waits          += p->full_waits;
       agg->space_wait_iters    += p->space_wait_iters;
@@ -401,10 +386,6 @@ npt_profile_dump(const char *reason)
       agg.submits_sync        += p->submits_sync;
       agg.bytes_submitted     += p->bytes_submitted;
       agg.notifies            += p->notifies;
-      agg.kernel_syncs        += p->kernel_syncs;
-      agg.kernel_waits        += p->kernel_waits;
-      agg.kernel_flushes      += p->kernel_flushes;
-      agg.publishes           += p->publishes;
       agg.indirect_submits    += p->indirect_submits;
       agg.full_waits          += p->full_waits;
       agg.space_wait_iters    += p->space_wait_iters;
@@ -416,25 +397,19 @@ npt_profile_dump(const char *reason)
       agg.stage_flushes       += p->stage_flushes;
       agg.stage_bytes         += p->stage_bytes;
 
-      npt_log("NPT-PROF-GUEST-RING reason=%s ring_id=%llu kind=%s "
-              "is_tls=%d submits=%llu async=%llu sync=%llu bytes=%llu "
-              "notify=%llu ksync=%llu kwait=%llu kflush=%llu publish=%llu indirect=%llu full_waits=%llu "
+      npt_log("NPT-PROF-GUEST-RING reason=%s ring_id=%llu kind=primary "
+              "submits=%llu async=%llu sync=%llu bytes=%llu "
+              "notify=%llu indirect=%llu full_waits=%llu "
               "space_iters=%llu reply_waits=%llu reply_iters=%llu "
               "submit_ns=%llu reply_ns=%llu rt=%llu "
               "stage_flushes=%llu stage_bytes=%llu",
               reason ? reason : "?",
               (unsigned long long)r->id,
-              npt_profile_ring_kind(r),
-              r->is_tls_ring ? 1 : 0,
               (unsigned long long)p->submits,
               (unsigned long long)p->submits_async,
               (unsigned long long)p->submits_sync,
               (unsigned long long)p->bytes_submitted,
               (unsigned long long)p->notifies,
-              (unsigned long long)p->kernel_syncs,
-              (unsigned long long)p->kernel_waits,
-              (unsigned long long)p->kernel_flushes,
-              (unsigned long long)p->publishes,
               (unsigned long long)p->indirect_submits,
               (unsigned long long)p->full_waits,
               (unsigned long long)p->space_wait_iters,
@@ -449,7 +424,7 @@ npt_profile_dump(const char *reason)
    mtx_unlock(&npt_profile.rings_mutex);
 
    npt_log("NPT-PROF-GUEST reason=%s submits=%llu async=%llu sync=%llu "
-           "bytes=%llu notify=%llu ksync=%llu kwait=%llu kflush=%llu publish=%llu indirect=%llu full_waits=%llu "
+           "bytes=%llu notify=%llu indirect=%llu full_waits=%llu "
            "space_iters=%llu reply_waits=%llu reply_iters=%llu "
            "submit_ns=%llu reply_ns=%llu rt=%llu "
            "stage_flushes=%llu stage_bytes=%llu",
@@ -459,10 +434,6 @@ npt_profile_dump(const char *reason)
            (unsigned long long)agg.submits_sync,
            (unsigned long long)agg.bytes_submitted,
            (unsigned long long)agg.notifies,
-           (unsigned long long)agg.kernel_syncs,
-           (unsigned long long)agg.kernel_waits,
-           (unsigned long long)agg.kernel_flushes,
-           (unsigned long long)agg.publishes,
            (unsigned long long)agg.indirect_submits,
            (unsigned long long)agg.full_waits,
            (unsigned long long)agg.space_wait_iters,

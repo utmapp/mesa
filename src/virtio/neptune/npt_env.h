@@ -37,22 +37,6 @@ enum npt_debug {
     * experiments where the guest is meant to drive resolution changes. */
    NPT_DEBUG_EXPOSE_ALL_MODES        = 1ull << 3,
 
-   /* Cap the D3D11 DDI advertisement at D3DWDDM2_0 (drop 2_1/2_2).
-    * Triage lever: separates "new-tier DDI table bug" from "cap bug"
-    * without a rebuild. */
-   NPT_DEBUG_WDDM2_0_ONLY            = 1ull << 5,
-
-   /* Drop the cross-queue submission ordering the D3D12 queues impose on
-    * each other, restoring the host's concurrent execution of independent
-    * queues.  Recovers the async-compute overlap at the cost of the
-    * ordering an app's unobservable Wait() would have given it. */
-   NPT_DEBUG_NO_D3D12_XQUEUE_ORDER   = 1ull << 7,
-
-   /* Keep D3D12 command queues off the scheduler's hardware queues, as with
-    * a runtime older than DDI 0050: a virtual context, the gate on a queue
-    * beside it, and the submission-order ties between queues.  For telling
-    * the two apart (tritonQueueKm12.c). */
-   NPT_DEBUG_NO_D3D12_HWQUEUE        = 1ull << 8,
 };
 
 struct npt_env {

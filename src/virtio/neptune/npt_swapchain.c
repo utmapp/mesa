@@ -19,7 +19,7 @@
  *                   via the SHARED transport, bound to guest blobs
  *                   whose dmabufs feed the X11 WSI.
  *   Present         CopyResource(pool[i], backbuffer) + Flush on the
- *                   DC/SC ring, then wsi_present(i).  A multisampled
+ *                   device's ring, then wsi_present(i).  A multisampled
  *                   backbuffer is resolved first and copied from its
  *                   resolve target; a format the pool cannot hold is
  *                   drawn into it by a pre-recorded command list.

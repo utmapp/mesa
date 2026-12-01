@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  * Per-process Neptune device: refcounted singleton owning the
- * renderer, primary ring, wrapper cache, TLS / DC-SC / instance
- * rings, data shmem pool, and Win32 event emulation.
+ * renderer, ring, wrapper cache, data shmem pool, and Win32 event
+ * emulation.
  */
 
 #ifndef NPT_DEVICE_H
@@ -37,7 +37,7 @@ struct npt_wrapper_cache {
 
 struct npt_device {
    struct npt_renderer *renderer;
-   /* Primary ring; fallback when TLS rings are disabled. */
+   /* The device's one ring. */
    struct npt_ring *ring;
 
    struct npt_shmem_pool data_pool;
@@ -79,31 +79,6 @@ struct npt_device {
 
    _Atomic uint64_t next_ring_id;
 
-   /* Per-thread TLS ring list.  Walked by device_destroy and by the
-    * cross-ring drain barrier. */
-   mtx_t tls_rings_mutex;
-   struct list_head tls_rings;
-
-   /* Per-instance rings for single-threaded-per-instance interfaces;
-    * walked alongside tls_rings by the drain barrier. */
-   mtx_t instance_rings_mutex;
-   struct list_head instance_rings;
-
-   /* Shared ring for DC + SC: DXGI requires Present on the immediate-
-    * context thread and the host D3D library has no internal locking
-    * to coordinate DC vs SC vs Device, so DC and SC must share one
-    * dispatch thread.  Lazy under instance_rings_mutex.  Torn down
-    * when dc_sc_ring_refs hits zero. */
-   _Atomic(struct npt_ring *) dc_sc_ring;
-   _Atomic uint32_t dc_sc_ring_refs;
-
-   /*
-    * Multi-ring toggle: per-thread TLS rings for non-DC/SC traffic
-    * AND the shared DC/SC instance ring.  Off => everything funnels
-    * to primary.  Always off (npt_device_create).
-    */
-   bool multi_ring_enabled;
-
    struct npt_wrapper_cache wrapper_cache;
 
    /* Win32 event-HANDLE emulation; opaque, defined in npt_event.c. */
@@ -125,17 +100,12 @@ struct npt_device {
 };
 
 /*
- * Primary-ring size:
- *   Multi-ring: primary carries only COM_RELEASE_BATCH and stragglers;
- *   the DC/SC and TLS rings soak up high-volume traffic, so 256 KiB is
- *   plenty.
- *   Single-ring: primary IS the whole bus, so 2 MiB to absorb Create
- *   and Release bursts.  Keeps the direct/indirect threshold
- *   (buffer_size >> 4) at 128 KiB, large enough that most
- *   RESOURCE_UPDATE payloads stay on the fast inline path.
+ * Ring size: the ring is the whole bus, so 2 MiB to absorb Create and
+ * Release bursts.  Keeps the direct/indirect threshold
+ * (buffer_size >> 4) at 128 KiB, large enough that most
+ * RESOURCE_UPDATE payloads stay on the fast inline path.
  */
-#define NPT_RING_BUFFER_SIZE_MULTI   (256u * 1024u)
-#define NPT_RING_BUFFER_SIZE_SINGLE  (2u * 1024u * 1024u)
+#define NPT_RING_BUFFER_SIZE  (2u * 1024u * 1024u)
 /* Power-of-two initial; pool doubles on growth and never recycles
  * slot offsets, so old shmems just stick around. */
 #define NPT_FEEDBACK_POOL_INITIAL_SIZE (16u * 1024u)
@@ -144,9 +114,6 @@ struct npt_device {
  * the host poll thread and guest readers. */
 #define NPT_FEEDBACK_SLOT_ALIGN 64u
 
-/* Same 16 KiB sizing as TLS rings -- DC/SC method dispatches are small
- * and latency dominates. */
-#define NPT_DC_SC_RING_BUFFER_SIZE   (16u * 1024u)
 #define NPT_DATA_SHMEM_MIN_ALLOC   (64 * 1024)
 /* Map-pool starts large enough to hold a fair working set of dynamic
  * CB / vertex-buffer Maps without immediately growing.  Doubles on
@@ -233,9 +200,7 @@ npt_device_free_feedback_slot(struct npt_device *dev,
 
 /*
  * Ring for handwritten paths that touch DC state (Map/Unmap, fence
- * arming, CreateBuffer initial data, ...): the shared DC/SC ring if
- * lazily created, else primary.  Falls back to primary on the first
- * setup calls (D3D11CreateDevice) which don't race DC state.
+ * arming, CreateBuffer initial data, ...): the device's ring.
  */
 struct npt_ring *
 npt_device_method_ring(struct npt_device *dev);

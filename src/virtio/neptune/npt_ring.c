@@ -8,7 +8,6 @@
 #include "npt_device.h"
 #include "npt_profile.h"
 #include "npt_recorder.h"
-#include "npt_tls.h"
 
 #include "util/os_misc.h"
 #ifndef _WIN32
@@ -24,10 +23,6 @@ static void
 npt_ring_notify(struct npt_ring *ring);
 
 #define NPT_RING_IDLE_TIMEOUT_NS (1000000) /* 1ms */
-/* TLS rings park 10x longer than the primary ring's 1ms idle so
- * worker-thread traffic doesn't churn the host wakeup path.  +9ms
- * worst-case first-submit-after-park latency. */
-#define NPT_TLS_RING_IDLE_TIMEOUT_NS (10000000) /* 10ms */
 
 /* The host monitor's heartbeat period; the watchdog's checks are spaced
  * well beyond it so a healthy host isn't killed. */
@@ -113,10 +108,10 @@ npt_ring_watchdog_tick(struct npt_ring *ring)
       const uint32_t tail =
          atomic_load_explicit(ring->tail, memory_order_acquire);
       npt_log("watchdog: ring %llu heartbeat stopped at %u for %u "
-              "checks, status=0x%x head=%u tail=%u cur=%u is_tls=%d -- "
+              "checks, status=0x%x head=%u tail=%u cur=%u -- "
               "host worker gone; marking renderer lost",
               (unsigned long long)ring->id, beat, ring->watchdog_misses,
-              status, head, tail, ring->cur, (int)ring->is_tls_ring);
+              status, head, tail, ring->cur);
       if (ring->renderer)
          npt_renderer_set_lost(ring->renderer);
       ring->watchdog_misses = 0;
@@ -337,7 +332,6 @@ npt_ring_publish_locked(struct npt_ring *ring, bool kick)
       return;
    npt_ring_store_tail(ring);
    ring->published = ring->cur;
-   npt_profile_record_publish(&ring->profile);
    if (kick)
       npt_ring_doorbell_locked(ring);
    else
@@ -771,16 +765,15 @@ npt_ring_submit_locked(struct npt_ring *ring,
    if (publish) {
       npt_ring_store_tail(ring);
       ring->published = ring->cur;
-      npt_profile_record_publish(&ring->profile);
    }
 
    const uint32_t status = npt_ring_load_status(ring);
    if (unlikely(status & NPT_RING_STATUS_FATAL_BIT)) {
-      npt_log("ring fatal error (ring %llu status=0x%x head=%u tail=%u cur=%u is_tls=%d)",
+      npt_log("ring fatal error (ring %llu status=0x%x head=%u tail=%u cur=%u)",
               (unsigned long long)ring->id, status,
               atomic_load_explicit(ring->head, memory_order_relaxed),
               atomic_load_explicit(ring->tail, memory_order_relaxed),
-              ring->cur, (int)ring->is_tls_ring);
+              ring->cur);
       return false;
    }
 
@@ -800,64 +793,12 @@ npt_ring_send_com_release(struct npt_device *dev, uint64_t host_id)
    if (!dev || !dev->ring || !host_id)
       return;
 
-   struct npt_ring *ring = npt_tls_peek_ring(dev);
-   if (!ring)
-      ring = dev->ring;
-
    /* The last release follows every use of the object in program order,
     * but a use another thread staged (a list recorded on one thread and
     * released from another) is not on the ring yet, and the release
-    * would decode ahead of it.  Publish every stage first; the ring
-    * snapshot below is the multi-ring equivalent. */
-   npt_ring_stage_flush_all(ring);
-
-   /* Every other ring's published position rides with the release
-    * (struct npt_cmd_com_release): this thread reads those tails
-    * exactly, the host would read them through its cache with a lag. */
-   struct npt_ring_edge stack_edges[32];
-   struct npt_ring_edge *edges = stack_edges;
-   uint32_t cap = sizeof(stack_edges) / sizeof(stack_edges[0]);
-   uint32_t n = npt_tls_snapshot_ring_tails(dev, ring->id, edges, cap);
-   while (n > cap) {
-      if (edges != stack_edges)
-         free(edges);
-      cap = n;
-      edges = malloc(cap * sizeof(*edges));
-      if (!edges)
-         return;
-      n = npt_tls_snapshot_ring_tails(dev, ring->id, edges, cap);
-   }
-
-   struct npt_cmd_com_release header;
-   memset(&header, 0, sizeof(header));
-   header.header.cmd_type =
-      NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_COM,
-                             NPT_TRANSPORT_COM_RELEASE);
-   header.header.cmd_size =
-      sizeof(header) + n * sizeof(struct npt_cmd_com_release_wait);
-   header.header.object_id = host_id;
-
-   struct npt_cmd_com_release_wait stack_waits[32];
-   struct npt_cmd_com_release_wait *waits = stack_waits;
-   if (n > sizeof(stack_waits) / sizeof(stack_waits[0])) {
-      waits = malloc(n * sizeof(*waits));
-      if (!waits) {
-         if (edges != stack_edges)
-            free(edges);
-         return;
-      }
-   }
-   for (uint32_t i = 0; i < n; i++) {
-      waits[i].ring_id = edges[i].ring_id;
-      waits[i].seqno = edges[i].seqno;
-      waits[i].pad = 0;
-   }
-   npt_ring_submit_raw_with_payload(ring, &header, sizeof(header), waits,
-                                    n * sizeof(*waits), n * sizeof(*waits));
-   if (waits != stack_waits)
-      free(waits);
-   if (edges != stack_edges)
-      free(edges);
+    * would decode ahead of it.  Publish every stage first. */
+   npt_ring_stage_flush_all(dev->ring);
+   npt_ring_send_com_release_immediate(dev, host_id);
 }
 
 void
@@ -866,9 +807,7 @@ npt_ring_send_com_release_immediate(struct npt_device *dev, uint64_t host_id)
    if (!dev || !dev->ring || !host_id)
       return;
 
-   struct npt_ring *ring = npt_tls_peek_ring(dev);
-   if (!ring)
-      ring = dev->ring;
+   struct npt_ring *ring = dev->ring;
 
    struct npt_cmd_com_release header;
    memset(&header, 0, sizeof(header));
@@ -979,32 +918,6 @@ npt_ring_order_after_edges(struct npt_ring *ring,
    for (uint32_t i = 0; i < count; i++)
       npt_ring_order_after_locked(ring, edges[i].ring_id, edges[i].seqno);
    npt_ring_unlock_and_notify(ring);
-}
-
-void
-npt_ring_order_after_all(struct npt_ring *ring)
-{
-   if (!ring || !ring->device)
-      return;
-
-   struct npt_ring_edge stack_edges[32];
-   struct npt_ring_edge *edges = stack_edges;
-   uint32_t cap = sizeof(stack_edges) / sizeof(stack_edges[0]);
-   uint32_t n = npt_tls_snapshot_ring_tails(ring->device, ring->id, edges, cap);
-   while (n > cap) {
-      /* More rings than the stack buffer holds: size to the count and
-       * snapshot again. */
-      if (edges != stack_edges)
-         free(edges);
-      cap = n;
-      edges = malloc(cap * sizeof(*edges));
-      if (!edges)
-         return;
-      n = npt_tls_snapshot_ring_tails(ring->device, ring->id, edges, cap);
-   }
-   npt_ring_order_after_edges(ring, edges, n);
-   if (edges != stack_edges)
-      free(edges);
 }
 
 /* Wakes the ring's thread on the host.  A queued renderer hands the host a
@@ -1150,8 +1063,6 @@ npt_ring_sync_to_locked(struct npt_ring *ring, uint32_t seqno)
       npt_ring_sync_submit_locked(ring, seqno, NULL, 0, &id);
    npt_ring_flush_notify_locked(ring);
    if (submitted)
-      npt_profile_record_sync_to(&ring->profile);
-   if (submitted)
       npt_renderer_ring_wait(ring->renderer, NPT_RING_SUBMIT_ASYNC, id);
    /* The answer says the head was there; this also ends on a ring or a
     * renderer which is lost. */
@@ -1167,8 +1078,6 @@ npt_ring_sync_to(struct npt_ring *ring, uint32_t seqno)
    npt_ring_lock_acquire(&ring->lock);
    const bool submitted =
       npt_ring_sync_submit_locked(ring, seqno, NULL, 0, &id);
-   if (submitted)
-      npt_profile_record_sync_to(&ring->profile);
    npt_ring_unlock_and_notify(ring);
    if (submitted)
       npt_renderer_ring_wait(ring->renderer, NPT_RING_SUBMIT_ASYNC, id);
@@ -1221,8 +1130,6 @@ npt_ring_flush_submit(struct npt_ring *ring, const uint32_t *primaries,
    const bool submitted =
       npt_ring_sync_submit_locked(ring, ring->cur, primaries, primary_count,
                                   &id);
-   if (submitted)
-      npt_profile_record_kernel_flush(&ring->profile);
    npt_ring_unlock_and_notify(ring);
    if (submitted && out_sync && out_value) {
       uint64_t now = 0;
@@ -1438,16 +1345,15 @@ npt_ring_submit_locked_split(struct npt_ring *ring,
    if (publish) {
       npt_ring_store_tail(ring);
       ring->published = ring->cur;
-      npt_profile_record_publish(&ring->profile);
    }
 
    const uint32_t status = npt_ring_load_status(ring);
    if (unlikely(status & NPT_RING_STATUS_FATAL_BIT)) {
-      npt_log("ring fatal error (ring %llu status=0x%x head=%u tail=%u cur=%u is_tls=%d)",
+      npt_log("ring fatal error (ring %llu status=0x%x head=%u tail=%u cur=%u)",
               (unsigned long long)ring->id, status,
               atomic_load_explicit(ring->head, memory_order_relaxed),
               atomic_load_explicit(ring->tail, memory_order_relaxed),
-              ring->cur, (int)ring->is_tls_ring);
+              ring->cur);
       return false;
    }
    if (publish)
@@ -1656,8 +1562,6 @@ npt_ring_submit_command_queued(struct npt_ring *ring,
       ok = npt_renderer_submit_ring(ring->renderer, NPT_RING_SUBMIT_SYNC, buf,
                                     size, NULL, 0, &submit->queued_id);
       submit->seqno = ring->cur;
-      if (ok)
-         npt_profile_record_kernel_sync(&ring->profile);
       npt_ring_lock_release(&ring->lock);
    }
    if (!ok) {
@@ -1873,8 +1777,7 @@ npt_ring_free_command_reply(struct npt_ring *ring,
 struct npt_ring *
 npt_ring_create(struct npt_device *device,
                 const struct npt_ring_layout *layout,
-                uint64_t ring_id,
-                bool is_tls_ring)
+                uint64_t ring_id)
 {
    struct npt_ring *ring = npt_alloc(sizeof(*ring));
    if (!ring)
@@ -1883,9 +1786,6 @@ npt_ring_create(struct npt_device *device,
    struct npt_renderer *renderer = device->renderer;
    ring->id = ring_id;
    ring->renderer = renderer;
-   ring->device = device;
-   ring->is_tls_ring = is_tls_ring;
-   list_inithead(&ring->instance_head);
 
    ring->shmem = npt_renderer_shmem_create(renderer, layout->shmem_size);
    if (!ring->shmem) {
@@ -1944,9 +1844,7 @@ npt_ring_create(struct npt_device *device,
    create_cmd.buffer_size = layout->buffer_size;
    create_cmd.extra_offset = layout->extra_offset;
    create_cmd.extra_size = layout->extra_size;
-   create_cmd.idle_timeout = is_tls_ring
-                                ? NPT_TLS_RING_IDLE_TIMEOUT_NS
-                                : NPT_RING_IDLE_TIMEOUT_NS;
+   create_cmd.idle_timeout = NPT_RING_IDLE_TIMEOUT_NS;
    /* 10% early: a tick-rate error may cost a doorbell, never miss one. */
    ring->doorbell_idle_ticks =
       create_cmd.idle_timeout / 1000 * npt_ring_tick_hz() / 1000000 * 9 / 10;
@@ -1965,13 +1863,8 @@ npt_ring_create(struct npt_device *device,
    }
 #endif
 
-   /* TLS rings use SYNC so the ring thread is polling before the
-    * caller can submit; primary stays async (device init masks the
-    * latency). */
-   if (is_tls_ring)
-      npt_renderer_submit_cmd_sync(renderer, &create_cmd, sizeof(create_cmd));
-   else
-      npt_renderer_submit_cmd(renderer, &create_cmd, sizeof(create_cmd));
+   /* Async: device init masks the latency of the ring thread starting. */
+   npt_renderer_submit_cmd(renderer, &create_cmd, sizeof(create_cmd));
 
    return ring;
 }

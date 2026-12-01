@@ -282,6 +282,10 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
         return FAILED(hr) ? hr : E_FAIL;
     }
     TR_LOG("12.CreateDevice: inner Neptune ID3D12Device up (%p)", (void *)dev);
+    /* Before anything on the device arms an event, the probe below
+     * included: the queues' gates get rings of their own (GateRings in
+     * winsys/tritonDevice12.h). */
+    p->km.GateRings = npt_d3d12_reserve_gate_rings(dev);
 
     /* The driver holds a command list as ID3D12GraphicsCommandList10.  A
      * list is created without waiting for the host's answer, so whether the
@@ -321,10 +325,6 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     }
     p->core.pDev = dev;
     p->km.pNptDevice = npt_device_ref_of_wrapper(dev);
-    /* Before anything on the device arms an event: the queues' gates get
-     * rings of their own (GateRings in winsys/tritonDevice12.h). */
-    p->km.GateRings = npt_d3d12_reserve_gate_rings(dev);
-
     p->core.pfnSerializeVersionedRootSignature =
         npt_D3D12SerializeVersionedRootSignature;
     /* A Neptune host runs a list later than it was recorded: the views a

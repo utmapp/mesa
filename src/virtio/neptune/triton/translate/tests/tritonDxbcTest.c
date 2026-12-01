@@ -910,6 +910,11 @@ static void testRegistry(void)
         { TRITON_WA_ID_CONSERVATIVE_RASTER_TIER1_LABEL,
           TRITON_WA_CONSERVATIVE_RASTER_TIER1_LABEL },
     };
+    /* The table is indexed by id, so an id without an entry is a zeroed
+     * hole the size check does not see. */
+    for (UINT id = 0; id < TRITON_WA_ID_COUNT; id++)
+        CHECK(triton_wa_name((enum triton_wa_id)id) != NULL,
+              "workaround %u has no registry entry", id);
     /* Every workaround is keyed on a flag of its own, and the flags have
      * no gap: host and guest change together, so none is kept free. */
     uint32_t all = 0;

@@ -22,9 +22,6 @@ static const struct debug_control npt_debug_options[] = {
    { "force_vtest",              NPT_DEBUG_FORCE_VTEST },
    { "present_timing",           NPT_DEBUG_PRESENT_TIMING },
    { "expose_all_modes",         NPT_DEBUG_EXPOSE_ALL_MODES },
-   { "wddm2_0_only",             NPT_DEBUG_WDDM2_0_ONLY },
-   { "no_d3d12_xqueue_order",    NPT_DEBUG_NO_D3D12_XQUEUE_ORDER },
-   { "no_d3d12_hwqueue",         NPT_DEBUG_NO_D3D12_HWQUEUE },
    { NULL, 0 },
 };
 

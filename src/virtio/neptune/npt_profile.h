@@ -25,10 +25,6 @@ struct npt_profile_ring {
    uint64_t submits_sync;
    uint64_t bytes_submitted;
    uint64_t notifies;
-   uint64_t kernel_syncs;
-   uint64_t kernel_waits;
-   uint64_t kernel_flushes;
-   uint64_t publishes;
    uint64_t indirect_submits;
    uint64_t full_waits;
    uint64_t space_wait_iters;
@@ -232,41 +228,6 @@ npt_profile_record_notify(struct npt_profile_ring *p)
 {
    if (npt_profile.enabled)
       p->notifies++;
-}
-
-/* A command with a reply which went to the kernel as a submission of its
- * own.  Caller holds ring->lock. */
-static inline void
-npt_profile_record_kernel_sync(struct npt_profile_ring *p)
-{
-   if (npt_profile.enabled)
-      p->kernel_syncs++;
-}
-
-/* A wait for the host to read the ring which went to the kernel as a
- * submission.  Caller holds ring->lock. */
-static inline void
-npt_profile_record_sync_to(struct npt_profile_ring *p)
-{
-   if (npt_profile.enabled)
-      p->kernel_waits++;
-}
-
-/* A flush which went to the kernel as a submission.  Caller holds
- * ring->lock. */
-static inline void
-npt_profile_record_kernel_flush(struct npt_profile_ring *p)
-{
-   if (npt_profile.enabled)
-      p->kernel_flushes++;
-}
-
-/* A tail store.  Caller holds ring->lock. */
-static inline void
-npt_profile_record_publish(struct npt_profile_ring *p)
-{
-   if (npt_profile.enabled)
-      p->publishes++;
 }
 
 /* Caller holds ring->lock. */

@@ -13,7 +13,6 @@ npt_core_src = files(
   'npt_profile.c',
   'npt_recorder.c',
   'npt_ring.c',
-  'npt_tls.c',
   'npt_shmem_pool.c',
   'npt_resource.c',
   'npt_d3d12_heap.c',

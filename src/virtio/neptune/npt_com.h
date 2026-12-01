@@ -11,7 +11,6 @@
 #include "npt_device.h"
 #include "npt_object.h"
 #include "npt_ring.h"
-#include "npt_tls.h"
 
 #include <stddef.h>
 
@@ -145,32 +144,19 @@ npt_com_self_ring(void *self)
    struct npt_com_base *com = self;
    if (com->base.instance_ring)
       return com->base.instance_ring;
-   struct npt_ring *ring = npt_tls_get_ring(com->base.device);
-   /* Per-object cross-ring ordering (see npt_object.h ring_ordered):
-    * when a flagged object's traffic moves to a new ring, order the new
-    * ring after everything the previous one has published, so the host
-    * decodes this object's commands in call order.  Sequential-use-by-
-    * contract objects only; the exchange is uncontended in valid API
-    * use. */
-   if (com->base.ring_ordered && ring) {
-      if (ring->staging) {
-         /* Single ring: the previous thread's calls on this object may
-          * still sit in its staging buffer; publish them before this
-          * thread appends to its own. */
-         const uint32_t index = npt_ring_stage_self_index(ring);
-         const uint32_t prev = atomic_exchange_explicit(
-            &com->base.stage_index, index, memory_order_acq_rel);
-         if (prev && prev != index)
-            npt_ring_stage_flush_index(ring, prev);
-         return ring;
-      }
-      uint64_t prev = atomic_exchange_explicit(
-         &com->base.order_ring_id, ring->id, memory_order_acq_rel);
-      if (prev && prev != ring->id) {
-         uint32_t tail;
-         if (npt_tls_ring_tail_by_id(com->base.device, prev, &tail))
-            npt_ring_order_after(ring, prev, tail);
-      }
+   struct npt_ring *ring = com->base.device ? com->base.device->ring : NULL;
+   /* Per-object ordering across threads (see npt_object.h ring_ordered):
+    * the previous thread's calls on this object may still sit in its
+    * staging buffer; publish them before this thread appends to its own,
+    * so the host decodes this object's commands in call order.
+    * Sequential-use-by-contract objects only; the exchange is
+    * uncontended in valid API use. */
+   if (com->base.ring_ordered && ring && ring->staging) {
+      const uint32_t index = npt_ring_stage_self_index(ring);
+      const uint32_t prev = atomic_exchange_explicit(
+         &com->base.stage_index, index, memory_order_acq_rel);
+      if (prev && prev != index)
+         npt_ring_stage_flush_index(ring, prev);
    }
    return ring;
 }
@@ -332,19 +318,6 @@ npt_com_register_family(const GUID *const *tier_iids,
 void *
 npt_com_family_aux(void *self, void (*aux_destroy)(void *aux));
 
-/* Pin a D3D12 command-queue wrapper onto its host decode ring.  DIRECT
- * queues share the DC/SC ring so their submissions serialize with the
- * swapchain's present copies; non-DIRECT (compute/copy) queues get a
- * private ring (own host decode thread) because their submissions have
- * no ordering contract with Present, and decoding them behind the gfx
- * queue's ECL stream on the shared ring serializes async compute
- * against graphics.  Cross-queue ordering is carried by fence values
- * (Signal/Wait), which are decode-order independent.  Both are no-ops
- * when multi-ring is off or on allocation failure (the wrapper then
- * falls back to the caller's TLS ring). */
-void
-npt_com_pin_queue_ring(void *self, bool direct);
-
 /* Typed-field assignment gives compile-time signature checking and
  * catches method-name typos. */
 #define NPT_REGISTER_OVERRIDE(iface_lower, method_name, override_fn) \
@@ -372,16 +345,6 @@ npt_com_send_release(struct npt_device *dev, uint64_t host_id);
  */
 HRESULT
 npt_com_query_interface_host(void *self, const GUID *riid, void **ppvObject);
-
-/*
- * The ring this object's commands are submitted on and, when out_seqno is
- * non-NULL, the seqno the host's decode position must reach for everything
- * submitted on that ring so far to have been applied.  Out of line because
- * Triton's D3D12 files cannot include this header: they take the SDK's
- * d3d12.h, whose types collide with the wire protocol's own declarations.
- */
-struct npt_ring *
-npt_com_object_ring_seqno(void *self, uint32_t *out_seqno);
 
 /*
  * IDXGIObject private data for wrappers the host never sees (guest

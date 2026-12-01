@@ -23,7 +23,6 @@ extern "C" {
 #endif
 
 struct npt_device;
-struct npt_ring;
 struct npt_wddm_runtime;
 
 /* ---- device creation (npt_entry_d3d11.c, npt_entry_d3d12.c) ---- */
@@ -118,14 +117,6 @@ BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring,
  * travel on its ring. */
 void npt_d3d12_fence_roundtrip(void *fence_wrapper);
 void npt_d3d12_queue_roundtrip(void *queue_wrapper);
-
-/* Ring identity and decode position of an object, and the edge which makes
- * a ring's next command wait for another ring to have decoded up to one
- * (the tile-mapping order). */
-struct npt_ring *npt_com_object_ring_seqno(void *self, UINT32 *out_seqno);
-void npt_ring_order_after_ring(struct npt_ring *ring,
-                               const struct npt_ring *target,
-                               UINT32 seqno);
 
 #ifdef __cplusplus
 }

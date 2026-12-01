@@ -1009,9 +1009,7 @@ npt_guest_swapchain12_create(void *queue_unknown,
       return NPT_E_FAIL;
 
    /* The caller's pDevice may be any interface of the D3D12 queue;
-    * resolve the ID3D12CommandQueue wrapper we present through (its
-    * instance ring keeps present traffic host-serialized with the
-    * app's own queue traffic). */
+    * resolve the ID3D12CommandQueue wrapper we present through. */
    void *queue = NULL;
    {
       const struct npt_idxgiswapchain_client_vtbl *v =

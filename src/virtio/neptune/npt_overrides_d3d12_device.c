@@ -78,28 +78,24 @@ dev12_GetDescriptorHandleIncrementSize_override(
  * CreateSampler, CopyDescriptors' destination) and read at DECODE time
  * by another (CopyDescriptors' source, OMSetRenderTargets, Clear*View,
  * BeginRenderPass).  Both are wire commands the calling thread holds
- * back -- in its staging buffer on the single ring, on its own ring
- * under multi-ring -- so a heap written on thread A and read on thread
- * B has no order between the write and the read on the host, which may
- * decode the read first: a stale view bound, or a copy of a descriptor
- * that is not there yet.  Natively both are plain memory accesses the
- * app already ordered.
+ * back in its staging buffer, so a heap written on thread A and read on
+ * thread B has no order between the write and the read on the host,
+ * which may decode the read first: a stale view bound, or a copy of a
+ * descriptor that is not there yet.  Natively both are plain memory
+ * accesses the app already ordered.
  *
- * Per descriptor slot, remember where the latest write sits.  Single
- * ring: the staging ref of the write (npt_ring_stage_ref), which a read
- * from another thread publishes before it is appended
+ * Per descriptor slot, remember where the latest write sits: the
+ * staging ref of the write (npt_ring_stage_ref), which a read from
+ * another thread publishes before it is appended
  * (npt_ring_stage_ensure_flushed); a write likewise publishes the
  * previous write and, since a read consumes the descriptor when the
  * host records it, every other thread's staged reads of the slot
- * (readers[]).  Multi-ring: the ring the write went on and that ring's
- * tail after it; a read from another ring orders its ring after that
- * position on the host (npt_ring_order_after, which drops edges already
- * covered).  Per slot, not per heap: threads share staging heaps, and a
- * heap-wide mark would chain every reader to whichever thread wrote the
- * heap last, thousands of times a frame.  Only non-shader-visible heaps
- * take part: they are the only ones a CPU read can name, and a
+ * (readers[]).  Per slot, not per heap: threads share staging heaps, and
+ * a heap-wide mark would chain every reader to whichever thread wrote
+ * the heap last, thousands of times a frame.  Only non-shader-visible
+ * heaps take part: they are the only ones a CPU read can name, and a
  * shader-visible heap's contents are consumed by ExecuteCommandLists,
- * which publishes every stage / orders after every ring anyway.
+ * which publishes every stage anyway.
  */
 
 struct npt_d3d12_desc_heap {
@@ -107,25 +103,16 @@ struct npt_d3d12_desc_heap {
    uint64_t end;
    uint32_t increment;
    uint32_t count;
-   /* Latest write per slot: a staging ref (single ring) or DESC_LAST_*
-    * (multi-ring), packed so a reader takes one atomic load.  Unused
-    * when !tracked: a shader-visible heap is in the table only so that
+   /* Latest write per slot: a staging ref, which a reader takes with
+    * one atomic load.  Unused when !tracked: a shader-visible heap is in the table only so that
     * lookups of its handles resolve from the per-thread cache instead
     * of taking the table lock on every CopyDescriptors destination. */
    _Atomic uint64_t *slots;
-   /* Single ring: the stages holding a read of the slot (bit i = stage
-    * index i + 1, npt_ring_stage_flush_mask); a write clears it. */
+   /* The stages holding a read of the slot (bit i = stage index i + 1, npt_ring_stage_flush_mask); a write clears it. */
    _Atomic uint64_t *readers;
    uint32_t slot_cap;
    bool tracked;
 };
-
-/* Ring ids are small monotonic counters (npt_device::next_ring_id), so
- * 32 bits hold them. */
-#define DESC_LAST_PACK(ring_id, seqno) \
-   (((uint64_t)(ring_id) << 32) | (uint64_t)(seqno))
-#define DESC_LAST_RING(last) ((uint32_t)((last) >> 32))
-#define DESC_LAST_SEQNO(last) ((uint32_t)(last))
 
 static struct {
    mtx_t mutex;
@@ -363,8 +350,7 @@ desc_tracked_slots(uint64_t handle, uint32_t n, uint32_t *first,
    return h;
 }
 
-/* Single ring, before a write of `n` descriptors from `handle` is
- * appended: publish every other thread's staged write of and read from
+/* Before a write of `n` descriptors from `handle` is appended: publish every other thread's staged write of and read from
  * those slots, so this write decodes after them. */
 static void
 npt_d3d12_desc_before_write(struct npt_ring *ring, uint64_t handle,
@@ -399,11 +385,10 @@ npt_d3d12_desc_note_write(struct npt_ring *ring, uint64_t handle, uint32_t n)
 {
    uint32_t first, count;
    struct npt_d3d12_desc_heap *h;
-   if (!ring || !(h = desc_tracked_slots(handle, n, &first, &count)))
+   if (!ring || !ring->staging ||
+       !(h = desc_tracked_slots(handle, n, &first, &count)))
       return;
-   const uint64_t last = ring->staging
-      ? npt_ring_stage_last_ref(ring)
-      : DESC_LAST_PACK(ring->id, npt_ring_seqno_now(ring));
+   const uint64_t last = npt_ring_stage_last_ref(ring);
    for (uint32_t i = 0; i < count; i++)
       atomic_store_explicit(&h->slots[first + i], last, memory_order_release);
 }
@@ -413,27 +398,18 @@ npt_d3d12_desc_order_read(struct npt_ring *ring, uint64_t handle, uint32_t n)
 {
    uint32_t first, count;
    struct npt_d3d12_desc_heap *h;
-   if (!ring || !(h = desc_tracked_slots(handle, n, &first, &count)))
+   if (!ring || !ring->staging ||
+       !(h = desc_tracked_slots(handle, n, &first, &count)))
       return;
-   if (ring->staging) {
-      const uint32_t self = npt_ring_stage_self_index(ring);
-      for (uint32_t i = 0; i < count; i++) {
-         npt_ring_stage_ensure_flushed(
-            ring, atomic_load_explicit(&h->slots[first + i],
-                                       memory_order_acquire));
-         if (self)
-            atomic_fetch_or_explicit(&h->readers[first + i],
-                                     1ull << (self - 1),
-                                     memory_order_relaxed);
-      }
-      return;
-   }
+   const uint32_t self = npt_ring_stage_self_index(ring);
    for (uint32_t i = 0; i < count; i++) {
-      const uint64_t last =
-         atomic_load_explicit(&h->slots[first + i], memory_order_acquire);
-      const uint64_t ring_id = DESC_LAST_RING(last);
-      if (ring_id && ring_id != ring->id)
-         npt_ring_order_after(ring, ring_id, DESC_LAST_SEQNO(last));
+      npt_ring_stage_ensure_flushed(
+         ring, atomic_load_explicit(&h->slots[first + i],
+                                    memory_order_acquire));
+      if (self)
+         atomic_fetch_or_explicit(&h->readers[first + i],
+                                  1ull << (self - 1),
+                                  memory_order_relaxed);
    }
 }
 
@@ -1161,40 +1137,11 @@ dev12_CreatePlacedResource2_override(
    return hr;
 }
 
-static HRESULT NPT_STDMETHODCALLTYPE
-dev12_CreateCommandQueue_override(void *self,
-                                  const D3D12_COMMAND_QUEUE_DESC *pDesc,
-                                  const IID *riid, void **ppCommandQueue)
-{
-   HRESULT hr = npt_id3d12device_default_CreateCommandQueue(
-      self, pDesc, riid, ppCommandQueue);
-   if (NPT_SUCCEEDED(hr) && pDesc && ppCommandQueue && *ppCommandQueue)
-      npt_com_pin_queue_ring(*ppCommandQueue,
-                             pDesc->Type == D3D12_COMMAND_LIST_TYPE_DIRECT);
-   return hr;
-}
-
-static HRESULT NPT_STDMETHODCALLTYPE
-dev12_CreateCommandQueue1_override(void *self,
-                                   const D3D12_COMMAND_QUEUE_DESC *pDesc,
-                                   const IID *CreatorID, const IID *riid,
-                                   void **ppCommandQueue)
-{
-   HRESULT hr = npt_id3d12device9_default_CreateCommandQueue1(
-      self, pDesc, CreatorID, riid, ppCommandQueue);
-   if (NPT_SUCCEEDED(hr) && pDesc && ppCommandQueue && *ppCommandQueue)
-      npt_com_pin_queue_ring(*ppCommandQueue,
-                             pDesc->Type == D3D12_COMMAND_LIST_TYPE_DIRECT);
-   return hr;
-}
-
 void
 npt_overrides_d3d12_device_init(void)
 {
    NPT_REGISTER_OVERRIDE(id3d12device, CheckFeatureSupport,
                                       dev12_CheckFeatureSupport_override);
-   NPT_REGISTER_OVERRIDE(id3d12device, CreateCommandQueue,
-                                      dev12_CreateCommandQueue_override);
 
    NPT_REGISTER_OVERRIDE(id3d12device, CreateCommittedResource,
                                       dev12_CreateCommittedResource_override);
@@ -1210,8 +1157,6 @@ npt_overrides_d3d12_device_init(void)
       CreateCommittedResource2, dev12_CreateCommittedResource2_override);
    NPT_REGISTER_OVERRIDE(id3d12device8, 
       CreatePlacedResource1, dev12_CreatePlacedResource1_override);
-   NPT_REGISTER_OVERRIDE(id3d12device9, CreateCommandQueue1,
-                                       dev12_CreateCommandQueue1_override);
    NPT_REGISTER_OVERRIDE(id3d12device10, CreateCommittedResource3,
                          dev12_CreateCommittedResource3_override);
    NPT_REGISTER_OVERRIDE(id3d12device10, CreatePlacedResource2,

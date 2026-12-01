@@ -4,8 +4,7 @@
  *
  * Guest-side ring buffer.  Single-producer (guest writes tail) /
  * single-consumer (host writes head) circular buffer over a shmem
- * blob.  Used for the primary ring, per-instance (DC, swapchain)
- * rings, and TLS rings.
+ * blob.  A device has one.
  */
 
 #ifndef NPT_RING_H
@@ -146,8 +145,7 @@ npt_ring_lock_release(struct npt_ring_lock *l)
  * calling thread's staging buffer with no shared state touched, and the
  * buffer is copied into the ring under the lock as one burst.  The
  * wire format and the host are unchanged: the host sees the same bytes
- * arrive in bursts.  Multi-ring, which gives each thread its own ring
- * and host decoder, does not stage.
+ * arrive in bursts.
  *
  * What publishes a stage:
  *  - the owner, before every immediate submit it makes (program order),
@@ -229,13 +227,6 @@ struct npt_ring_edge {
 struct npt_ring {
    uint64_t id;
    struct npt_renderer *renderer;
-   /* Backpointer used by release-batch flush (cross-ring drain) and
-    * by TLS rings to find primary on teardown. */
-   struct npt_device *device;
-   bool is_tls_ring;
-   /* Linked into dev->instance_rings for DC / SC wrappers; empty
-    * otherwise. */
-   struct list_head instance_head;
    struct npt_renderer_shmem *shmem;
 
    uint32_t buffer_size;
@@ -274,8 +265,9 @@ struct npt_ring {
    bool deferred;
    uint32_t published;
    /* Non-NULL: not a ring but a D3D12 command list's recorder
-    * (npt_recorder.h), which has nothing of a ring but id, renderer and
-    * device.  Under no lock: the list's one recording thread. */
+    * (npt_recorder.h); only id, renderer and this field are set.  Every
+    * entry point which may be given one checks this first.  Under no
+    * lock: the list's one recording thread. */
    struct npt_recorder *recorder;
 
    /* Bump allocator for per-call reply windows.  Each sync submission
@@ -327,7 +319,7 @@ struct npt_ring {
    struct list_head profile_head;
 
    /* Per-thread staging (see "Per-thread staging" above).  `staging` is
-    * set on the primary ring of a single-ring device.  stages[] holds
+    * set on a device's ring.  stages[] holds
     * every stage created for this ring, at its index; it only grows
     * (entries and stage_count are published with release, read with
     * acquire) and stages_mutex guards the growth. */
@@ -352,8 +344,7 @@ npt_ring_get_layout(size_t buf_size, size_t extra_size,
 struct npt_ring *
 npt_ring_create(struct npt_device *device,
                 const struct npt_ring_layout *layout,
-                uint64_t ring_id,
-                bool is_tls_ring);
+                uint64_t ring_id);
 
 void
 npt_ring_destroy(struct npt_ring *ring);
@@ -484,12 +475,6 @@ void
 npt_ring_order_after_ring(struct npt_ring *ring, const struct npt_ring *target,
                           uint32_t target_seqno);
 
-/* Order `ring` after everything currently published on every other ring
- * of its device -- the single-ring FIFO guarantee at this point in the
- * caller's program order, without the single ring. */
-void
-npt_ring_order_after_all(struct npt_ring *ring);
-
 /* Order `ring` after each listed edge. */
 void
 npt_ring_order_after_edges(struct npt_ring *ring,
@@ -522,18 +507,16 @@ void
 npt_ring_stage_flush_all(struct npt_ring *ring);
 
 /*
- * Queue a COM_RELEASE for host_id on the calling thread's ring (primary
- * when the thread has none).  Ring FIFO orders it after this thread's
- * own uses of the object; the host defers the release itself until
- * every other ring has decoded past what was published when the
- * release arrived, so no guest-side drain is needed.
+ * Queue a COM_RELEASE for host_id on the device's ring, behind what
+ * every thread has staged.  Ring FIFO orders it after every use of the
+ * object.
  */
 void
 npt_ring_send_com_release(struct npt_device *dev, uint64_t host_id);
 
 /* COM_RELEASE for a registration no command names: the surplus one a
  * canonical reply adds to an id whose wrapper the guest already holds.
- * Carries no ring positions, so the host runs it on arrival. */
+ * Nothing staged names it, so no stage is published first. */
 void
 npt_ring_send_com_release_immediate(struct npt_device *dev, uint64_t host_id);
 

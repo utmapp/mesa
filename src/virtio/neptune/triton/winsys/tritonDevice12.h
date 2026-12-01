@@ -109,15 +109,6 @@ typedef struct TRITON12_DEVICE_KM {
      * QueueLock): a gate carries its own arm, so queues may share one. */
     UINT                         GateRings;
     UINT                         GateRingUsers[TRITON12_MAX_GATE_RINGS];
-
-    /* ---- tile-mapping decode edge (see t12UpdateTileMappings) ----
-     *
-     * Where in which ring the most recent forwarded tile-mapping update
-     * sits.  Work on any OTHER ring that could consume the mapping waits
-     * for the host to have decoded past this point first.  Also guarded by
-     * QueueLock; cleared when the owning queue goes away. */
-    struct npt_ring             *TileMapRing;
-    UINT32                       TileMapSeqno;
 } TRITON12_DEVICE_KM;
 
 typedef struct TRITON12_DEVICE {

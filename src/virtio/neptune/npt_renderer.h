@@ -247,7 +247,7 @@ struct npt_renderer_ops {
     * gate wait, which names its own fence, so the command is answered when
     * that fence is reached and nothing has to be paired with it.
     * primaries are the allocation handles of the primaries the frame ends
-    * in.  *out_sync, the queue's progress fence, reaches *out_value when the
+    * in, as for submit_ring.  *out_sync, the queue's progress fence, reaches *out_value when the
     * command is answered.  A wait for that value which is queued on another
     * kernel context (a present context) orders that context behind the
     * frame without a thread having to wait. */

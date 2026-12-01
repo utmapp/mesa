@@ -2,36 +2,17 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * ID3D12GraphicsCommandList{,1..10} and ID3D12CommandAllocator overrides.
+ * ID3D12GraphicsCommandList{,1..10} overrides.
  *
- * Close is async.  The generated default is force_sync purely as a
- * cross-ring barrier: a list recorded on thread A's TLS ring may be
- * ExecuteCommandLists'd from thread B's ring, and the host must have
- * decoded the recording (including Close) before it decodes the
- * submission.  A sync Close stalls every recording thread once per
- * list per frame, which serializes exactly the parallel recording
- * D3D12 is built around.  Instead Close encodes async and stamps
- * {ring id, ring seqno} into the list's aux; ExecuteBundle orders the
- * parent's ring after that stamp on the host, and ExecuteCommandLists
- * orders the queue ring after every ring (npt_overrides_d3d12_queue.c).
- *
- * The reverse direction needs the same care.  ExecuteCommandLists
- * rides the queue's ring; a Reset of the list, or of the allocator
- * whose storage the list's commands live in, rides the calling
- * thread's ring, and the host backend reads that storage only when
- * it decodes the submission -- on a deferred backend, long after.
- * Without a barrier the host can reset first and then encode from
- * recycled memory.  So ECL stamps {queue ring id, seqno} on every
- * list it carries, on each list's allocator, and on every bundle the
- * list executes together with the bundle's allocator (the runtime
- * validates a bundle's allocator at the parent's execute, not only at
- * ExecuteBundle).  Reset orders its ring after each stamped ring on
- * the host before its own async dispatch.  Wrapper destruction needs
- * no stamp: the host defers a COM_RELEASE until every ring has
- * decoded past what was published when the release arrived.
+ * A device has one ring, so ring FIFO orders a list's creation, Reset,
+ * recording, Close and the ExecuteCommandLists which runs it, and an
+ * allocator's Reset against all of them: none of it is ordered here.  On a
+ * queued renderer the recording itself is kept by the list's recorder
+ * (npt_recorder.h) and handed to the ring ahead of the submission.  The
+ * bundles a list executes are referenced until its next Reset, since the
+ * host replays them at the parent's execution.
  */
 
-#include <stdatomic.h>
 #include <stdlib.h>
 
 #include "npt_com.h"
@@ -40,23 +21,17 @@
 #include "npt_recorder.h"
 #include "npt_renderer.h"
 #include "npt_ring.h"
-#include "npt_tls.h"
 
 /* Close reports device removal when its recording could not reach the
  * host; a genuine host-side recording error still surfaces as a decoder
  * fatal (async model). */
 #define NPT_DXGI_ERROR_DEVICE_REMOVED ((HRESULT)0x887A0005L)
 
-#include "neptune-protocol/npt_protocol_client_id3d12commandallocator.h"
 #include "neptune-protocol/npt_protocol_client_id3d12device.h"
 #include "neptune-protocol/npt_protocol_client_id3d12graphicscommandlist.h"
 #include "neptune-protocol/npt_protocol_defs.h"
 #include "neptune-protocol/npt_protocol_guest_id3d12device.h"
 #include "neptune-protocol/npt_protocol_guest_id3d12graphicscommandlist.h"
-
-static const GUID *const alloc12_tiers[] = {
-   &NPT_IID_ID3D12CommandAllocator, NULL,
-};
 
 static const GUID *const list12_tiers[] = {
    &NPT_IID_ID3D12GraphicsCommandList,
@@ -73,218 +48,13 @@ static const GUID *const list12_tiers[] = {
    NULL,
 };
 
-/* ---------- execute stamps ---------- */
-
-/*
- * The queue rings an object's submissions rode, each with the seqno
- * its head must reach for the last such submission to be decoded.
- * One slot per ring: DIRECT queues share the DC/SC ring but every
- * compute and copy queue owns one, and an allocator's lists -- or one
- * list executed more than once -- may be submitted to several.  A
- * stamp from a ring the table cannot hold degrades to a full drain.
- *
- * The mutex covers concurrent ExecuteCommandLists on different queues
- * submitting lists recorded from one allocator, which D3D12 permits.
- */
-#define NPT_D3D12_EXEC_STAMP_SLOTS 4
-
-struct npt_d3d12_exec_stamp {
-   uint64_t ring_id;
-   uint32_t seqno;
-};
-
-struct npt_d3d12_exec_stamps {
-   mtx_t mutex;
-   /* Fast path for the common no-submission-pending Reset. */
-   _Atomic bool pending;
-   bool overflow;
-   uint32_t count;
-   struct npt_d3d12_exec_stamp slot[NPT_D3D12_EXEC_STAMP_SLOTS];
-};
-
-static void
-exec_stamps_init(struct npt_d3d12_exec_stamps *s)
-{
-   mtx_init(&s->mutex, mtx_plain);
-   atomic_store_explicit(&s->pending, false, memory_order_relaxed);
-   s->overflow = false;
-   s->count = 0;
-}
-
-static void
-exec_stamps_destroy(struct npt_d3d12_exec_stamps *s)
-{
-   mtx_destroy(&s->mutex);
-}
-
-static void
-exec_stamps_add(struct npt_d3d12_exec_stamps *s, uint64_t ring_id,
-                uint32_t seqno)
-{
-   mtx_lock(&s->mutex);
-   uint32_t i;
-   for (i = 0; i < s->count; i++) {
-      if (s->slot[i].ring_id == ring_id) {
-         /* Seqnos are per ring and wrap; keep the later one. */
-         if ((int32_t)(seqno - s->slot[i].seqno) > 0)
-            s->slot[i].seqno = seqno;
-         break;
-      }
-   }
-   if (i == s->count) {
-      if (s->count < NPT_D3D12_EXEC_STAMP_SLOTS) {
-         s->slot[s->count].ring_id = ring_id;
-         s->slot[s->count].seqno = seqno;
-         s->count++;
-      } else {
-         s->overflow = true;
-      }
-   }
-   atomic_store_explicit(&s->pending, true, memory_order_release);
-   mtx_unlock(&s->mutex);
-}
-
-/* Order the caller's ring after every stamped submission, then clear.
- * A stamp on the calling thread's own ring is skipped: ring FIFO already
- * orders whatever the caller encodes next behind it. */
-static void
-exec_stamps_order(struct npt_d3d12_exec_stamps *s, void *self)
-{
-   if (!atomic_load_explicit(&s->pending, memory_order_acquire))
-      return;
-
-   struct npt_d3d12_exec_stamp slot[NPT_D3D12_EXEC_STAMP_SLOTS];
-   mtx_lock(&s->mutex);
-   const uint32_t count = s->count;
-   const bool overflow = s->overflow;
-   for (uint32_t i = 0; i < count; i++)
-      slot[i] = s->slot[i];
-   s->count = 0;
-   s->overflow = false;
-   atomic_store_explicit(&s->pending, false, memory_order_relaxed);
-   mtx_unlock(&s->mutex);
-
-   /* A recorded list's commands reach the device's ring, so that is the
-    * ring to order. */
-   struct npt_ring *my_ring = npt_recorder_wire_ring(npt_com_self_ring(self));
-   if (overflow) {
-      npt_ring_order_after_all(my_ring);
-      return;
-   }
-   struct npt_ring_edge edges[NPT_D3D12_EXEC_STAMP_SLOTS];
-   for (uint32_t i = 0; i < count; i++) {
-      edges[i].ring_id = slot[i].ring_id;
-      edges[i].seqno = slot[i].seqno;
-   }
-   npt_ring_order_after_edges(my_ring, edges, count);
-}
-
-/* ---------- command allocator ---------- */
-
-/*
- * The host validates an allocator's recording state -- one open list at
- * a time, no Reset while a list records on it -- so CreateCommandList,
- * list Reset and allocator Reset must decode after the Close (or Reset)
- * that last changed that state, which may have gone on another
- * thread's ring.  Each such call records {ring, tail} on the allocator
- * and the next one orders its own ring after it.
- */
-struct npt_d3d12_alloc_aux {
-   struct npt_d3d12_exec_stamps exec;
-   _Atomic uint64_t state_ring_id;
-   _Atomic uint32_t state_seqno;
-};
-
-static void
-alloc12_note_state_change(struct npt_d3d12_alloc_aux *aux,
-                          struct npt_ring *ring)
-{
-   if (!aux || !ring)
-      return;
-   /* seqno first: a reader that sees the new ring id with the old seqno
-    * orders after less than it should; the other order is always
-    * safe (a later seqno on the old ring is still before this call). */
-   atomic_store_explicit(&aux->state_seqno, npt_ring_seqno_now(ring),
-                         memory_order_relaxed);
-   atomic_store_explicit(&aux->state_ring_id, ring->id, memory_order_release);
-}
-
-static void
-alloc12_order_after_state(struct npt_d3d12_alloc_aux *aux,
-                          struct npt_ring *ring)
-{
-   if (!aux || !ring)
-      return;
-   const uint64_t id =
-      atomic_load_explicit(&aux->state_ring_id, memory_order_acquire);
-   if (id && id != ring->id)
-      npt_ring_order_after(ring, id,
-                           atomic_load_explicit(&aux->state_seqno,
-                                                memory_order_relaxed));
-}
-
-static void npt_d3d12_alloc_aux_destroy(void *aux_raw);
-
-static void
-npt_d3d12_alloc_aux_init(struct npt_com_base *com, struct npt_device *dev,
-                         uint64_t host_id)
-{
-   struct npt_d3d12_alloc_aux *aux = com->aux;
-   exec_stamps_init(&aux->exec);
-   atomic_store_explicit(&aux->state_ring_id, 0, memory_order_relaxed);
-   atomic_store_explicit(&aux->state_seqno, 0, memory_order_relaxed);
-   com->aux_destroy = npt_d3d12_alloc_aux_destroy;
-   (void)dev; (void)host_id;
-}
-
-static void
-npt_d3d12_alloc_aux_destroy(void *aux_raw)
-{
-   struct npt_d3d12_alloc_aux *aux = aux_raw;
-   exec_stamps_destroy(&aux->exec);
-   free(aux);
-}
-
-static struct npt_d3d12_alloc_aux *
-alloc12_aux(void *self)
-{
-   return npt_com_family_aux(self, npt_d3d12_alloc_aux_destroy);
-}
-
-static HRESULT NPT_STDMETHODCALLTYPE
-alloc12_Reset_override(void *self)
-{
-   struct npt_d3d12_alloc_aux *aux = alloc12_aux(self);
-   struct npt_ring *ring = npt_com_self_ring(self);
-   if (aux) {
-      exec_stamps_order(&aux->exec, self);
-      alloc12_order_after_state(aux, ring);
-   }
-   HRESULT hr = npt_id3d12commandallocator_default_Reset(self);
-   alloc12_note_state_change(aux, ring);
-   return hr;
-}
-
 /* ---------- graphics command list ---------- */
 
 struct npt_d3d12_list_aux {
-   /* Stamped by Close, read by the ECL override.  close_pending's
-    * release store publishes the two plain fields; Close/ECL are
-    * never concurrent on one list (D3D12 contract), and Reset clears
-    * close_pending so a stale stamp from a prior recording is never
-    * waited on. */
-   uint64_t close_ring_id;
-   uint32_t close_seqno;
-   _Atomic bool close_pending;
-   struct npt_d3d12_exec_stamps exec;
-   /* The allocator this list records into and the bundles it executes,
-    * so an ExecuteCommandLists can stamp them too.  Written while
-    * recording (Reset, CreateCommandList, ExecuteBundle); a list
-    * records single-threaded, so no synchronisation is needed.  The
-    * allocator is a plain pointer: a submission is only valid while it
-    * is alive.  Bundles are held by reference, since a parent may be
-    * executed after the app has dropped its own. */
-   void *allocator;
+   /* The bundles the list executes, held by reference: a parent may be
+    * executed after the app has dropped its own.  Written while recording
+    * (Reset, ExecuteBundle); a list records single-threaded, so no
+    * synchronisation is needed. */
    void **bundles;
    uint32_t bundle_count;
    uint32_t bundle_cap;
@@ -305,11 +75,6 @@ npt_d3d12_list_aux_init(struct npt_com_base *com,
                         struct npt_device *dev, uint64_t host_id)
 {
    struct npt_d3d12_list_aux *aux = com->aux;
-   aux->close_ring_id = 0;
-   aux->close_seqno = 0;
-   atomic_store_explicit(&aux->close_pending, false, memory_order_relaxed);
-   exec_stamps_init(&aux->exec);
-   aux->allocator = NULL;
    aux->bundles = NULL;
    aux->bundle_count = 0;
    aux->bundle_cap = 0;
@@ -317,7 +82,7 @@ npt_d3d12_list_aux_init(struct npt_com_base *com,
    aux->is_bundle = false;
    com->aux_destroy = npt_d3d12_list_aux_destroy;
    /* D3D12 lists record single-threaded but may legally migrate threads
-    * between calls; order their wire traffic across rings (npt_object.h
+    * between calls; order their wire traffic across threads (npt_object.h
     * ring_ordered / npt_com_self_ring). */
    com->base.ring_ordered = true;
    (void)dev; (void)host_id;
@@ -337,7 +102,6 @@ npt_d3d12_list_aux_destroy(void *aux_raw)
    struct npt_d3d12_list_aux *aux = aux_raw;
    list12_drop_bundles(aux);
    free(aux->bundles);
-   exec_stamps_destroy(&aux->exec);
    /* The wrapper which had it as its instance ring is gone, or is going
     * with this. */
    npt_recorder_destroy(aux->recorder);
@@ -374,30 +138,6 @@ list12_track_bundle(struct npt_d3d12_list_aux *aux, void *bundle)
    aux->bundles[aux->bundle_count++] = bundle;
 }
 
-bool
-npt_d3d12_list_close_barrier(void *list_wrapper, uint64_t *out_ring_id,
-                             uint32_t *out_seqno)
-{
-   struct npt_d3d12_list_aux *aux = list12_aux(list_wrapper);
-   if (!aux ||
-       !atomic_load_explicit(&aux->close_pending, memory_order_acquire))
-      return false;
-   *out_ring_id = aux->close_ring_id;
-   *out_seqno = aux->close_seqno;
-   return true;
-}
-
-static void
-list12_stamp_with_allocator(struct npt_d3d12_list_aux *aux,
-                            uint64_t ring_id, uint32_t seqno)
-{
-   exec_stamps_add(&aux->exec, ring_id, seqno);
-   struct npt_d3d12_alloc_aux *alloc =
-      aux->allocator ? alloc12_aux(aux->allocator) : NULL;
-   if (alloc)
-      exec_stamps_add(&alloc->exec, ring_id, seqno);
-}
-
 /* ExecuteCommandLists is about to be submitted: the host is given what the
  * list recorded, ahead of it on the same ring.  A list which is not
  * recorded, or was handed over already (executed before, or a bundle),
@@ -413,21 +153,16 @@ npt_d3d12_list_hand_over(void *list_wrapper)
       npt_recorder_hand_over(aux->recorder);
 }
 
-bool
-npt_d3d12_list_stamp_execute(void *list_wrapper, uint64_t ring_id,
-                             uint32_t seqno)
+/* A new list: whether it is a bundle, which only its creation says. */
+static void
+list12_note_type(HRESULT hr, void **ppCommandList,
+                 D3D12_COMMAND_LIST_TYPE type)
 {
-   struct npt_d3d12_list_aux *aux = list12_aux(list_wrapper);
-   if (!aux)
-      return false;
-   list12_stamp_with_allocator(aux, ring_id, seqno);
-   /* The submission reads every executed bundle's storage as well. */
-   for (uint32_t i = 0; i < aux->bundle_count; i++) {
-      struct npt_d3d12_list_aux *baux = list12_aux(aux->bundles[i]);
-      if (baux)
-         list12_stamp_with_allocator(baux, ring_id, seqno);
+   if (NPT_SUCCEEDED(hr) && ppCommandList && *ppCommandList) {
+      struct npt_d3d12_list_aux *laux = list12_aux(*ppCommandList);
+      if (laux)
+         laux->is_bundle = type == D3D12_COMMAND_LIST_TYPE_BUNDLE;
    }
-   return true;
 }
 
 static HRESULT NPT_STDMETHODCALLTYPE
@@ -437,25 +172,22 @@ dev12_CreateCommandList_override(void *self, UINT nodeMask,
                                  ID3D12PipelineState *pInitialState,
                                  const IID *riid, void **ppCommandList)
 {
-   struct npt_d3d12_alloc_aux *alloc =
-      pCommandAllocator ? alloc12_aux(pCommandAllocator) : NULL;
-   struct npt_ring *ring = npt_com_self_ring(self);
-   alloc12_order_after_state(alloc, ring);
    HRESULT hr = npt_id3d12device_default_CreateCommandList(
       self, nodeMask, type, pCommandAllocator, pInitialState, riid,
       ppCommandList);
-   /* The new list records on the allocator from here. */
-   alloc12_note_state_change(alloc, ring);
-   /* A list created this way starts recording without a Reset, so this is
-    * the only place its first allocator is observable.  (CreateCommandList1
-    * creates the list closed; its allocator arrives with Reset.) */
-   if (NPT_SUCCEEDED(hr) && ppCommandList && *ppCommandList) {
-      struct npt_d3d12_list_aux *laux = list12_aux(*ppCommandList);
-      if (laux) {
-         laux->allocator = pCommandAllocator;
-         laux->is_bundle = type == D3D12_COMMAND_LIST_TYPE_BUNDLE;
-      }
-   }
+   list12_note_type(hr, ppCommandList, type);
+   return hr;
+}
+
+static HRESULT NPT_STDMETHODCALLTYPE
+dev12_CreateCommandList1_override(void *self, UINT nodeMask,
+                                  D3D12_COMMAND_LIST_TYPE type,
+                                  D3D12_COMMAND_LIST_FLAGS flags,
+                                  const IID *riid, void **ppCommandList)
+{
+   HRESULT hr = npt_id3d12device4_default_CreateCommandList1(
+      self, nodeMask, type, flags, riid, ppCommandList);
+   list12_note_type(hr, ppCommandList, type);
    return hr;
 }
 
@@ -464,8 +196,6 @@ list12_Reset_override(void *self, ID3D12CommandAllocator *pAllocator,
                       ID3D12PipelineState *pInitialState)
 {
    struct npt_d3d12_list_aux *aux = list12_aux(self);
-   struct npt_d3d12_alloc_aux *alloc =
-      pAllocator ? alloc12_aux(pAllocator) : NULL;
    /* From its first Reset a list is recorded, where the device's lists are
     * (until then the host list holds what its creation left it with, and
     * its calls are commands on the ring).  The recorder goes with the
@@ -476,41 +206,23 @@ list12_Reset_override(void *self, ID3D12CommandAllocator *pAllocator,
       if (aux->recorder)
          ((struct npt_com_base *)self)->base.instance_ring = aux->recorder;
    }
-   /* The ring the list's commands reach, for what orders rings. */
-   struct npt_ring *ring = npt_recorder_wire_ring(npt_com_self_ring(self));
    if (aux) {
-      exec_stamps_order(&aux->exec, self);
-      atomic_store_explicit(&aux->close_pending, false, memory_order_relaxed);
-      aux->allocator = pAllocator;
-      list12_drop_bundles(aux);
+      /* What the host has not been given of the last recording may execute
+       * the bundles: it goes out ahead of their releases. */
       if (aux->recorder)
          npt_recorder_begin(aux->recorder);
+      list12_drop_bundles(aux);
    }
-   alloc12_order_after_state(alloc, ring);
-   HRESULT hr = npt_id3d12graphicscommandlist_default_Reset(self, pAllocator,
-                                                             pInitialState);
-   alloc12_note_state_change(alloc, ring);
-   return hr;
+   return npt_id3d12graphicscommandlist_default_Reset(self, pAllocator,
+                                                      pInitialState);
 }
 
 static void NPT_STDMETHODCALLTYPE
 list12_ExecuteBundle_override(void *self, ID3D12GraphicsCommandList *pBundle)
 {
    struct npt_d3d12_list_aux *aux = list12_aux(self);
-   if (aux && pBundle) {
-      /* The host validates that the bundle is closed when it decodes
-       * this call, and the bundle's Close may have ridden another
-       * thread's ring: the same barrier ExecuteCommandLists applies. */
-      uint64_t ring_id;
-      uint32_t seqno;
-      struct npt_ring *my_ring =
-         npt_recorder_wire_ring(npt_com_self_ring(self));
-      if (npt_d3d12_list_close_barrier(pBundle, &ring_id, &seqno))
-         npt_ring_order_after(my_ring, ring_id, seqno);
-      else
-         npt_ring_order_after_all(my_ring);
+   if (aux && pBundle)
       list12_track_bundle(aux, pBundle);
-   }
    npt_id3d12graphicscommandlist_default_ExecuteBundle(self, pBundle);
 }
 
@@ -539,24 +251,14 @@ list12_Close_override(void *self)
        * the bundle's own recording has to be with the host by then. */
       if (aux->is_bundle)
          npt_recorder_hand_over(aux->recorder);
-      ring = npt_recorder_wire_ring(ring);
-      submit.seqno = npt_ring_seqno_now(ring);
-   }
-   if (aux) {
-      aux->close_ring_id = ring->id;
-      aux->close_seqno = submit.seqno;
-      atomic_store_explicit(&aux->close_pending, true, memory_order_release);
-      /* The allocator is free for another list once this decodes. */
-      alloc12_note_state_change(
-         aux->allocator ? alloc12_aux(aux->allocator) : NULL, ring);
    }
    return NPT_S_OK;
 }
 
 /* ---------- decode-time CPU descriptor reads ---------- */
 
-/* These read the descriptor when the host records them; order the
- * list's ring after the ring that last wrote each descriptor's heap
+/* These read the descriptor when the host records them; publish the
+ * stage holding the last write of each descriptor first
  * (npt_d3d12_desc_order_read).  A recorded list is run by the host when it
  * is executed, long after: its driver gives these calls descriptors of the
  * list's own, written in the list's stream (npt_d3d12_list_create_*), and
@@ -734,14 +436,11 @@ npt_overrides_d3d12_list_init(void)
    NPT_REGISTER_OVERRIDE(id3d12graphicscommandlist, Reset, list12_Reset_override);
    NPT_REGISTER_OVERRIDE(id3d12graphicscommandlist, ExecuteBundle,
                                         list12_ExecuteBundle_override);
-   NPT_REGISTER_OVERRIDE(id3d12commandallocator, Reset,
-                         alloc12_Reset_override);
    NPT_REGISTER_OVERRIDE(id3d12device, CreateCommandList,
                                           dev12_CreateCommandList_override);
+   NPT_REGISTER_OVERRIDE(id3d12device4, CreateCommandList1,
+                         dev12_CreateCommandList1_override);
    npt_com_register_family(list12_tiers,
                            sizeof(struct npt_d3d12_list_aux),
                            npt_d3d12_list_aux_init);
-   npt_com_register_family(alloc12_tiers,
-                           sizeof(struct npt_d3d12_alloc_aux),
-                           npt_d3d12_alloc_aux_init);
 }
