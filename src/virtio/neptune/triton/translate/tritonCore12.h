@@ -262,9 +262,11 @@ typedef struct TRITON12_QUERYHEAP
     ID3D12QueryHeap             *pHeap;
 } TRITON12_QUERYHEAP, *PTRITON12_QUERYHEAP;
 
+/* Nothing: the runtime's fence is a kernel object the driver never sees
+ * (tritonQueueKm12.c, t12SignalFence). */
 typedef struct TRITON12_FENCE
 {
-    ID3D12Fence                 *pFence;
+    UINT                         Reserved;
 } TRITON12_FENCE, *PTRITON12_FENCE;
 
 /* A 64-bit value another thread updates: a plain load can tear on x86.

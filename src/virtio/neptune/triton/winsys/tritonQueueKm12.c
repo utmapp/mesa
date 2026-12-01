@@ -2,10 +2,10 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * D3D12 DDI command queues + fence operations: create, execute and the
- * fence entries all forward to the inner device's queue.  Ordering
- * against the app's fences is not established here but by the
- * monitored-fence gate below.
+ * D3D12 DDI command queues: create, execute and the tile-mapping entries
+ * forward to the inner device's queue; fences are the runtime's (kernel
+ * monitored fences) and have no host object.  Ordering against the app's
+ * fences comes from the monitored-fence gate below.
  */
 
 #include "tritonDevice12.h"
@@ -571,8 +571,8 @@ triton12QueueGate(PTRITON12_QUEUE q)
  *
  * An app's ID3D12CommandQueue::Wait(fence, v) never reaches this driver: the
  * runtime services D3D12 fences through dxgkrnl monitored-fence packets and
- * never calls pfnWaitForFence, so t12WaitForFence exists only in case some
- * runtime one day does.  On real hardware that costs nothing, because the GPU
+ * never calls pfnWaitForFence, and t12WaitForFence has no host fence to wait
+ * for.  On real hardware that costs nothing, because the GPU
  * work itself travels in kernel DMA packets that the scheduler holds until
  * the wait clears.  Here it does not: t12ExecuteCommandLists forwards the
  * batch to the host over the ring, in user mode, immediately, and dxgkrnl
@@ -698,47 +698,44 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
     }
 }
 
-void APIENTRY
-t12SignalFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
+/* pfnSignalFence and pfnWaitForFence.  The runtime signals and waits for an
+ * application's fence with monitored-fence packets on the queue's kernel
+ * context, behind the queue's submissions, and does not call these.  The
+ * host has no fence to forward to, so a runtime which did call one would
+ * order nothing it asked for: the device is lost rather than run with
+ * cross-queue order silently broken.  The adapter mask, the one
+ * out-parameter, is filled all the same. */
+static void
+t12FenceOperation(D3D12DDI_HCOMMANDQUEUE hQueue,
+                  D3D12DDIARG_FENCE_OPERATION *pOp, volatile LONG *pOnce,
+                  const char *what)
 {
+    PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
     /* Out: the adapters to broadcast the operation to, one node here. */
     if (pOp)
         pOp->PhysicalAdapterMask = 1;
-    PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
-    PTRITON12_FENCE f = pOp ? (PTRITON12_FENCE)pOp->Fence.pDrvPrivate : NULL;
-    if (!f)
+    if (!InterlockedExchange(pOnce, 1))
+        npt_log("d3d12: the runtime called %s (value %llu), which this "
+                "driver does not implement; the device is lost", what,
+                pOp ? (unsigned long long)pOp->Value : 0ull);
+    if (!q || !q->core.pDev)
         return;
+    npt_device_set_lost(q->core.pDev->km.pNptDevice);
+    triton12ReportLost(q->core.pDev);
+}
 
-    /* A signal is what another queue waits on, so it must not reach the
-     * host ahead of a tile mapping the waiter's work will consume. */
-    t12TileMapOrder(q);
-
-    /* Forward to the inner queue so the host GPU timeline carries the
-     * signal.  No CPU wait here: the runtime services app fences through
-     * dxgkrnl monitored-fence packets on the queue's kernel context,
-     * which the per-ECL gates (triton12QueueGate) hold to real GPU
-     * completion.  (In practice the runtime never calls this DDI on this
-     * driver -- kernel packets carry the fence model -- but the forward
-     * keeps the host timeline correct if it ever does.) */
-    HRESULT hr = ID3D12CommandQueue_Signal(q->core.pQueue, f->pFence, pOp->Value);
-    TR_LOG_HOT("12.SignalFence: v=%llu -> 0x%08lx",
-           (unsigned long long)pOp->Value, (unsigned long)hr);
-    (void)hr;
+void APIENTRY
+t12SignalFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
+{
+    static LONG once;
+    t12FenceOperation(hQueue, pOp, &once, "pfnSignalFence");
 }
 
 void APIENTRY
 t12WaitForFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
 {
-    if (pOp)
-        pOp->PhysicalAdapterMask = 1;
-    PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
-    PTRITON12_FENCE f = pOp ? (PTRITON12_FENCE)pOp->Fence.pDrvPrivate : NULL;
-    if (!f)
-        return;
-    HRESULT hr = ID3D12CommandQueue_Wait(q->core.pQueue, f->pFence, pOp->Value);
-    TR_LOG_HOT("12.WaitForFence: v=%llu -> 0x%08lx",
-           (unsigned long long)pOp->Value, (unsigned long)hr);
-    (void)hr; /* only consumed by TR_LOG_HOT, which compiles out by default */
+    static LONG once;
+    t12FenceOperation(hQueue, pOp, &once, "pfnWaitForFence");
 }
 
 HRESULT APIENTRY

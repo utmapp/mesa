@@ -1413,15 +1413,16 @@ FUNCS12 += [
        "ID3D12DescriptorHeap")]),
 
     size_of("CalcPrivateFenceSize", "TRITON12_FENCE"),
-    # The runtime keeps the fence's value; the host's starts at zero.
+    # A fence is the runtime's: a kernel monitored fence it keeps the value
+    # of, signals and waits for with packets on the queue's kernel context.
+    # The driver has nothing to keep for one, on the host or here.
     ("CreateFence", ["hDevice", "hFence", "pArgs"],
-     [("unused", "pArgs"), ("construct", "TRITON12_FENCE", "hFence", "f"),
-      ("invoke_hr", DEV12, "hDevice", "CreateFence",
-       ["0", "D3D12_FENCE_FLAG_NONE", "&IID_ID3D12Fence", "(void **)&f->pFence"]),
-      ("on_fail", "log"), ("return", "hr")]),
+     [("unused", "hDevice"), ("unused", "pArgs"),
+      ("construct", "TRITON12_FENCE", "hFence", "f"),
+      ("unused", "f"),
+      ("return", "S_OK")]),
     ("DestroyFence", ["hDevice", "hFence"],
-     [("unused", "hDevice"),
-      ("release", "TRITON12_FENCE", "hFence", "pFence", "ID3D12Fence")]),
+     [("unused", "hDevice"), ("unused", "hFence")]),
 ]
 
 # A depth stencil state of the 0022 table has no depth bounds test.
