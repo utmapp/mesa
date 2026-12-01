@@ -709,6 +709,199 @@ t12CopyLocation(const D3D12DDIARG_BUFFER_PLACEMENT *pBP,
     }
 }
 
+/* Bytes of one block of a format and the block's edge in texels (1 unless
+ * block-compressed); 0 for a format whose rows are not runs of whole blocks
+ * of one size (planar and subsampled video, one bit per texel). */
+static UINT
+t12FormatBlockBytes(DXGI_FORMAT f, UINT *pEdge)
+{
+    const UINT v = (UINT)f;
+    *pEdge = 1;
+    if (v >= DXGI_FORMAT_R32G32B32A32_TYPELESS && v <= DXGI_FORMAT_R32G32B32A32_SINT)
+        return 16;
+    if (v >= DXGI_FORMAT_R32G32B32_TYPELESS && v <= DXGI_FORMAT_R32G32B32_SINT)
+        return 12;
+    if (v >= DXGI_FORMAT_R16G16B16A16_TYPELESS && v <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
+        return 8;       /* R16G16B16A16, R32G32, the R32G8X24 family */
+    if (v >= DXGI_FORMAT_R10G10B10A2_TYPELESS && v <= DXGI_FORMAT_X24_TYPELESS_G8_UINT)
+        return 4;       /* R10G10B10A2 .. R8G8B8A8, R16G16, R32, the R24G8 family */
+    if (v >= DXGI_FORMAT_R8G8_TYPELESS && v <= DXGI_FORMAT_R16_SINT)
+        return 2;
+    if (v >= DXGI_FORMAT_R8_TYPELESS && v <= DXGI_FORMAT_A8_UNORM)
+        return 1;
+    if (f == DXGI_FORMAT_R9G9B9E5_SHAREDEXP)
+        return 4;
+    if ((v >= DXGI_FORMAT_BC1_TYPELESS && v <= DXGI_FORMAT_BC1_UNORM_SRGB) ||
+        (v >= DXGI_FORMAT_BC4_TYPELESS && v <= DXGI_FORMAT_BC4_SNORM)) {
+        *pEdge = 4;
+        return 8;
+    }
+    if ((v >= DXGI_FORMAT_BC2_TYPELESS && v <= DXGI_FORMAT_BC3_UNORM_SRGB) ||
+        (v >= DXGI_FORMAT_BC5_TYPELESS && v <= DXGI_FORMAT_BC5_SNORM) ||
+        (v >= DXGI_FORMAT_BC6H_TYPELESS && v <= DXGI_FORMAT_BC7_UNORM_SRGB)) {
+        *pEdge = 4;
+        return 16;
+    }
+    if (f == DXGI_FORMAT_B5G6R5_UNORM || f == DXGI_FORMAT_B5G5R5A1_UNORM ||
+        f == DXGI_FORMAT_B4G4R4A4_UNORM)
+        return 2;
+    if (v >= DXGI_FORMAT_B8G8R8A8_UNORM && v <= DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
+        return 4;       /* with R10G10B10_XR_BIAS_A2 */
+    /* Video formats with a whole texel per block, and the palettized ones. */
+    if (f == DXGI_FORMAT_AYUV || f == DXGI_FORMAT_Y410)
+        return 4;
+    if (f == DXGI_FORMAT_Y416)
+        return 8;
+    if (f == DXGI_FORMAT_P8)
+        return 1;
+    if (f == DXGI_FORMAT_A8P8 || f == DXGI_FORMAT_A4B4G4R4_UNORM)
+        return 2;
+    return 0;
+}
+
+/* What a placed layout says of a buffer's rows. */
+struct t12_rows {
+    DXGI_FORMAT Format;
+    UINT        Width, Height, Depth;   /* texels, whole blocks */
+    UINT        Pitch, SlicePitch;
+};
+
+static BOOL
+t12PlacedRows(D3D12DDIARG_PLACED_RESOURCE Placed, struct t12_rows *out)
+{
+    if (!Placed.pLayout)
+        return FALSE;
+    if (Placed.Layout == D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED) {
+        const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT *l =
+            (const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT *)Placed.pLayout;
+        out->Format = l->Format;
+        out->Width = l->PhysicalWidth; out->Height = l->PhysicalHeight;
+        out->Depth = l->PhysicalDepth;
+        out->Pitch = l->Pitch; out->SlicePitch = l->SlicePitch;
+        return TRUE;
+    }
+    if (Placed.Layout == D3D12DDI_RL_PLACED_VIRTUAL_SUBRESOURCE_PITCHED) {
+        const D3D12DDIARG_VIRTUAL_SUBRESOURCE_PITCHED_LAYOUT *l =
+            (const D3D12DDIARG_VIRTUAL_SUBRESOURCE_PITCHED_LAYOUT *)Placed.pLayout;
+        out->Format = l->Format;
+        out->Width = l->PhysicalWidth; out->Height = l->PhysicalHeight;
+        out->Depth = l->PhysicalDepth;
+        out->Pitch = l->Pitch; out->SlicePitch = l->SlicePitch;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* A copy between two subresources which both lie in buffers.  The DDI has
+ * it (the runtime keeps the staging textures of a D3D11On12 device in
+ * buffers, and copies one to another with this entry point); the API's
+ * CopyTextureRegion does not, and a host given two buffers refuses the call
+ * or, worse, treats one as a texture.  It is the rows of the source box,
+ * copied as bytes.  The two formats may differ where a copy reinterprets
+ * (a block-compressed format and an uncompressed one with the same bytes
+ * per block), so each side's position is in blocks of its own format. */
+static void
+t12CopyRowsBetweenBuffers(PTRITON12_LIST l,
+                          ID3D12Resource *pDst, UINT64 DstSize, UINT64 DstOffset,
+                          D3D12DDIARG_PLACED_RESOURCE DstPlaced,
+                          UINT DstX, UINT DstY, UINT DstZ,
+                          ID3D12Resource *pSrc, UINT64 SrcSize, UINT64 SrcOffset,
+                          D3D12DDIARG_PLACED_RESOURCE SrcPlaced,
+                          const D3D12DDI_BOX *pSrcBox)
+{
+    struct t12_rows d = {0}, s = {0};
+    UINT edge = 1, dEdge = 1;
+    UINT bytes = 0;
+    if (t12PlacedRows(DstPlaced, &d) && t12PlacedRows(SrcPlaced, &s)) {
+        bytes = t12FormatBlockBytes(s.Format, &edge);
+        if (t12FormatBlockBytes(d.Format, &dEdge) != bytes)
+            bytes = 0;
+    }
+    if (!bytes) {
+        static LONG once;
+        if (!InterlockedExchange(&once, 1))
+            TR_LOG("12.CopyTextureRegion: a copy between two buffers of formats "
+                   "%d and %d (layouts %d and %d) has no rows to copy as bytes; "
+                   "dropped", (int)s.Format, (int)d.Format, (int)SrcPlaced.Layout,
+                   (int)DstPlaced.Layout);
+        return;
+    }
+
+    /* The box in blocks; without one, the whole source subresource. */
+    const UINT sDepth = s.Depth ? s.Depth : 1, dDepth = d.Depth ? d.Depth : 1;
+    UINT left = 0, top = 0, front = 0;
+    UINT right = s.Width, bottom = s.Height ? s.Height : 1;
+    UINT back = sDepth;
+    if (pSrcBox) {
+        left = (UINT)pSrcBox->Left; top = (UINT)pSrcBox->Top;
+        front = (UINT)pSrcBox->Front; right = (UINT)pSrcBox->Right;
+        bottom = (UINT)pSrcBox->Bottom; back = (UINT)pSrcBox->Back;
+    }
+    if (right <= left || bottom <= top || back <= front)
+        return;
+    const UINT cols = (right - left + edge - 1) / edge;
+    const UINT rows = (bottom - top + edge - 1) / edge;
+    const UINT slices = back - front;
+    const UINT64 rowBytes = (UINT64)cols * bytes;
+    const UINT sCols = (s.Width + edge - 1) / edge;
+    const UINT sRows = ((s.Height ? s.Height : 1) + edge - 1) / edge;
+    const UINT dCols = (d.Width + dEdge - 1) / dEdge;
+    const UINT dRows = ((d.Height ? d.Height : 1) + dEdge - 1) / dEdge;
+    const UINT64 srcBase = SrcOffset + (UINT64)(left / edge) * bytes;
+    const UINT64 dstBase = DstOffset + (UINT64)(DstX / dEdge) * bytes;
+    /* Nothing is read or written outside the two subresources, nor outside
+     * the two buffers when a layout disagrees with a buffer's size: a box
+     * the runtime should not have let through is dropped.  A row of the
+     * subresource fits its pitch, so the box's rows do too. */
+    if ((UINT64)left / edge + cols > sCols || (UINT64)top / edge + rows > sRows ||
+        back > sDepth || (UINT64)DstX / dEdge + cols > dCols ||
+        (UINT64)DstY / dEdge + rows > dRows || (UINT64)DstZ + slices > dDepth ||
+        (UINT64)sCols * bytes > s.Pitch || (UINT64)dCols * bytes > d.Pitch ||
+        srcBase + (UINT64)(front + slices - 1) * s.SlicePitch +
+            (UINT64)(top / edge + rows - 1) * s.Pitch + rowBytes > SrcSize ||
+        dstBase + (UINT64)(DstZ + slices - 1) * d.SlicePitch +
+            (UINT64)(DstY / dEdge + rows - 1) * d.Pitch + rowBytes > DstSize) {
+        static LONG once;
+        if (!InterlockedExchange(&once, 1))
+            TR_LOG("12.CopyTextureRegion: a copy between two buffers leaves a "
+                   "subresource (box %u,%u,%u-%u,%u,%u to %u,%u,%u); dropped",
+                   left, top, front, right, bottom, back, DstX, DstY, DstZ);
+        return;
+    }
+
+    /* Rows at one pitch whose box spans the whole width of both
+     * subresources are one run of bytes in each buffer: what lies between
+     * them is the subresource's own padding.  So are the slices of such a
+     * box which also spans the whole height, at one slice pitch. */
+    const BOOL runRows = s.Pitch == d.Pitch &&
+                         (rowBytes == s.Pitch ||
+                          (left == 0 && DstX == 0 && cols == sCols && cols == dCols));
+    const UINT64 run = (UINT64)(rows - 1) * s.Pitch + rowBytes;
+    if (runRows && slices > 1 && s.SlicePitch == d.SlicePitch &&
+        top == 0 && DstY == 0 && rows == sRows && rows == dRows) {
+        ID3D12GraphicsCommandList10_CopyBufferRegion(
+            l->pList, pDst, dstBase + (UINT64)DstZ * d.SlicePitch, pSrc,
+            srcBase + (UINT64)front * s.SlicePitch,
+            (UINT64)(slices - 1) * s.SlicePitch + run);
+        return;
+    }
+    for (UINT z = 0; z < slices; ++z) {
+        const UINT64 so = srcBase + (UINT64)(front + z) * s.SlicePitch +
+                          (UINT64)(top / edge) * s.Pitch;
+        const UINT64 dof = dstBase + (UINT64)(DstZ + z) * d.SlicePitch +
+                           (UINT64)(DstY / dEdge) * d.Pitch;
+        if (runRows) {
+            ID3D12GraphicsCommandList10_CopyBufferRegion(
+                l->pList, pDst, dof, pSrc, so, run);
+            continue;
+        }
+        for (UINT y = 0; y < rows; ++y)
+            ID3D12GraphicsCommandList10_CopyBufferRegion(
+                l->pList, pDst, dof + (UINT64)y * d.Pitch, pSrc,
+                so + (UINT64)y * s.Pitch, rowBytes);
+    }
+}
+
 VOID APIENTRY
 t12CopyTextureRegion(D3D12DDI_HCOMMANDLIST hList,
                      const D3D12DDIARG_BUFFER_PLACEMENT *pDst,
@@ -726,8 +919,20 @@ t12CopyTextureRegion(D3D12DDI_HCOMMANDLIST hList,
     t12CopyLocation(pSrc, SrcPlaced, &src);
     if (!dst.pResource || !src.pResource)
         return;
-    t12ListWrote(l, (TRITON12_RESOURCE_CORE *)pDst->BaseAddress.UMD.hResource.pDrvPrivate,
-                 FALSE);
+    TRITON12_RESOURCE_CORE *rd =
+        (TRITON12_RESOURCE_CORE *)pDst->BaseAddress.UMD.hResource.pDrvPrivate;
+    const TRITON12_RESOURCE_CORE *rs =
+        (const TRITON12_RESOURCE_CORE *)pSrc->BaseAddress.UMD.hResource.pDrvPrivate;
+    t12ListWrote(l, rd, FALSE);
+    if (rd->Desc.ResourceType == D3D12DDI_RT_BUFFER &&
+        rs->Desc.ResourceType == D3D12DDI_RT_BUFFER) {
+        t12CopyRowsBetweenBuffers(l, dst.pResource, rd->Desc.Width,
+                                  pDst->BaseAddress.UMD.Offset, DstPlaced,
+                                  DstX, DstY, DstZ, src.pResource,
+                                  rs->Desc.Width, pSrc->BaseAddress.UMD.Offset,
+                                  SrcPlaced, pSrcBox);
+        return;
+    }
     ID3D12GraphicsCommandList10_CopyTextureRegion(
         l->pList, &dst, DstX, DstY, DstZ, &src, (const D3D12_BOX *)pSrcBox);
 }
