@@ -353,6 +353,24 @@ UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start);
 
 /* ---- the Neptune client's, for the device core's callbacks ---- */
 
+/* A D3D12 command list's own descriptors (npt_overrides_d3d12_list.c). */
+/* Create*View on the device, sent in the list's stream: the host writes the
+ * descriptor when it runs the list's calls, ahead of the call which reads
+ * it.  For descriptors which belong to that list alone. */
+void npt_d3d12_list_create_rtv(void *list_wrapper, void *device_wrapper,
+                               ID3D12Resource *pResource,
+                               const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
+                               D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+void npt_d3d12_list_create_dsv(void *list_wrapper, void *device_wrapper,
+                               ID3D12Resource *pResource,
+                               const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
+                               D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+void npt_d3d12_list_create_uav(void *list_wrapper, void *device_wrapper,
+                               ID3D12Resource *pResource,
+                               ID3D12Resource *pCounterResource,
+                               const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
+                               D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+
 /* npt_entry_d3d12.c (aliased to the public export by d3d12.def): the
  * client's D3D12SerializeVersionedRootSignature, which serializes on the
  * host. */

@@ -31,6 +31,8 @@
  * the flush commands ride the queue ring so ring FIFO orders them
  * ahead of the ExecuteCommandLists submitted below. */
 void npt_d3d12_sync_maps_flush(struct npt_ring *queue_ring);
+/* npt_overrides_d3d12_list.c */
+void npt_d3d12_list_hand_over(void *list_wrapper);
 
 /* npt_overrides_d3d12_fence.c: record a queued Signal value so a rewind
  * (Signal below the fence's high-water mark) disables the snapshot
@@ -49,6 +51,15 @@ queue12_ExecuteCommandLists_override(void *self, UINT NumCommandLists,
 
    if (dev->multi_ring_enabled)
       npt_ring_order_after_all(queue_ring);
+
+   /* Recorded lists: references to their recordings, which the host runs
+    * -- records the lists -- before it decodes the submission. */
+   for (UINT i = 0; i < NumCommandLists; i++)
+      npt_d3d12_list_hand_over(ppCommandLists[i]);
+   /* A list whose recording did not reach the host lost the device: the
+    * host is not to run what it has of the list instead. */
+   if (queue_ring->renderer && npt_renderer_is_lost(queue_ring->renderer))
+      return;
 
    struct npt_ring_submit_command submit;
    npt_submit_ID3D12CommandQueue_ExecuteCommandLists(

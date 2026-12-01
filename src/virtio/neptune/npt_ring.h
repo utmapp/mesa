@@ -273,6 +273,10 @@ struct npt_ring {
     * Under lock. */
    bool deferred;
    uint32_t published;
+   /* Non-NULL: not a ring but a D3D12 command list's recorder
+    * (npt_recorder.h), which has nothing of a ring but id, renderer and
+    * device.  Under no lock: the list's one recording thread. */
+   struct npt_recorder *recorder;
 
    /* Bump allocator for per-call reply windows.  Each sync submission
     * carves a region and SET_REPLY_STREAMs it just before the command,

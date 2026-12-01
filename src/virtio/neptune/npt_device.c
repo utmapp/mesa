@@ -8,6 +8,7 @@
 #include "npt_dispatch.h"
 #include "npt_env.h"
 #include "npt_event.h"
+#include "npt_recorder.h"
 #include "npt_tls.h"
 #include "npt_workaround.h"
 #include "npt_ring.h"
@@ -385,6 +386,10 @@ npt_device_create_on(struct npt_renderer *renderer, bool is_private)
                          memory_order_relaxed);
    mtx_init(&dev->feedback_free_mutex, mtx_plain);
    list_inithead(&dev->feedback_free);
+   mtx_init(&dev->recorder_mutex, mtx_plain);
+   list_inithead(&dev->recorder_blobs);
+   list_inithead(&dev->recorder_free);
+   list_inithead(&dev->recorder_retired);
    dev->feedback_free_count = 0;
 
    npt_event_init(dev);
@@ -482,6 +487,8 @@ npt_device_destroy(struct npt_device *dev)
    mtx_unlock(&dev->tls_rings_mutex);
 
    npt_ring_destroy(dev->ring);
+   /* After the ring: its references were the last readers of the chunks. */
+   npt_recorder_pool_fini(dev);
    mtx_destroy(&dev->instance_rings_mutex);
    mtx_destroy(&dev->tls_rings_mutex);
    npt_wrapper_cache_fini(&dev->wrapper_cache);

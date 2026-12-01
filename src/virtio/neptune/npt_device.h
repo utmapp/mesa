@@ -65,6 +65,14 @@ struct npt_device {
     * unmap, each a host round trip and a KVM memslot change.  A slot is
     * reused only once the host has run its query's unregister (dev->ring
     * head past free_seqno): from then on the host never writes it. */
+   /* The memory D3D12 command lists are recorded in (npt_recorder.c): the
+    * blobs, the chunks no recording has, and the chunks of recordings which
+    * are over, waiting for the ring to read past its references to them,
+    * oldest first.  Under recorder_mutex. */
+   mtx_t recorder_mutex;
+   struct list_head recorder_blobs;
+   struct list_head recorder_free;
+   struct list_head recorder_retired;
    mtx_t feedback_free_mutex;
    struct list_head feedback_free;
    uint32_t feedback_free_count;

@@ -37,6 +37,7 @@
 #include "npt_com.h"
 #include "npt_device.h"
 #include "npt_overrides.h"
+#include "npt_recorder.h"
 #include "npt_renderer.h"
 #include "npt_ring.h"
 #include "npt_tls.h"
@@ -50,6 +51,7 @@
 #include "neptune-protocol/npt_protocol_client_id3d12device.h"
 #include "neptune-protocol/npt_protocol_client_id3d12graphicscommandlist.h"
 #include "neptune-protocol/npt_protocol_defs.h"
+#include "neptune-protocol/npt_protocol_guest_id3d12device.h"
 #include "neptune-protocol/npt_protocol_guest_id3d12graphicscommandlist.h"
 
 static const GUID *const alloc12_tiers[] = {
@@ -162,7 +164,9 @@ exec_stamps_order(struct npt_d3d12_exec_stamps *s, void *self)
    atomic_store_explicit(&s->pending, false, memory_order_relaxed);
    mtx_unlock(&s->mutex);
 
-   struct npt_ring *my_ring = npt_com_self_ring(self);
+   /* A recorded list's commands reach the device's ring, so that is the
+    * ring to order. */
+   struct npt_ring *my_ring = npt_recorder_wire_ring(npt_com_self_ring(self));
    if (overflow) {
       npt_ring_order_after_all(my_ring);
       return;
@@ -284,6 +288,14 @@ struct npt_d3d12_list_aux {
    void **bundles;
    uint32_t bundle_count;
    uint32_t bundle_cap;
+   /* Where the list's calls are kept from its Reset until it is executed
+    * (npt_recorder.h), from the first Reset on a device whose lists are
+    * recorded; NULL: they are commands on the ring as they are made.  It is
+    * the instance ring of the wrapper the Reset was called on. */
+   struct npt_ring *recorder;
+   /* A bundle is replayed by its parent's ExecuteBundle, so its recording
+    * is handed over when it is closed. */
+   bool is_bundle;
 };
 
 static void npt_d3d12_list_aux_destroy(void *aux_raw);
@@ -301,6 +313,8 @@ npt_d3d12_list_aux_init(struct npt_com_base *com,
    aux->bundles = NULL;
    aux->bundle_count = 0;
    aux->bundle_cap = 0;
+   aux->recorder = NULL;
+   aux->is_bundle = false;
    com->aux_destroy = npt_d3d12_list_aux_destroy;
    /* D3D12 lists record single-threaded but may legally migrate threads
     * between calls; order their wire traffic across rings (npt_object.h
@@ -324,6 +338,9 @@ npt_d3d12_list_aux_destroy(void *aux_raw)
    list12_drop_bundles(aux);
    free(aux->bundles);
    exec_stamps_destroy(&aux->exec);
+   /* The wrapper which had it as its instance ring is gone, or is going
+    * with this. */
+   npt_recorder_destroy(aux->recorder);
    free(aux);
 }
 
@@ -381,6 +398,21 @@ list12_stamp_with_allocator(struct npt_d3d12_list_aux *aux,
       exec_stamps_add(&alloc->exec, ring_id, seqno);
 }
 
+/* ExecuteCommandLists is about to be submitted: the host is given what the
+ * list recorded, ahead of it on the same ring.  A list which is not
+ * recorded, or was handed over already (executed before, or a bundle),
+ * has nothing to give. */
+void
+npt_d3d12_list_hand_over(void *list_wrapper);
+
+void
+npt_d3d12_list_hand_over(void *list_wrapper)
+{
+   struct npt_d3d12_list_aux *aux = list12_aux(list_wrapper);
+   if (aux && aux->recorder)
+      npt_recorder_hand_over(aux->recorder);
+}
+
 bool
 npt_d3d12_list_stamp_execute(void *list_wrapper, uint64_t ring_id,
                              uint32_t seqno)
@@ -419,8 +451,10 @@ dev12_CreateCommandList_override(void *self, UINT nodeMask,
     * creates the list closed; its allocator arrives with Reset.) */
    if (NPT_SUCCEEDED(hr) && ppCommandList && *ppCommandList) {
       struct npt_d3d12_list_aux *laux = list12_aux(*ppCommandList);
-      if (laux)
+      if (laux) {
          laux->allocator = pCommandAllocator;
+         laux->is_bundle = type == D3D12_COMMAND_LIST_TYPE_BUNDLE;
+      }
    }
    return hr;
 }
@@ -432,12 +466,25 @@ list12_Reset_override(void *self, ID3D12CommandAllocator *pAllocator,
    struct npt_d3d12_list_aux *aux = list12_aux(self);
    struct npt_d3d12_alloc_aux *alloc =
       pAllocator ? alloc12_aux(pAllocator) : NULL;
-   struct npt_ring *ring = npt_com_self_ring(self);
+   /* From its first Reset a list is recorded, where the device's lists are
+    * (until then the host list holds what its creation left it with, and
+    * its calls are commands on the ring).  The recorder goes with the
+    * wrapper Reset is called on, which is the one the list is driven
+    * through. */
+   if (aux && !aux->recorder && !((struct npt_com_base *)self)->base.instance_ring) {
+      aux->recorder = npt_recorder_create(npt_com_self_device(self));
+      if (aux->recorder)
+         ((struct npt_com_base *)self)->base.instance_ring = aux->recorder;
+   }
+   /* The ring the list's commands reach, for what orders rings. */
+   struct npt_ring *ring = npt_recorder_wire_ring(npt_com_self_ring(self));
    if (aux) {
       exec_stamps_order(&aux->exec, self);
       atomic_store_explicit(&aux->close_pending, false, memory_order_relaxed);
       aux->allocator = pAllocator;
       list12_drop_bundles(aux);
+      if (aux->recorder)
+         npt_recorder_begin(aux->recorder);
    }
    alloc12_order_after_state(alloc, ring);
    HRESULT hr = npt_id3d12graphicscommandlist_default_Reset(self, pAllocator,
@@ -456,7 +503,8 @@ list12_ExecuteBundle_override(void *self, ID3D12GraphicsCommandList *pBundle)
        * thread's ring: the same barrier ExecuteCommandLists applies. */
       uint64_t ring_id;
       uint32_t seqno;
-      struct npt_ring *my_ring = npt_com_self_ring(self);
+      struct npt_ring *my_ring =
+         npt_recorder_wire_ring(npt_com_self_ring(self));
       if (npt_d3d12_list_close_barrier(pBundle, &ring_id, &seqno))
          npt_ring_order_after(my_ring, ring_id, seqno);
       else
@@ -482,6 +530,18 @@ list12_Close_override(void *self)
       return NPT_DXGI_ERROR_DEVICE_REMOVED;
 
    struct npt_d3d12_list_aux *aux = list12_aux(self);
+   if (aux && aux->recorder) {
+      /* The recording could not be kept: the list is not to be
+       * submitted. */
+      if (npt_recorder_failed(aux->recorder))
+         return NPT_E_OUTOFMEMORY;
+      /* A parent's ExecuteBundle is replayed when the parent is executed;
+       * the bundle's own recording has to be with the host by then. */
+      if (aux->is_bundle)
+         npt_recorder_hand_over(aux->recorder);
+      ring = npt_recorder_wire_ring(ring);
+      submit.seqno = npt_ring_seqno_now(ring);
+   }
    if (aux) {
       aux->close_ring_id = ring->id;
       aux->close_seqno = submit.seqno;
@@ -497,7 +557,16 @@ list12_Close_override(void *self)
 
 /* These read the descriptor when the host records them; order the
  * list's ring after the ring that last wrote each descriptor's heap
- * (npt_d3d12_desc_order_read). */
+ * (npt_d3d12_desc_order_read).  A recorded list is run by the host when it
+ * is executed, long after: its driver gives these calls descriptors of the
+ * list's own, written in the list's stream (npt_d3d12_list_create_*), and
+ * there is nothing on a ring to order. */
+static struct npt_ring *
+list12_order_ring(void *self)
+{
+   struct npt_ring *ring = npt_com_self_ring(self);
+   return ring && ring->recorder ? NULL : ring;
+}
 
 static void NPT_STDMETHODCALLTYPE
 list12_OMSetRenderTargets_override(
@@ -506,7 +575,7 @@ list12_OMSetRenderTargets_override(
    BOOL RTsSingleHandleToDescriptorRange,
    const D3D12_CPU_DESCRIPTOR_HANDLE *pDepthStencilDescriptor)
 {
-   struct npt_ring *ring = npt_com_self_ring(self);
+   struct npt_ring *ring = list12_order_ring(self);
    if (pRenderTargetDescriptors) {
       if (RTsSingleHandleToDescriptorRange) {
          npt_d3d12_desc_order_read(ring, pRenderTargetDescriptors[0].ptr,
@@ -529,7 +598,7 @@ list12_ClearRenderTargetView_override(
    void *self, D3D12_CPU_DESCRIPTOR_HANDLE RenderTargetView,
    const FLOAT *ColorRGBA, UINT NumRects, const D3D12_RECT *pRects)
 {
-   npt_d3d12_desc_order_read(npt_com_self_ring(self), RenderTargetView.ptr, 1);
+   npt_d3d12_desc_order_read(list12_order_ring(self), RenderTargetView.ptr, 1);
    npt_id3d12graphicscommandlist_default_ClearRenderTargetView(
       self, RenderTargetView, ColorRGBA, NumRects, pRects);
 }
@@ -540,7 +609,7 @@ list12_ClearDepthStencilView_override(
    D3D12_CLEAR_FLAGS ClearFlags, FLOAT Depth, UINT8 Stencil, UINT NumRects,
    const D3D12_RECT *pRects)
 {
-   npt_d3d12_desc_order_read(npt_com_self_ring(self), DepthStencilView.ptr, 1);
+   npt_d3d12_desc_order_read(list12_order_ring(self), DepthStencilView.ptr, 1);
    npt_id3d12graphicscommandlist_default_ClearDepthStencilView(
       self, DepthStencilView, ClearFlags, Depth, Stencil, NumRects, pRects);
 }
@@ -551,7 +620,7 @@ list12_ClearUnorderedAccessViewUint_override(
    D3D12_CPU_DESCRIPTOR_HANDLE ViewCPUHandle, ID3D12Resource *pResource,
    const UINT *Values, UINT NumRects, const D3D12_RECT *pRects)
 {
-   npt_d3d12_desc_order_read(npt_com_self_ring(self), ViewCPUHandle.ptr, 1);
+   npt_d3d12_desc_order_read(list12_order_ring(self), ViewCPUHandle.ptr, 1);
    npt_id3d12graphicscommandlist_default_ClearUnorderedAccessViewUint(
       self, ViewGPUHandleInCurrentHeap, ViewCPUHandle, pResource, Values,
       NumRects, pRects);
@@ -563,7 +632,7 @@ list12_ClearUnorderedAccessViewFloat_override(
    D3D12_CPU_DESCRIPTOR_HANDLE ViewCPUHandle, ID3D12Resource *pResource,
    const FLOAT *Values, UINT NumRects, const D3D12_RECT *pRects)
 {
-   npt_d3d12_desc_order_read(npt_com_self_ring(self), ViewCPUHandle.ptr, 1);
+   npt_d3d12_desc_order_read(list12_order_ring(self), ViewCPUHandle.ptr, 1);
    npt_id3d12graphicscommandlist_default_ClearUnorderedAccessViewFloat(
       self, ViewGPUHandleInCurrentHeap, ViewCPUHandle, pResource, Values,
       NumRects, pRects);
@@ -576,13 +645,72 @@ list12_BeginRenderPass_override(
    const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC *pDepthStencil,
    D3D12_RENDER_PASS_FLAGS Flags)
 {
-   struct npt_ring *ring = npt_com_self_ring(self);
+   struct npt_ring *ring = list12_order_ring(self);
    for (UINT i = 0; i < NumRenderTargets && pRenderTargets; i++)
       npt_d3d12_desc_order_read(ring, pRenderTargets[i].cpuDescriptor.ptr, 1);
    if (pDepthStencil)
       npt_d3d12_desc_order_read(ring, pDepthStencil->cpuDescriptor.ptr, 1);
    npt_id3d12graphicscommandlist4_default_BeginRenderPass(
       self, NumRenderTargets, pRenderTargets, pDepthStencil, Flags);
+}
+
+/* ---------- a list's own descriptors ---------- */
+
+/* A view written into a descriptor which belongs to one list, in the
+ * list's stream: the host writes it when it runs the list's calls, just
+ * ahead of the call which reads it.  A device call in all but where it is
+ * sent; the descriptor is no other thread's, so nothing is noted for it. */
+void
+npt_d3d12_list_create_rtv(void *list_wrapper, void *device_wrapper,
+                          ID3D12Resource *pResource,
+                          const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
+                          D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+
+void
+npt_d3d12_list_create_rtv(void *list_wrapper, void *device_wrapper,
+                          ID3D12Resource *pResource,
+                          const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
+                          D3D12_CPU_DESCRIPTOR_HANDLE Dest)
+{
+   npt_async_ID3D12Device_CreateRenderTargetView(
+      npt_com_self_ring(list_wrapper), npt_com_self_id(device_wrapper),
+      pResource, pDesc, Dest);
+}
+
+void
+npt_d3d12_list_create_dsv(void *list_wrapper, void *device_wrapper,
+                          ID3D12Resource *pResource,
+                          const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
+                          D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+
+void
+npt_d3d12_list_create_dsv(void *list_wrapper, void *device_wrapper,
+                          ID3D12Resource *pResource,
+                          const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
+                          D3D12_CPU_DESCRIPTOR_HANDLE Dest)
+{
+   npt_async_ID3D12Device_CreateDepthStencilView(
+      npt_com_self_ring(list_wrapper), npt_com_self_id(device_wrapper),
+      pResource, pDesc, Dest);
+}
+
+void
+npt_d3d12_list_create_uav(void *list_wrapper, void *device_wrapper,
+                          ID3D12Resource *pResource,
+                          ID3D12Resource *pCounterResource,
+                          const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
+                          D3D12_CPU_DESCRIPTOR_HANDLE Dest);
+
+void
+npt_d3d12_list_create_uav(void *list_wrapper, void *device_wrapper,
+                          ID3D12Resource *pResource,
+                          ID3D12Resource *pCounterResource,
+                          const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
+                          D3D12_CPU_DESCRIPTOR_HANDLE Dest)
+{
+   npt_async_ID3D12Device_CreateUnorderedAccessView(
+      npt_com_self_ring(list_wrapper), npt_com_self_id(device_wrapper),
+      pResource, pCounterResource, pDesc, Dest);
 }
 
 void

@@ -11,6 +11,7 @@ npt_core_src = files(
   'npt_event.c',
   'npt_host_address.c',
   'npt_profile.c',
+  'npt_recorder.c',
   'npt_ring.c',
   'npt_tls.c',
   'npt_shmem_pool.c',

@@ -107,16 +107,15 @@ t12KmCreateHwQueueOn(void *data, uintptr_t owner, D3DDDICB_CREATEHWQUEUE *pCreat
 
 /* What the translation is given of the Neptune client (the callbacks of
  * TRITON12_DEVICE_CORE).  A Neptune host runs a list's calls after the list
- * is recorded, so the views a list reads are shadowed, its own ones made on
- * the device. */
+ * is recorded, so the views a list reads are shadowed and its own ones are
+ * written in its stream. */
 static void
 t12NptListCreateRtv(ID3D12GraphicsCommandList10 *pList, ID3D12Device14 *pDev,
                     ID3D12Resource *pResource,
                     const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
                     D3D12_CPU_DESCRIPTOR_HANDLE Dest)
 {
-    (void)pList;
-    ID3D12Device14_CreateRenderTargetView(pDev, pResource, pDesc, Dest);
+    npt_d3d12_list_create_rtv(pList, pDev, pResource, pDesc, Dest);
 }
 
 static void
@@ -125,8 +124,7 @@ t12NptListCreateDsv(ID3D12GraphicsCommandList10 *pList, ID3D12Device14 *pDev,
                     const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
                     D3D12_CPU_DESCRIPTOR_HANDLE Dest)
 {
-    (void)pList;
-    ID3D12Device14_CreateDepthStencilView(pDev, pResource, pDesc, Dest);
+    npt_d3d12_list_create_dsv(pList, pDev, pResource, pDesc, Dest);
 }
 
 static void
@@ -135,9 +133,8 @@ t12NptListCreateUav(ID3D12GraphicsCommandList10 *pList, ID3D12Device14 *pDev,
                     const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
                     D3D12_CPU_DESCRIPTOR_HANDLE Dest)
 {
-    (void)pList;
-    ID3D12Device14_CreateUnorderedAccessView(pDev, pResource, pCounterResource,
-                                             pDesc, Dest);
+    npt_d3d12_list_create_uav(pList, pDev, pResource, pCounterResource, pDesc,
+                              Dest);
 }
 
 static const struct triton12_list_views kT12NptListViews = {

@@ -287,6 +287,11 @@ t12ShadowWrite(TRITON12_DEVICE_CORE *p, SIZE_T Handle, const TRITON12_VIEW_SHADO
     PTRITON12_DESCRIPTOR_HEAP h = t12HeapOf(p, Handle, &slot);
     if (!h || !h->Shadowed || slot >= h->Count)
         return;
+    /* A view of a resource the shadow could not name (its serial table
+     * entry failed to allocate) is not shadowed: the slot is read as the
+     * application wrote it rather than as a view of a dead resource. */
+    if (pView && pView->pRes && !pView->Serial)
+        pView = NULL;
     TRITON12_VIEW_SHADOW *volatile *slots = pView ? t12HeapSlots(p, h) : h->ppSlots;
     if (!slots)
         return;
@@ -302,7 +307,9 @@ t12ShadowWrite(TRITON12_DEVICE_CORE *p, SIZE_T Handle, const TRITON12_VIEW_SHADO
             return;
         slots[slot] = e;
     }
-    *e = *pView;
+    /* Byte for byte, padding included: t12ScratchView compares shadows with
+     * memcmp. */
+    memcpy(e, pView, sizeof(*e));
 }
 
 static const TRITON12_VIEW_SHADOW *
@@ -379,7 +386,7 @@ t12ShadowCopy(TRITON12_DEVICE_CORE *p, UINT NumDest, const SIZE_T *pDestStarts,
                             if (!e)
                                 slots[dslot + k] = e = malloc(sizeof(*e));
                             if (e)
-                                *e = *s;
+                                memcpy(e, s, sizeof(*e));
                         }
                     }
                 }
@@ -480,6 +487,8 @@ t12ScratchView(PTRITON12_LIST l, const TRITON12_VIEW_SHADOW *s, BOOL live,
     const BOOL counter = s->pCounter && t12ShadowLive(p, s->pCounter, s->CounterSerial);
     if (!(live && sc->Valid[held] && !memcmp(&sc->Held[held], s, sizeof(*s)))) {
         ID3D12Resource *res = (live && s->pRes) ? s->pRes->pResource : NULL;
+        /* In the list's stream: the host may run the list's calls long
+         * after this, and the slot is written again by then. */
         if (Kind == TRITON12_SHADOW_RTV)
             p->pListViews->pfnCreateRtv(l->pList, p->pDev, res, &s->Desc.Rtv, dst);
         else if (Kind == TRITON12_SHADOW_DSV)
@@ -488,7 +497,7 @@ t12ScratchView(PTRITON12_LIST l, const TRITON12_VIEW_SHADOW *s, BOOL live,
             p->pListViews->pfnCreateUav(l->pList, p->pDev, res,
                                         counter ? s->pCounter->pResource : NULL,
                                         &s->Desc.Uav, dst);
-        sc->Held[held] = *s;
+        memcpy(&sc->Held[held], s, sizeof(*s));
         sc->Valid[held] = live;
     }
     *pHandle = dst;

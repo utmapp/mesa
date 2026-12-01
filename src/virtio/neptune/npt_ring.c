@@ -7,6 +7,7 @@
 #include "npt_workaround.h"
 #include "npt_device.h"
 #include "npt_profile.h"
+#include "npt_recorder.h"
 #include "npt_tls.h"
 
 #include "util/os_misc.h"
@@ -1647,6 +1648,20 @@ npt_ring_submit_command(struct npt_ring *ring,
    if (!submit->cmd_size || !submit->cmd_data)
       return;
 
+   /* A command list's recorder.  What needs no answer is recorded.  What
+    * does cannot be answered from memory the host has not been shown: the
+    * host is given the recording so far and the command goes to the ring
+    * behind it. */
+   if (ring->recorder) {
+      if (!submit->reply_size) {
+         npt_recorder_append(ring, submit->cmd_data,
+                             (uint32_t)submit->cmd_size);
+         return;
+      }
+      npt_recorder_hand_over(ring);
+      ring = npt_recorder_wire_ring(ring);
+   }
+
    /* prof_cmd_type stashes cmd_type so get_command_reply can attribute
     * reply_ns -- sync thunks free cmd_data before the reply arrives. */
    struct npt_profile_submit_state prof;
@@ -1734,6 +1749,8 @@ npt_ring_get_command_reply(struct npt_ring *ring,
    if (!submit->reply_shmem)
       return NULL;
 
+   ring = npt_recorder_wire_ring(ring);
+
    const bool prof_enabled = npt_profile_enabled();
    const uint64_t prof_t0 = prof_enabled ? npt_profile_now_ns() : 0;
 
@@ -1808,6 +1825,7 @@ npt_ring_free_command_reply(struct npt_ring *ring,
    npt_cs_decoder_fini_temp_pool(&submit->dec);
    submit->dec.cur = NULL;
    submit->dec.end = NULL;
+   ring = npt_recorder_wire_ring(ring);
 
    if (submit->reply_shmem) {
       npt_renderer_shmem_unref(ring->renderer, submit->reply_shmem);
