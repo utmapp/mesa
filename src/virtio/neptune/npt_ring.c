@@ -1007,9 +1007,34 @@ npt_ring_order_after_all(struct npt_ring *ring)
       free(edges);
 }
 
+/* Wakes the ring's thread on the host.  A queued renderer hands the host a
+ * submission of the ring which it answers at once (the head is past the
+ * place it names, or will be without anything more from here): the kernel
+ * is then told of a ring by its submissions alone, and what the scheduler
+ * has of a device is all it was given.  Any other renderer has a command of
+ * its own for it, which is also what a queued one falls back to when the
+ * kernel refuses the submission.  When neither reaches the host nothing
+ * wakes the ring, and a wait for its head would never end: the renderer is
+ * lost. */
 static void
 npt_ring_notify(struct npt_ring *ring)
 {
+   if (ring->renderer && npt_renderer_queued(ring->renderer)) {
+      struct npt_cmd_submit_ring submit;
+      uint64_t id;
+      memset(&submit, 0, sizeof(submit));
+      submit.header.cmd_type =
+         NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_RING,
+                                NPT_TRANSPORT_RING_SUBMIT);
+      submit.header.cmd_size = sizeof(submit);
+      submit.ring_id = ring->id;
+      submit.seqno = npt_ring_load_head(ring);
+      submit.ring_idx = NPT_RING_TIMELINE_ASYNC;
+      if (npt_renderer_submit_ring(ring->renderer, NPT_RING_SUBMIT_ASYNC,
+                                   &submit, sizeof(submit), NULL, 0, &id))
+         return;
+   }
+
    struct npt_cmd_notify_ring cmd;
    memset(&cmd, 0, sizeof(cmd));
    cmd.header.cmd_type = NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_RING,
@@ -1017,7 +1042,13 @@ npt_ring_notify(struct npt_ring *ring)
    cmd.header.cmd_size = sizeof(cmd);
    cmd.ring_id = ring->id;
 
-   npt_renderer_submit_cmd(ring->renderer, &cmd, sizeof(cmd));
+   if (!npt_renderer_submit_cmd(ring->renderer, &cmd, sizeof(cmd)) &&
+       ring->renderer && npt_renderer_queued(ring->renderer) &&
+       !npt_renderer_is_lost(ring->renderer)) {
+      npt_log("ring %llu: the kernel took neither a submission nor the "
+              "doorbell; the renderer is lost", (unsigned long long)ring->id);
+      npt_renderer_set_lost(ring->renderer);
+   }
 }
 
 static inline bool
@@ -1074,8 +1105,8 @@ npt_ring_wait_seqno(struct npt_ring *ring, uint32_t seqno)
 
 /* Caller holds ring->lock.  Shows the host the stream and, on a queued
  * renderer, hands it a submission it answers when its head is at seqno;
- * true with that submission's id.  False: the doorbell is owed instead
- * (it is requested here) and the head is to be polled. */
+ * true with that submission's id.  False: the head is to be polled, and the
+ * doorbell is owed (requested here, or rung by the publish). */
 static bool
 npt_ring_sync_submit_locked(struct npt_ring *ring, uint32_t seqno,
                             const uint32_t *primaries, unsigned primary_count,
@@ -1097,7 +1128,9 @@ npt_ring_sync_submit_locked(struct npt_ring *ring, uint32_t seqno,
                                    &cmd, sizeof(cmd), primaries,
                                    primary_count, out_id))
          return true;
-      /* Not handed over: the host hears of the tail by the doorbell. */
+      /* Not handed over: the publish above rang nothing, so the host hears
+       * of the tail by the doorbell (npt_ring_notify), or the renderer is
+       * lost and the caller's wait for the head ends on that. */
       npt_ring_request_notify_locked(ring);
       return false;
    }
