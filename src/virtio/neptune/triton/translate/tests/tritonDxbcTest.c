@@ -1004,6 +1004,28 @@ static void testInputCoverage(void)
     free(out.p);
 }
 
+/* Under a forced sample count with single-sample targets, on a host which
+ * asks for the coverage patch, a D3D12 pipeline's sample mask is all samples
+ * or none: the host draws at one. */
+static void testPso12SampleMask(void)
+{
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC gd;
+    memset(&gd, 0, sizeof(gd));
+    gd.RasterizerState.ForcedSampleCount = 4;
+    gd.NumRenderTargets = 1;
+    gd.SampleDesc.Count = 1;
+    struct triton_wa_config on, off;
+    triton_wa_init(&on, TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR);
+    triton_wa_init(&off, 0);
+    gd.SampleMask = 0xEu;
+    CHECK(triton12_wa_pso_sample_mask(&on, &gd) == 0xFFFFFFFFu,
+          "mask 0xE of 4 forced samples keeps the pixel");
+    gd.SampleMask = 0xF0u;
+    CHECK(triton12_wa_pso_sample_mask(&on, &gd) == 0u,
+          "mask 0xF0 of 4 forced samples drops the pixel");
+    CHECK(triton12_wa_pso_sample_mask(&off, &gd) == 0xF0u,
+          "the app's mask with the flag clear");
+}
 
 int main(void)
 {
@@ -1024,6 +1046,7 @@ int main(void)
     testMinPrecAndReconcile();
     testWidenFlag();
     testInputCoverage();
+    testPso12SampleMask();
     testRegistry();
     testSignatureCompleteness();
     testContainerDigest();

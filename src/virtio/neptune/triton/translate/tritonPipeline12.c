@@ -530,6 +530,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     gd.NodeMask = pArgs->NodeMask;
 
     const BOOL depthBounds = ds && ds->d.DepthBoundsTestEnable;
+    gd.SampleMask = triton12_wa_pso_sample_mask(&p->Wa, &gd);
     if (pArgs75 && (pArgs75->hMeshShader.pDrvPrivate ||
                     pArgs75->hAmplificationShader.pDrvPrivate)) {
         D3D12_SHADER_BYTECODE as, ms;

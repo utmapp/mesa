@@ -44,7 +44,8 @@ typedef struct TRITON_WA_DEVICE {
     /* Blend state as the runtime last set it, and whether a render target or
      * depth-stencil view is bound.  D3D11 ignores the sample mask while
      * neither is (UAV-only rendering); D3DMetal applies it to coverage, so
-     * the mask sent to the host follows the binding (tritonApplyBlendState).
+     * the mask sent to the host follows the binding, and with the coverage
+     * patch the forced sample count (tritonApplyBlendState).
      * pOmBlend is weak: the runtime keeps a bound state alive. */
     ID3D11BlendState               *pOmBlend;
     FLOAT                           omBlendFactor[4];
@@ -62,8 +63,10 @@ tritonWaDeviceConfig(const TRITON_DEVICE_CORE *pD)
 }
 
 
-/* Send the tracked blend state to the host (tritonState.c). */
+/* Send the tracked blend state to the host, with the sample mask the host
+ * is to apply for the binding (tritonOmSampleMask; tritonWaOm.c). */
 void tritonApplyBlendState(TRITON_DEVICE_CORE *pD);
+UINT tritonOmSampleMask(const TRITON_DEVICE_CORE *pD);
 
 /* The entry points of the workarounds the host of `cfg` asks for, put
  * into a device's table in place of the plain ones (tritonWaOm.c). */
@@ -88,9 +91,8 @@ void APIENTRY tritonWaOmSetBlendState(D3D10DDI_HDEVICE hDevice,
 
 /* The part of that for the coverage patch for target-independent
  * rasterization: the entry points which keep the patched pixel shader
- * bound (tritonShader.c).  omSampleMask: the table's blend state entry
- * is tritonWaOmSetBlendState. */
-void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs, BOOL omSampleMask);
+ * bound (tritonShader.c), over the output merger's tracking ones. */
+void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs);
 
 #ifdef __cplusplus
 }

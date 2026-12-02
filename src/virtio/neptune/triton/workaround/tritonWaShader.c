@@ -135,36 +135,25 @@ tritonWaTirSetRasterizerState(D3D10DDI_HDEVICE hDevice,
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
     tritonSetRasterizerState(hDevice, hState);
+    /* The mask the host is sent follows the forced sample count. */
+    const UINT mask = tritonOmSampleMask(pD);
     pD->pWa->rsForcedSampleCount = s ? s->ForcedSampleCount : 0;
+    if (pD->pWa->omBlendSet && tritonOmSampleMask(pD) != mask)
+        tritonApplyBlendState(pD);
     tritonUpdateTirPixelShader(pD);
 }
 
-/* The sample mask is part of the blend state: tracked by the entry point of
- * the sample-mask workaround where the table has it, by the plain one's
- * wrapper otherwise. */
-static void
-tritonWaTirAfterBlendState(D3D10DDI_HDEVICE hDevice, UINT SampleMask)
-{
-    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    pD->pWa->tirSampleMaskOff = ~SampleMask;
-    tritonUpdateTirPixelShader(pD);
-}
-
-static void APIENTRY
-tritonWaTirSetBlendState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HBLENDSTATE hState,
-                         const FLOAT BlendFactor[4], UINT SampleMask)
-{
-    tritonSetBlendState(hDevice, hState, BlendFactor, SampleMask);
-    tritonWaTirAfterBlendState(hDevice, SampleMask);
-}
-
+/* The sample mask is part of the blend state, tracked by the output
+ * merger's entry point (tritonWaOm.c). */
 static void APIENTRY
 tritonWaTirOmSetBlendState(D3D10DDI_HDEVICE hDevice,
                            D3D10DDI_HBLENDSTATE hState,
                            const FLOAT BlendFactor[4], UINT SampleMask)
 {
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     tritonWaOmSetBlendState(hDevice, hState, BlendFactor, SampleMask);
-    tritonWaTirAfterBlendState(hDevice, SampleMask);
+    pD->pWa->tirSampleMaskOff = ~SampleMask;
+    tritonUpdateTirPixelShader(pD);
 }
 
 static void APIENTRY
@@ -183,10 +172,9 @@ tritonWaTirSetRenderTargets(D3D10DDI_HDEVICE hDevice,
     tritonUpdateTirPixelShader((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate);
 }
 
-void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs, BOOL omSampleMask)
+void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs)
 {
-    pFuncs->pfnSetBlendState      = omSampleMask ? tritonWaTirOmSetBlendState
-                                                 : tritonWaTirSetBlendState;
+    pFuncs->pfnSetBlendState      = tritonWaTirOmSetBlendState;
     pFuncs->pfnPsSetShader        = tritonWaTirPsSetShader;
     pFuncs->pfnPsSetShaderWithIfaces = tritonWaTirPsSetShaderWithIfaces;
     pFuncs->pfnSetRasterizerState = tritonWaTirSetRasterizerState;

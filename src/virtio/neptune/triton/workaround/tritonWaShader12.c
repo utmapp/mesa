@@ -42,3 +42,19 @@ triton12_wa_pso_vertex_shader(const struct triton_wa_config *cfg,
     }
     return pRecon;
 }
+
+/* The sample mask of a pipeline with target-independent rasterization, for
+ * a host which asks for the coverage patch: the host draws at one sample
+ * and keeps a pixel on bit 0 of the mask, where D3D12 keeps it when the
+ * mask has any of the N forced samples. */
+UINT
+triton12_wa_pso_sample_mask(const struct triton_wa_config *cfg,
+                            const D3D12_GRAPHICS_PIPELINE_STATE_DESC *gd)
+{
+    const UINT n = gd->RasterizerState.ForcedSampleCount;
+    if (n < 2 || n > 16 || (n & (n - 1)) || !gd->NumRenderTargets ||
+        gd->SampleDesc.Count > 1 ||
+        !triton_wa_enabled(cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS))
+        return gd->SampleMask;
+    return (gd->SampleMask & ((1u << n) - 1u)) ? 0xFFFFFFFFu : 0u;
+}

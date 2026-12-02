@@ -28,6 +28,11 @@ void *triton12_wa_pso_vertex_shader(const struct triton_wa_config *cfg,
                                     const TRITON12_SHADER *vs,
                                     const TRITON12_ELAYOUT *el,
                                     D3D12_SHADER_BYTECODE *pVS);
+/* The sample mask the host is to be given for the pipeline: the
+ * description's, but under target-independent rasterization all samples
+ * or none. */
+UINT triton12_wa_pso_sample_mask(const struct triton_wa_config *cfg,
+                                 const D3D12_GRAPHICS_PIPELINE_STATE_DESC *gd);
 
 #ifdef __cplusplus
 }

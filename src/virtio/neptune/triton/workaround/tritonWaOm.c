@@ -18,7 +18,8 @@
  * bound is sent a full one for as long as that lasts, and the app's when
  * a target comes.  The blend state is tracked for that: these entry
  * points take the place of the plain ones (tritonState.c, tritonView.c)
- * in the table of a device whose host asks for it. */
+ * in the table of a device whose host asks for it, or for the coverage
+ * patch under target-independent rasterization (tritonOmSampleMask). */
 
 static void APIENTRY
 tritonWaOmDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
@@ -44,12 +45,26 @@ tritonWaOmSetBlendState(D3D10DDI_HDEVICE hDevice,
     tritonApplyBlendState(pD);
 }
 
+UINT
+tritonOmSampleMask(const TRITON_DEVICE_CORE *pD)
+{
+    if (!pD->pWa->omHasTargets)
+        return 0xFFFFFFFFu;
+    /* Under target-independent rasterization the host draws at one sample
+     * and keeps a pixel on bit 0 of the mask, where D3D11 keeps it when the
+     * mask has any of the N forced samples. */
+    const UINT n = pD->pWa->rsForcedSampleCount;
+    if (pD->pWa->waTirCoverage && n > 1 && n < 32)
+        return (pD->pWa->omSampleMask & ((1u << n) - 1u)) ? 0xFFFFFFFFu : 0u;
+    return pD->pWa->omSampleMask;
+}
+
 void
 tritonApplyBlendState(TRITON_DEVICE_CORE *pD)
 {
     ID3D11DeviceContext4_OMSetBlendState(
         pD->pCtx, pD->pWa->pOmBlend, pD->pWa->omBlendFactor,
-        pD->pWa->omHasTargets ? pD->pWa->omSampleMask : 0xFFFFFFFFu);
+        tritonOmSampleMask(pD));
 }
 
 /* The targets, bound, and whether there is one remembered: for the sample
@@ -88,13 +103,15 @@ triton_wa_patch_device_funcs(const struct triton_wa_config *cfg,
     const bool mask =
         triton_wa_enabled(cfg, TRITON_WA_ID_OM_SAMPLE_MASK_WITHOUT_TARGETS);
     const bool tir = triton_wa_enabled(cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS);
-    if (mask) {
+    /* The coverage patch tracks the blend state too: the mask the host is
+     * sent under target-independent rasterization is not the app's.  A
+     * full mask without targets is what D3D11 does with any. */
+    if (mask || tir) {
         pFuncs->pfnSetBlendState     = tritonWaOmSetBlendState;
         pFuncs->pfnDestroyBlendState = tritonWaOmDestroyBlendState;
-    }
-    if (mask || tir)
         pFuncs->pfnSetRenderTargets  = tritonWaOmSetRenderTargets;
-    /* Last: its own entry point for the targets calls the one above. */
+    }
+    /* Last: its own entry points call the ones above. */
     if (tir)
-        tritonWaTirInstall(pFuncs, mask);
+        tritonWaTirInstall(pFuncs);
 }
