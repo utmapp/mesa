@@ -430,12 +430,6 @@ typedef struct TRITON12_LIST
     /* For pfnSetCommandListErrorCb: a failed Reset or Close is the list's
      * error, which the app gets from Close, not the device's. */
     D3D12DDI_HRTCOMMANDLIST      hRTList;
-    /* Recording-thread stamp, kept only under
-     * NPT_DEBUG=d3d12_list_migration.  A change between Reset and Close
-     * means the runtime migrated this list across threads mid-recording
-     * — under multi-ring the wire then splits the list across TLS rings
-     * with no intra-list ordering. */
-    DWORD                        RecordTid;
     /* R4: the list's API type, to pick the pool allocator at reset, and
      * whether the create-time close still awaits the runtime's paired
      * reset (a recording call before that reset would hit a closed host
@@ -470,7 +464,6 @@ UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start);
 /* Host objects of handles, for the generated list entry points. */
 ID3D12RootSignature *triton12RootSig(D3D12DDI_HROOTSIGNATURE h);
 ID3D12PipelineState *triton12Pso(D3D12DDI_HPIPELINESTATE h);
-void t12ListStampTid(PTRITON12_LIST l);
 /* _0033 overrides: only the slots whose DDI signature changed past _0022
  * (the tables share member order, so the _0022 image is copied first). */
 /* _0043: pools/recorders replace allocators; lists create without one. */

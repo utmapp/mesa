@@ -61,10 +61,6 @@ enum triton_backend {
  * device exists. */
 enum triton_backend triton_npt_backend(int api);
 
-/* Whether NPT_DEBUG names `name` (a token of npt_env.c).  A lookup by
- * string: ask once and keep the answer. */
-bool triton_npt_debug(const char *name);
-
 /* The format the host creates a shared or presentable texture of a DXGI
  * format with. */
 uint32_t triton_npt_shared_host_format(uint32_t dxgi_format);

@@ -79,14 +79,6 @@ triton_npt_backend(int api)
                                           : NPT_HOST_BACKEND_D3D11(word));
 }
 
-bool
-triton_npt_debug(const char *name)
-{
-   if (!strcmp(name, "d3d12_list_migration"))
-      return NPT_DEBUG(D3D12_LIST_MIGRATION);
-   return false;
-}
-
 uint32_t
 triton_npt_shared_host_format(uint32_t dxgi_format)
 {

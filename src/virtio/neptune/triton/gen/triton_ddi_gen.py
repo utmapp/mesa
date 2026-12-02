@@ -1081,8 +1081,6 @@ STRUCTS12 = {
 
 HLIST = "hList"
 LIST = "ID3D12GraphicsCommandList10"
-# Where a recording thread changes, under NPT_DEBUG=d3d12_list_migration.
-STAMP = ("call", "t12ListStampTid((PTRITON12_LIST)hList.pDrvPrivate)")
 
 FUNCS12 = [
     ("OmSetBlendFactor", [HLIST, "BlendFactor"],
@@ -1113,8 +1111,7 @@ FUNCS12 = [
       ("invoke", LIST, "hList", "SetComputeRootSignature", ["RootSig"])]),
 
     ("IaSetTopology", [HLIST, "Topo"],
-     [STAMP,
-      ("invoke", LIST, "hList", "IASetPrimitiveTopology", ["(D3D12_PRIMITIVE_TOPOLOGY)Topo"])]),
+     [("invoke", LIST, "hList", "IASetPrimitiveTopology", ["(D3D12_PRIMITIVE_TOPOLOGY)Topo"])]),
 
     ("RsSetViewports", [HLIST, "Count", "pViewports"],
      [("skip_if", "!Count || !pViewports", "Nothing to set."),
@@ -1150,13 +1147,11 @@ FUNCS12 = [
     ("DrawIndexedInstanced",
      [HLIST, "IndexCount", "InstanceCount", "StartIndex",
       "BaseVertex", "StartInstance"],
-     [STAMP,
-      ("invoke", LIST, "hList", "DrawIndexedInstanced",
+     [("invoke", LIST, "hList", "DrawIndexedInstanced",
        ["IndexCount", "InstanceCount", "StartIndex", "BaseVertex", "StartInstance"])]),
 
     ("Dispatch", [HLIST, "X", "Y", "Z"],
-     [STAMP,
-      ("invoke", LIST, "hList", "Dispatch", ["X", "Y", "Z"])]),
+     [("invoke", LIST, "hList", "Dispatch", ["X", "Y", "Z"])]),
 
     ("ResourceCopy", [HLIST, "hDst", "hSrc"],
      [("unwrap", "D3D12DDI_HRESOURCE", "ID3D12Resource", "hDst", "Dst"),

@@ -17,7 +17,6 @@
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 
-#include "tritonNeptune.h"
 #include "tritonDdiGen12.h"
 
 
@@ -330,7 +329,6 @@ t12ResetCommandList0040(D3D12DDI_HCOMMANDLIST hList,
         l->pDev, rec->pPool, (D3D12_COMMAND_LIST_TYPE)l->ApiType);
     if (!alloc)
         return;
-    l->RecordTid = GetCurrentThreadId();
     l->AwaitingReset = FALSE;
     HRESULT hr = ID3D12GraphicsCommandList10_Reset(l->pList, alloc, NULL);
     TR_LOG_HOT("12.ResetCommandList(0040) -> 0x%08lx", (unsigned long)hr);
@@ -370,7 +368,6 @@ t12CloseCommandList(D3D12DDI_HCOMMANDLIST hList)
                    "its _0040 create", (void *)l);
         return;
     }
-    t12ListStampTid(l);
     HRESULT hr = ID3D12GraphicsCommandList10_Close(l->pList);
     TR_LOG_HOT("12.CloseCommandList -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
@@ -384,7 +381,6 @@ t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
     PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
     PTRITON12_ALLOCATOR a =
         (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
-    l->RecordTid = GetCurrentThreadId();
     HRESULT hr = ID3D12GraphicsCommandList10_Reset(l->pList, a->pAlloc, NULL);
     TR_LOG_HOT("12.ResetCommandList -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
@@ -597,35 +593,6 @@ t12ExecuteIndirect(D3D12DDI_HCOMMANDLIST hList,
 
 /* ---------- draw path ---------- */
 
-
-/* Report recording-thread migrations (see TRITON12_LIST.RecordTid).
- * Called from the hot list entries, so the whole check sits behind
- * NPT_DEBUG=d3d12_list_migration. */
-void
-t12ListStampTid(PTRITON12_LIST l)
-{
-    /* Asked once: the flags are read at load, and the question is a lookup
-     * by name. */
-    static int report = -1;
-    if (report < 0)
-        report = triton_npt_debug("d3d12_list_migration");
-    if (!report)
-        return;
-    DWORD tid = GetCurrentThreadId();
-    if (l->RecordTid == 0) {
-        l->RecordTid = tid;
-        return;
-    }
-    if (l->RecordTid != tid) {
-        static LONG s_migrations;
-        LONG n = InterlockedIncrement(&s_migrations);
-        if (n <= 16 || (n & 1023) == 0)
-            TR_LOG("12.list MIGRATION #%ld: list=%p tid %lu -> %lu",
-                   (long)n, (void *)l, (unsigned long)l->RecordTid,
-                   (unsigned long)tid);
-        l->RecordTid = tid;
-    }
-}
 
 static PTRITON12_LIST
 t12List(D3D12DDI_HCOMMANDLIST h)

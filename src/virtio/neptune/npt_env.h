@@ -42,11 +42,6 @@ enum npt_debug {
     * without a rebuild. */
    NPT_DEBUG_WDDM2_0_ONLY            = 1ull << 5,
 
-   /* Report D3D12 command lists whose recording migrates between threads
-    * (with per-thread rings, which npt_device no longer turns on, that would
-    * split one list's recording across rings). */
-   NPT_DEBUG_D3D12_LIST_MIGRATION    = 1ull << 6,
-
    /* Drop the cross-queue submission ordering the D3D12 queues impose on
     * each other, restoring the host's concurrent execution of independent
     * queues.  Recovers the async-compute overlap at the cost of the
