@@ -505,6 +505,8 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
+    if (p)
+        triton12SettleUngated(&p->core);
     if (r && r->km.pCompanion) {
         ID3D12Resource_Release(r->km.pCompanion);
         r->km.pCompanion = NULL;

@@ -274,7 +274,7 @@ VOID APIENTRY
 t12DestroyRootSignature(D3D12DDI_HDEVICE hDevice, D3D12DDI_HROOTSIGNATURE h)
 {
     TRITON12_ROOTSIG *rs = (TRITON12_ROOTSIG *)h.pDrvPrivate;
-    (void)hDevice;
+    t12Settle(hDevice);
     if (rs && rs->pRS) {
         ID3D12RootSignature_Release(rs->pRS);
         rs->pRS = NULL;
@@ -595,7 +595,7 @@ VOID APIENTRY
 t12DestroyPipelineState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINESTATE h)
 {
     TRITON12_PSO *pso = (TRITON12_PSO *)h.pDrvPrivate;
-    (void)hDevice;
+    t12Settle(hDevice);
     if (pso && pso->pPSO) {
         ID3D12PipelineState_Release(pso->pPSO);
         pso->pPSO = NULL;

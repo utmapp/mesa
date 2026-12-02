@@ -2808,7 +2808,11 @@ def gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs):
                     raise ValueError(step[1])
             elif kind == "release":
                 _, private, handle, member, iface = step
-                out.append("    %s *p_ = (%s *)%s.pDrvPrivate;\n    if (p_->%s) {\n"
+                if private.startswith("TRITON12_"):
+                    # What a list may name is not released under the host's
+                    # queue (t12Settle).
+                    out.append("    t12Settle(hDevice);")
+                out.append("    %s *p_ = (%s *)%s.pDrvPrivate;\n    if (p_ && p_->%s) {\n"
                            "        %s_Release(p_->%s);\n        p_->%s = NULL;\n    }"
                            % (private, private, handle, member, iface, member, member))
             elif kind == "prefix":

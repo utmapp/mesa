@@ -250,6 +250,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     tritonKmInit(&p->km.Km, pAdapter->hRTAdapter.handle, pArgs->hRTDevice.handle,
                  pAdapter->pAdapterCallbacks, &p->km.KTCallbacks);
     p->core.pUMCallbacks = pArgs->p12UMCallbacks_0022;
+    p->core.pfnSettle = triton12SettleUngated;
     if (pArgs->Interface >= D3D12DDI_INTERFACE_VERSION_R5)
         p->core.pUMCallbacks50 = pArgs->p12UMCallbacks_0050;
     p->km.Km.Runtime.hooks = (struct wddm_d3dddi_hooks){

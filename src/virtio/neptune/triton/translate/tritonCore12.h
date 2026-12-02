@@ -59,6 +59,11 @@ struct TRITON12_HEAP_RANGE;
 typedef struct TRITON12_DEVICE_CORE {
     D3D12DDI_HRTDEVICE           hRTDevice;
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *pUMCallbacks;
+    /* Called before an object a command list may name is released on the
+     * host: returns when no queue's work can still reach it other than by
+     * the application's own fault (triton12SettleUngated).  Set by the
+     * layer which owns the queues. */
+    void                        (*pfnSettle)(struct TRITON12_DEVICE_CORE *pCore);
     /* The same table when the runtime speaks 0050 or later, which adds
      * pfnCreateHwQueueCb; NULL below that version, which a host without
      * DXIL gets (triton12GetSupportedVersions). */
@@ -138,6 +143,16 @@ typedef struct TRITON12_DEVICE_CORE {
      * while there is none, copies of that heap type carry nothing. */
     LONG                         UavShadowHeaps;
 } TRITON12_DEVICE_CORE;
+
+/* Before an object of the device which a command list may name is released
+ * on the host (TRITON12_DEVICE_CORE.pfnSettle). */
+static inline void
+t12Settle(D3D12DDI_HDEVICE hDevice)
+{
+    TRITON12_DEVICE_CORE *p = (TRITON12_DEVICE_CORE *)hDevice.pDrvPrivate;
+    if (p && p->pfnSettle)
+        p->pfnSettle(p);
+}
 
 /* The same device, for the code which is given its core. */
 static inline TRITON12_DEVICE_CORE *

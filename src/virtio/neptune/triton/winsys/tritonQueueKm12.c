@@ -236,6 +236,9 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     if (!p->km.QueueLockInit)
         return S_OK;   /* device create failed to init the lock; stay unordered */
     EnterCriticalSection(&p->km.QueueLock);
+    q->km.pNextQueue = p->km.pAllQueues;
+    q->km.Serial = ++p->km.LastQueueSerial;
+    p->km.pAllQueues = (struct TRITON12_QUEUE *)q;
     if (p->km.QueueCount < TRITON12_MAX_QUEUES) {
         q->km.Slot = p->km.QueueCount;
         /* Siblings may hold a high-water mark for this slot from a queue
@@ -254,11 +257,149 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     return S_OK;
 }
 
+/*
+ * Keeping the host's objects until its queue is done with them.
+ *
+ * A host queue runs its lists after ExecuteCommandLists has returned, and a
+ * back end may record them into its own commands later still.  What keeps a
+ * resource, an allocator or a list alive until then is the application: it
+ * waits for a fence behind the batch before it releases them, and the
+ * scheduler completes that fence when the host has answered the batch's
+ * submission.
+ *
+ * That holds while the scheduler orders the queue.  When a device is closed
+ * or lost, dxgkrnl gives the progress fence of each of its hardware queues
+ * its last value (UINT64_MAX): every wait behind a submission ends at once,
+ * and the runtime goes on to destroy the device's objects while the host
+ * may still have the last batch ahead of it.  Released then, they are gone
+ * under the host's queue.
+ *
+ * So before such an object is released, the queues the scheduler orders no
+ * more are waited for here: first the start fence of every one of them is
+ * signalled, in case the scheduler never let a last batch begin (one
+ * queue's batch may wait for another's), then each drain fence is waited
+ * for at the last value it was given (t12WaitHostDrain).  A value which has
+ * been waited for is not waited for again; a queue the scheduler still
+ * orders costs one read of its progress fence.
+ */
+static const struct wddm_virtgpu_hw_queue *
+t12QueueSchedulerQueue(const TRITON12_QUEUE *q)
+{
+    return q->km.HasHwQueue ? &q->km.HwQueue
+                            : q->km.HasGateQueue ? &q->km.GateQueue : NULL;
+}
+
+/* How long the host is waited for, over all the queues one release waits
+ * for: the time the host itself gives a batch which does not finish (the
+ * gate's 30 s).  A host which runs out of it once is stuck, and the device
+ * does not wait for it again (HostDrainGaveUp): a host which is alive and
+ * stuck must not keep a process from closing. */
+#define T12_HOST_DRAIN_MS 30000
+
+/* Waits until the host's fence has the value: the host has run what the
+ * queue was given.  Ends as well when the device is lost, and at the
+ * deadline (a GetTickCount64 time). */
+static void
+t12WaitHostDrain(PTRITON12_DEVICE p, ID3D12Fence *pDrain, UINT64 Value,
+                 ULONGLONG Deadline)
+{
+    for (UINT spins = 0;; ++spins) {
+        if (ID3D12Fence_GetCompletedValue(pDrain) >= Value ||
+            npt_device_lost(p->km.pNptDevice) ||
+            ReadAcquire(&p->km.HostDrainGaveUp))
+            return;
+        if (GetTickCount64() >= Deadline) {
+            if (!InterlockedExchange(&p->km.HostDrainGaveUp, 1))
+                npt_log("d3d12: the host did not finish a closed queue's last "
+                        "batch (value %llu) in 30 s; its objects are released "
+                        "anyway, and the device waits for the host no more",
+                        (unsigned long long)Value);
+            return;
+        }
+        if (spins < 64)
+            SwitchToThread();
+        else
+            Sleep(1);
+    }
+}
+
+void
+triton12SettleUngated(TRITON12_DEVICE_CORE *pCore)
+{
+    PTRITON12_DEVICE p = (PTRITON12_DEVICE)pCore;
+    if (!p || !p->km.QueueLockInit)
+        return;
+    const ULONGLONG deadline = GetTickCount64() + T12_HOST_DRAIN_MS;
+    struct {
+        PTRITON12_QUEUE q;
+        UINT64 serial, value, startValue;
+        ID3D12Fence *drain, *start;
+    } w[TRITON12_MAX_QUEUES];
+    for (;;) {
+        UINT n = 0;
+        EnterCriticalSection(&p->km.QueueLock);
+        for (PTRITON12_QUEUE q = (PTRITON12_QUEUE)p->km.pAllQueues;
+             q && n < ARRAYSIZE(w); q = (PTRITON12_QUEUE)q->km.pNextQueue) {
+            /* What the host was given: a value whose Signal never reached
+             * it would not come. */
+            const UINT64 visible = t12Load64(&q->km.DrainVisible);
+            const struct wddm_virtgpu_hw_queue *hq = t12QueueSchedulerQueue(q);
+            if (!hq || !hq->hw.progress_fence.value_map || !q->km.pDrainFence ||
+                *hq->hw.progress_fence.value_map != UINT64_MAX ||
+                q->km.SettledValue >= visible)
+                continue;
+            w[n].q = q;
+            w[n].serial = q->km.Serial;
+            w[n].value = visible;
+            w[n].drain = q->km.pDrainFence;
+            ID3D12Fence_AddRef(w[n].drain);
+            w[n].start = NULL;
+            if (q->km.HasHwQueue && q->km.pStartFence && q->km.StartValue) {
+                w[n].start = q->km.pStartFence;
+                w[n].startValue = q->km.StartValue;
+                ID3D12Fence_AddRef(w[n].start);
+            }
+            ++n;
+        }
+        LeaveCriticalSection(&p->km.QueueLock);
+        if (!n)
+            return;
+        for (UINT i = 0; i < n; ++i) {
+            if (w[i].start) {
+                ID3D12Fence_Signal(w[i].start, w[i].startValue);
+                ID3D12Fence_Release(w[i].start);
+            }
+        }
+        for (UINT i = 0; i < n; ++i)
+            t12WaitHostDrain(p, w[i].drain, w[i].value, deadline);
+        /* The waits count once they have ended (a thread which comes by
+         * during them waits too), for the queues which are still the ones
+         * waited for. */
+        EnterCriticalSection(&p->km.QueueLock);
+        for (PTRITON12_QUEUE q = (PTRITON12_QUEUE)p->km.pAllQueues; q;
+             q = (PTRITON12_QUEUE)q->km.pNextQueue) {
+            for (UINT i = 0; i < n; ++i) {
+                if (w[i].q == q && w[i].serial == q->km.Serial &&
+                    q->km.SettledValue < w[i].value)
+                    q->km.SettledValue = w[i].value;
+            }
+        }
+        LeaveCriticalSection(&p->km.QueueLock);
+        for (UINT i = 0; i < n; ++i)
+            ID3D12Fence_Release(w[i].drain);
+    }
+}
+
 VOID APIENTRY
 t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
 {
     PTRITON12_DEVICE p = triton12Device(hDevice);
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
+
+    /* The queues the scheduler orders no more, this one among them, all
+     * start before any is waited for: the last batch of this queue may wait
+     * for one of another queue which the device is closing too. */
+    triton12SettleUngated(&p->core);
 
     /* Leave the registry before anything is released: a concurrent ECL on a
      * sibling walks Queues[] and touches pDrainFence.  Compact by moving the
@@ -266,6 +407,14 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
      * queue's XQueueSeen[] indices remain valid. */
     if (p->km.QueueLockInit) {
         EnterCriticalSection(&p->km.QueueLock);
+        for (struct TRITON12_QUEUE **pp = &p->km.pAllQueues; *pp;
+             pp = &((PTRITON12_QUEUE)*pp)->km.pNextQueue) {
+            if (*pp == (struct TRITON12_QUEUE *)q) {
+                *pp = q->km.pNextQueue;
+                break;
+            }
+        }
+        q->km.pNextQueue = NULL;
         for (UINT i = 0; i < p->km.QueueCount; i++) {
             if (p->km.Queues[i] != (struct TRITON12_QUEUE *)q)
                 continue;
@@ -311,6 +460,15 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
      * than leave its queue waiting for a start which will not come. */
     if (q->km.HasHwQueue && q->km.pStartFence && q->km.StartValue)
         ID3D12Fence_Signal(q->km.pStartFence, q->km.StartValue);
+    /* Nothing orders this queue after this, and what its last batch names
+     * is released next: the host finishes the batch first (see
+     * triton12SettleUngated).  Out of the registry, so no settle sees it. */
+    const UINT64 visible = t12Load64(&q->km.DrainVisible);
+    if (q->km.pDrainFence && visible && q->km.SettledValue < visible) {
+        t12WaitHostDrain(p, q->km.pDrainFence, visible,
+                         GetTickCount64() + T12_HOST_DRAIN_MS);
+        q->km.SettledValue = visible;
+    }
     q->km.HasHwQueue = FALSE;
     if (q->km.GateRingPlus1 && p->km.QueueLockInit) {
         EnterCriticalSection(&p->km.QueueLock);

@@ -82,7 +82,7 @@ t12DestroyCommandAllocator(D3D12DDI_HDEVICE hDevice,
                            D3D12DDI_HCOMMANDALLOCATOR hAllocator)
 {
     PTRITON12_ALLOCATOR a = (PTRITON12_ALLOCATOR)hAllocator.pDrvPrivate;
-    (void)hDevice;
+    t12Settle(hDevice);
     if (a && a->pAlloc) {
         ID3D12CommandAllocator_Release(a->pAlloc);
         a->pAlloc = NULL;
@@ -123,9 +123,9 @@ VOID APIENTRY
 t12DestroyCommandPool(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDPOOL_0040 hPool)
 {
     PTRITON12_POOL pool = (PTRITON12_POOL)hPool.pDrvPrivate;
-    (void)hDevice;
     if (!pool)
         return;
+    t12Settle(hDevice);
     for (UINT i = 0; i < TRITON12_POOL_TYPES; i++) {
         if (pool->pAlloc[i]) {
             ID3D12CommandAllocator_Release(pool->pAlloc[i]);
@@ -346,6 +346,8 @@ t12DestroyCommandList(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDLIST hList)
     (void)hDevice;
     if (!l)
         return;
+    if (l->pDev && l->pDev->pfnSettle)
+        l->pDev->pfnSettle(l->pDev);
     if (l->pList) {
         ID3D12GraphicsCommandList10_Release(l->pList);
         l->pList = NULL;
@@ -568,7 +570,7 @@ t12DestroyCommandSignature(D3D12DDI_HDEVICE hDevice,
                            D3D12DDI_HCOMMANDSIGNATURE hSig)
 {
     TRITON12_CMDSIG *s = (TRITON12_CMDSIG *)hSig.pDrvPrivate;
-    (void)hDevice;
+    t12Settle(hDevice);
     if (s && s->pSig) {
         ID3D12CommandSignature_Release(s->pSig);
         s->pSig = NULL;

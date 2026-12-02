@@ -104,6 +104,15 @@ typedef struct TRITON12_DEVICE_KM {
     BOOL                         QueueLockInit;
     struct TRITON12_QUEUE       *Queues[TRITON12_MAX_QUEUES];
     UINT                         QueueCount;
+    /* Every queue with a drain fence, in the registry or past its end,
+     * linked through TRITON12_QUEUE_KM.pNextQueue under QueueLock: the
+     * queues triton12SettleUngated waits for. */
+    struct TRITON12_QUEUE       *pAllQueues;
+    /* The last TRITON12_QUEUE_KM.Serial given, under QueueLock. */
+    UINT64                       LastQueueSerial;
+    /* A wait for the host's queue ran out of time (t12WaitHostDrain): the
+     * host is stuck, and nothing of this device waits for it again. */
+    volatile LONG                HostDrainGaveUp;
     /* Event rings set aside for the queues' gates (npt_event_gate_arm),
      * each to the queue which fewest queues use (GateRingUsers, under
      * QueueLock): a gate carries its own arm, so queues may share one. */
@@ -232,6 +241,9 @@ typedef struct TRITON12_QUEUE_KM {
      * the start half. */
     struct wddm_virtgpu_hw_queue HwQueue;
     BOOL                         HasHwQueue;
+    /* The drain value the host was last waited for outside the scheduler
+     * (triton12SettleUngated), under the device's QueueLock. */
+    UINT64                       SettledValue;
     ID3D12Fence                 *pStartFence;
     UINT64                       StartValue;
     SRWLOCK                      SubmitLock;
@@ -268,6 +280,11 @@ typedef struct TRITON12_QUEUE_KM {
      * run. */
     UINT                         Slot;
     UINT64                       XQueueSeen[TRITON12_MAX_QUEUES];
+    /* The next of the device's queues (TRITON12_DEVICE_KM.pAllQueues), and
+     * which queue this is among them: the runtime may give a new queue the
+     * memory of a destroyed one. */
+    struct TRITON12_QUEUE       *pNextQueue;
+    UINT64                       Serial;
     /* Present-copy rig (companion resources, tritonPresent12.c): one list
      * re-recorded against one of a few allocators.  More than one because
      * a present returns with its copy still in flight; CopyAllocValue[i]
@@ -333,6 +350,7 @@ triton12ReportLost(PTRITON12_DEVICE p)
 }
 void triton12SerialBatchesOn(PTRITON12_DEVICE p);
 UINT64 triton12HwQueueBatchBegin(PTRITON12_QUEUE q);
+void triton12SettleUngated(TRITON12_DEVICE_CORE *pCore);
 UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start,
                                const D3DKMT_HANDLE *pPrimaries, UINT cPrimaries);
 /* Host objects of handles, for the generated list entry points. */
