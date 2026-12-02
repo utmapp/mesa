@@ -27,9 +27,10 @@ static BOOL tritonTirActive(const TRITON_DEVICE_CORE *pD)
            pD->pCurrentPS && pD->pCurrentPS->fReadsCoverage;
 }
 
-/* The fixed-coverage copy of s for the bound ForcedSampleCount, made on the
- * first request for that count; NULL when it could not be made, or for a
- * count D3D11 does not allow. */
+/* The fixed-coverage copy of s for the bound ForcedSampleCount and sample
+ * mask, made on the first request for that count and made again when the
+ * mask changes; NULL when it could not be made, or for a count D3D11 does
+ * not allow. */
 static ID3D11PixelShader *tritonTirPixelShader(TRITON_DEVICE_CORE *pD, PTRITON_SHADER s)
 {
     const UINT n = pD->pWa->rsForcedSampleCount;
@@ -38,12 +39,24 @@ static ID3D11PixelShader *tritonTirPixelShader(TRITON_DEVICE_CORE *pD, PTRITON_S
     UINT slot = 0;
     while ((2u << slot) != n)
         ++slot;
-    if (s->TirTried & (1u << slot))
-        return s->apTirPS[slot];
+    /* The input coverage is the rasterized coverage under the sample mask. */
+    const UINT coverage = ((1u << n) - 1u) & ~pD->pWa->tirSampleMaskOff;
+    if (s->TirTried & (1u << slot)) {
+        if (s->TirCoverage[slot] == coverage)
+            return s->apTirPS[slot];
+        if (s->apTirPS[slot]) {
+            /* Compared by address: what is made next may be given it. */
+            if (pD->pWa->pSentPS == s->apTirPS[slot])
+                pD->pWa->pSentPS = NULL;
+            ID3D11PixelShader_Release(s->apTirPS[slot]);
+            s->apTirPS[slot] = NULL;
+        }
+    }
     s->TirTried |= 1u << slot;
+    s->TirCoverage[slot] = coverage;
     SIZE_T cb = 0;
     void *p = tritonDxbcFixInputCoverage(s->pBytecode, s->cbBytecode,
-                                         (1u << n) - 1u, &cb);
+                                         coverage, &cb);
     if (!p) {
         TR_LOG("TIR: fixed-coverage copy of PS failed (ForcedSampleCount %u)", n);
         return NULL;
@@ -126,6 +139,34 @@ tritonWaTirSetRasterizerState(D3D10DDI_HDEVICE hDevice,
     tritonUpdateTirPixelShader(pD);
 }
 
+/* The sample mask is part of the blend state: tracked by the entry point of
+ * the sample-mask workaround where the table has it, by the plain one's
+ * wrapper otherwise. */
+static void
+tritonWaTirAfterBlendState(D3D10DDI_HDEVICE hDevice, UINT SampleMask)
+{
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
+    pD->pWa->tirSampleMaskOff = ~SampleMask;
+    tritonUpdateTirPixelShader(pD);
+}
+
+static void APIENTRY
+tritonWaTirSetBlendState(D3D10DDI_HDEVICE hDevice, D3D10DDI_HBLENDSTATE hState,
+                         const FLOAT BlendFactor[4], UINT SampleMask)
+{
+    tritonSetBlendState(hDevice, hState, BlendFactor, SampleMask);
+    tritonWaTirAfterBlendState(hDevice, SampleMask);
+}
+
+static void APIENTRY
+tritonWaTirOmSetBlendState(D3D10DDI_HDEVICE hDevice,
+                           D3D10DDI_HBLENDSTATE hState,
+                           const FLOAT BlendFactor[4], UINT SampleMask)
+{
+    tritonWaOmSetBlendState(hDevice, hState, BlendFactor, SampleMask);
+    tritonWaTirAfterBlendState(hDevice, SampleMask);
+}
+
 static void APIENTRY
 tritonWaTirSetRenderTargets(D3D10DDI_HDEVICE hDevice,
                             const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
@@ -142,8 +183,10 @@ tritonWaTirSetRenderTargets(D3D10DDI_HDEVICE hDevice,
     tritonUpdateTirPixelShader((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate);
 }
 
-void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs)
+void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs, BOOL omSampleMask)
 {
+    pFuncs->pfnSetBlendState      = omSampleMask ? tritonWaTirOmSetBlendState
+                                                 : tritonWaTirSetBlendState;
     pFuncs->pfnPsSetShader        = tritonWaTirPsSetShader;
     pFuncs->pfnPsSetShaderWithIfaces = tritonWaTirPsSetShaderWithIfaces;
     pFuncs->pfnSetRasterizerState = tritonWaTirSetRasterizerState;

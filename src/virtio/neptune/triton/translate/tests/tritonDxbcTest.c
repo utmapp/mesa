@@ -895,7 +895,6 @@ static int disasmCount(const void *dxbc, SIZE_T cb, const char *needle)
     return n;
 }
 
-/* The vCoverage substitution for target-independent rasterization. */
 /* The registry: a workaround follows its key and nothing else. */
 static void testRegistry(void)
 {
@@ -934,6 +933,7 @@ static void testRegistry(void)
     }
 }
 
+/* The vCoverage substitution for target-independent rasterization. */
 static void testInputCoverage(void)
 {
     Blob in, out;
@@ -1003,6 +1003,7 @@ static void testInputCoverage(void)
     free(in.p);
     free(out.p);
 }
+
 
 int main(void)
 {

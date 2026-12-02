@@ -402,11 +402,13 @@ typedef struct TRITON_SHADER {
     /* The coverage workaround's (tritonWaShader.c), set only on a device
      * whose back end asks for it.  A PS that reads vCoverage keeps its
      * bytecode for the copies bound under target-independent rasterization,
-     * one per ForcedSampleCount N in slot log2(N) - 1 (N = 2, 4, 8, 16).
-     * TirTried marks the slots attempted; a tried slot left NULL keeps the
-     * original PS. */
+     * one per ForcedSampleCount N in slot log2(N) - 1 (N = 2, 4, 8, 16),
+     * made for the coverage in TirCoverage (the N samples under the sample
+     * mask) and made again when that changes.  TirTried marks the slots
+     * attempted; a tried slot left NULL keeps the original PS. */
     BOOL                   fReadsCoverage;
     ID3D11PixelShader     *apTirPS[4];
+    UINT                   TirCoverage[4];
     UINT                   TirTried;
 } TRITON_SHADER, *PTRITON_SHADER;
 

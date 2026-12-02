@@ -33,10 +33,13 @@ typedef struct TRITON_WA_DEVICE {
      * waTirCoverage when the device is created; tritonWaShader.c).  The
      * bound rasterizer's ForcedSampleCount, and the host PS the context last
      * received, the bound PS's own object or its fixed-coverage copy (weak,
-     * compared only). */
+     * compared only).  tirSampleMaskOff: the samples the bound blend
+     * state's sample mask leaves out, which the copy's coverage leaves out
+     * too (zero, all samples, until a blend state is set). */
     BOOL                            waTirCoverage;
     UINT                            rsForcedSampleCount;
     ID3D11PixelShader              *pSentPS;
+    UINT                            tirSampleMaskOff;
 
     /* Blend state as the runtime last set it, and whether a render target or
      * depth-stencil view is bound.  D3D11 ignores the sample mask while
@@ -77,10 +80,17 @@ void APIENTRY tritonWaOmSetRenderTargets(D3D10DDI_HDEVICE hDevice,
                                          UINT UAVStartSlot, UINT NumUAVs,
                                          UINT UAVRangeStart, UINT UAVRangeSize);
 
+/* The blend state and its sample mask, tracked (tritonWaOm.c). */
+void APIENTRY tritonWaOmSetBlendState(D3D10DDI_HDEVICE hDevice,
+                                      D3D10DDI_HBLENDSTATE hState,
+                                      const FLOAT BlendFactor[4],
+                                      UINT SampleMask);
+
 /* The part of that for the coverage patch for target-independent
  * rasterization: the entry points which keep the patched pixel shader
- * bound (tritonShader.c). */
-void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs);
+ * bound (tritonShader.c).  omSampleMask: the table's blend state entry
+ * is tritonWaOmSetBlendState. */
+void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs, BOOL omSampleMask);
 
 #ifdef __cplusplus
 }

@@ -29,7 +29,7 @@ tritonWaOmDestroyBlendState(D3D10DDI_HDEVICE hDev, D3D10DDI_HBLENDSTATE hState)
     if (s && s->pState) { ID3D11BlendState1_Release(s->pState); s->pState = NULL; }
 }
 
-static void APIENTRY
+void APIENTRY
 tritonWaOmSetBlendState(D3D10DDI_HDEVICE hDevice,
                         D3D10DDI_HBLENDSTATE hState,
                         const FLOAT BlendFactor[4],
@@ -96,5 +96,5 @@ triton_wa_patch_device_funcs(const struct triton_wa_config *cfg,
         pFuncs->pfnSetRenderTargets  = tritonWaOmSetRenderTargets;
     /* Last: its own entry point for the targets calls the one above. */
     if (tir)
-        tritonWaTirInstall(pFuncs);
+        tritonWaTirInstall(pFuncs, mask);
 }
