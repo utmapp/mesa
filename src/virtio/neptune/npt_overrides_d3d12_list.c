@@ -17,6 +17,7 @@
 
 #include "npt_com.h"
 #include "npt_device.h"
+#include "npt_driver.h"
 #include "npt_overrides.h"
 #include "npt_recorder.h"
 #include "npt_renderer.h"
@@ -142,9 +143,6 @@ list12_track_bundle(struct npt_d3d12_list_aux *aux, void *bundle)
  * list recorded, ahead of it on the same ring.  A list which is not
  * recorded, or was handed over already (executed before, or a bundle),
  * has nothing to give. */
-void
-npt_d3d12_list_hand_over(void *list_wrapper);
-
 void
 npt_d3d12_list_hand_over(void *list_wrapper)
 {
@@ -366,12 +364,6 @@ void
 npt_d3d12_list_create_rtv(void *list_wrapper, void *device_wrapper,
                           ID3D12Resource *pResource,
                           const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
-                          D3D12_CPU_DESCRIPTOR_HANDLE Dest);
-
-void
-npt_d3d12_list_create_rtv(void *list_wrapper, void *device_wrapper,
-                          ID3D12Resource *pResource,
-                          const D3D12_RENDER_TARGET_VIEW_DESC *pDesc,
                           D3D12_CPU_DESCRIPTOR_HANDLE Dest)
 {
    npt_async_ID3D12Device_CreateRenderTargetView(
@@ -383,25 +375,12 @@ void
 npt_d3d12_list_create_dsv(void *list_wrapper, void *device_wrapper,
                           ID3D12Resource *pResource,
                           const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
-                          D3D12_CPU_DESCRIPTOR_HANDLE Dest);
-
-void
-npt_d3d12_list_create_dsv(void *list_wrapper, void *device_wrapper,
-                          ID3D12Resource *pResource,
-                          const D3D12_DEPTH_STENCIL_VIEW_DESC *pDesc,
                           D3D12_CPU_DESCRIPTOR_HANDLE Dest)
 {
    npt_async_ID3D12Device_CreateDepthStencilView(
       npt_com_self_ring(list_wrapper), npt_com_self_id(device_wrapper),
       pResource, pDesc, Dest);
 }
-
-void
-npt_d3d12_list_create_uav(void *list_wrapper, void *device_wrapper,
-                          ID3D12Resource *pResource,
-                          ID3D12Resource *pCounterResource,
-                          const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
-                          D3D12_CPU_DESCRIPTOR_HANDLE Dest);
 
 void
 npt_d3d12_list_create_uav(void *list_wrapper, void *device_wrapper,

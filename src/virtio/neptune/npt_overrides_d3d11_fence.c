@@ -17,6 +17,7 @@
 #include "npt_overrides_d3d11_feedback.h"
 #include "npt_device.h"
 #include "npt_dispatch.h"
+#include "npt_driver.h"
 #include "npt_env.h"
 #include "npt_event.h"
 #include "npt_overrides.h"
@@ -257,10 +258,6 @@ npt_overrides_d3d11_fence_init(void)
 
 /* ---- The frame gate, for the D3D11 DDI (tritonDxgi.c) -------------------- */
 
-/* Sets the gate rings of the device behind `device_wrapper` aside, before
- * any arm on it; returns how many there are (0: no gates). */
-UINT npt_d3d11_reserve_gate_rings(void *device_wrapper);
-
 UINT
 npt_d3d11_reserve_gate_rings(void *device_wrapper)
 {
@@ -268,21 +265,12 @@ npt_d3d11_reserve_gate_rings(void *device_wrapper)
    return dev ? npt_event_reserve_gate_rings(dev) : 0;
 }
 
-/* The host knows the fence once this returns: a gate's payload names it
- * and does not travel on the fence's ring. */
-void npt_d3d11_fence_roundtrip(void *fence_wrapper);
-
 void
 npt_d3d11_fence_roundtrip(void *fence_wrapper)
 {
    (void)npt_call_ID3D11Fence_GetCompletedValue(
       npt_com_self_ring(fence_wrapper), npt_com_self_id(fence_wrapper));
 }
-
-/* Gate on `fence_wrapper` reaching `value` (npt_event_d3d11_gate). */
-BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
-                          const UINT *primaries, UINT primary_count,
-                          UINT *out_sync, UINT64 *out_sync_value);
 
 BOOL
 npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,

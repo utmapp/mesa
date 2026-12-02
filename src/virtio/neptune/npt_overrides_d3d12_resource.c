@@ -161,18 +161,20 @@ sync_map_list_remove(struct npt_d3d12_resource_aux *aux)
    ReleaseSRWLockExclusive(&g_sync_map_lock);
 }
 
-void npt_d3d12_sync_maps_flush(struct npt_ring *queue_ring);
-
 void
-npt_d3d12_sync_maps_flush(struct npt_ring *queue_ring)
+npt_d3d12_sync_maps_flush(struct npt_ring *queue_ring,
+                          struct npt_device *queue_dev)
 {
    if (!atomic_load_explicit(&g_sync_map_count, memory_order_relaxed))
       return;
    AcquireSRWLockExclusive(&g_sync_map_lock);
    for (struct npt_d3d12_resource_aux *aux = g_sync_map_head; aux;
         aux = aux->flush_next) {
+      /* The list is the process's: a resource of another device has its
+       * own host context, which this queue's ring does not reach. */
       if (!atomic_load_explicit(&aux->map_count, memory_order_relaxed) ||
-          !aux->self)
+          !aux->self ||
+          ((struct npt_com_base *)aux->self)->base.device != queue_dev)
          continue;
       /* Fire-and-forget on the QUEUE ring: ring FIFO orders the host
        * copy before the ExecuteCommandLists that follows on the same

@@ -15,6 +15,7 @@
 
 #include "npt_com.h"
 #include "npt_device.h"
+#include "npt_driver.h"
 #include "npt_ring.h"
 #include "npt_overrides.h"
 
@@ -22,13 +23,6 @@
 #include "neptune-protocol/npt_protocol_guest_id3d12commandqueue.h"
 #include "neptune-protocol/npt_protocol_defs.h"
 
-/* npt_overrides_d3d12_resource.c: push persistently-sync-mapped buffer
- * shadows to the host before the GPU consumes them.  Fire-and-forget:
- * the flush commands ride the queue ring so ring FIFO orders them
- * ahead of the ExecuteCommandLists submitted below. */
-void npt_d3d12_sync_maps_flush(struct npt_ring *queue_ring);
-/* npt_overrides_d3d12_list.c */
-void npt_d3d12_list_hand_over(void *list_wrapper);
 
 /* npt_overrides_d3d12_fence.c: record a queued Signal value so a rewind
  * (Signal below the fence's high-water mark) disables the snapshot
@@ -42,7 +36,7 @@ queue12_ExecuteCommandLists_override(void *self, UINT NumCommandLists,
    struct npt_ring *queue_ring = npt_com_self_ring(self);
 
    npt_ring_stage_flush_all(queue_ring);
-   npt_d3d12_sync_maps_flush(queue_ring);
+   npt_d3d12_sync_maps_flush(queue_ring, npt_com_self_device(self));
 
    /* Recorded lists: references to their recordings, which the host runs
     * -- records the lists -- before it decodes the submission. */

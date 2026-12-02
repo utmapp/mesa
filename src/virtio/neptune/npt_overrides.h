@@ -46,6 +46,18 @@ void npt_d3d12_desc_order_read(struct npt_ring *ring, uint64_t handle,
                                uint32_t count);
 void npt_d3d12_heap_overrides_init(void);
 
+/* npt_overrides_d3d12_list.c: a command list's recording goes to the
+ * device ring ahead of the ExecuteCommandLists which runs it. */
+void npt_d3d12_list_hand_over(void *list_wrapper);
+
+/* npt_overrides_d3d12_resource.c: push persistently-sync-mapped buffer
+ * shadows to the host before the GPU consumes them.  Fire-and-forget: the
+ * flush commands ride the queue ring, so ring FIFO orders them ahead of an
+ * ExecuteCommandLists submitted after. */
+struct npt_device;
+void npt_d3d12_sync_maps_flush(struct npt_ring *queue_ring,
+                               struct npt_device *queue_dev);
+
 struct npt_com_base;
 struct npt_output_info;
 

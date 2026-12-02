@@ -26,6 +26,7 @@
 
 #include "npt_com.h"
 #include "npt_device.h"
+#include "npt_driver.h"
 #include "npt_event.h"
 #include "npt_overrides.h"
 #include "npt_ring.h"
@@ -194,11 +195,6 @@ ctx3_Flush1_override(void *self, D3D11_CONTEXT_TYPE ContextType, HANDLE hEvent)
 BOOL
 npt_d3d11_context_flush(void *context_wrapper, D3D11_CONTEXT_TYPE ContextType,
                         const UINT *primaries, UINT primary_count,
-                        UINT *out_sync, UINT64 *out_sync_value);
-
-BOOL
-npt_d3d11_context_flush(void *context_wrapper, D3D11_CONTEXT_TYPE ContextType,
-                        const UINT *primaries, UINT primary_count,
                         UINT *out_sync, UINT64 *out_sync_value)
 {
    struct npt_device *dev = npt_com_self_device(context_wrapper);
@@ -220,9 +216,6 @@ npt_d3d11_context_flush(void *context_wrapper, D3D11_CONTEXT_TYPE ContextType,
 /* The position of a device's stream, which every command recorded on it
  * moves: a driver compares it with the one its last flush left. */
 UINT
-npt_d3d11_context_position(void *context_wrapper);
-
-UINT
 npt_d3d11_context_position(void *context_wrapper)
 {
    struct npt_device *dev = npt_com_self_device(context_wrapper);
@@ -233,9 +226,6 @@ npt_d3d11_context_position(void *context_wrapper)
 
 /* The host back end's own blit, if it has one: the extension interface of
  * an immediate context, or NULL.  One reference, to be released. */
-void *
-npt_d3d11_context_blt_ext(void *context_wrapper);
-
 void *
 npt_d3d11_context_blt_ext(void *context_wrapper)
 {
@@ -251,12 +241,6 @@ void
 npt_d3d11_ext_blt(void *ext, void *dst_resource, UINT dst_subresource,
                   const RECT *dst_rect, void *src_resource,
                   UINT src_subresource, const RECT *src_rect, UINT filter,
-                  UINT rotation);
-
-void
-npt_d3d11_ext_blt(void *ext, void *dst_resource, UINT dst_subresource,
-                  const RECT *dst_rect, void *src_resource,
-                  UINT src_subresource, const RECT *src_rect, UINT filter,
                   UINT rotation)
 {
    npt_id3d11neptuneextcontext_default_Blt(
@@ -264,9 +248,6 @@ npt_d3d11_ext_blt(void *ext, void *dst_resource, UINT dst_subresource,
       (ID3D11Resource *)src_resource, src_subresource, src_rect, filter,
       (DXGI_MODE_ROTATION)rotation);
 }
-
-void
-npt_d3d11_ext_release(void *ext);
 
 void
 npt_d3d11_ext_release(void *ext)

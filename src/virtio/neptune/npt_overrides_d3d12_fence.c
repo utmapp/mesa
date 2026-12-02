@@ -22,6 +22,7 @@
 #include "npt_overrides_d3d11_feedback.h"
 #include "npt_device.h"
 #include "npt_dispatch.h"
+#include "npt_driver.h"
 #include "npt_env.h"
 #include "npt_event.h"
 #include "npt_overrides.h"
@@ -304,20 +305,7 @@ dev12_CreateFence_override(void *self, UINT64 InitialValue,
    return hr;
 }
 
-/*
- * Cross-TU entry for the D3D12 DDI (tritonQueueKm12.c): arm a GPU-true gate
- * on `fence_wrapper` (an ID3D12Fence npt wrapper -- the per-queue drain
- * fence) reaching `value`.  `submit` sends the fenced submission, the
- * GATE_WAIT as its payload, on the ring it is given, on a hardware queue of
- * the caller; the host answers it when the drain value completes on the GPU
- * (npt_event_gate_arm).
- * `gate_ring` is the caller's own (npt_d3d12_reserve_gate_rings).
- */
-BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
-                            bool (*submit)(void *data, uint32_t ring_idx,
-                                           const void *cmd, size_t size),
-                            void *data);
-
+/* For the D3D12 DDI (npt_driver.h). */
 BOOL
 npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
                        bool (*submit)(void *data, uint32_t ring_idx,
@@ -331,11 +319,6 @@ npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
                              value, submit, data);
 }
 
-/* Cross-TU entry for the D3D12 DDI (tritonAdapter12.c): sets the gate rings of
- * the device behind `device_wrapper` aside, before any arm on it; returns
- * how many there are (0: no gates).  Command queues share them. */
-UINT npt_d3d12_reserve_gate_rings(void *device_wrapper);
-
 UINT
 npt_d3d12_reserve_gate_rings(void *device_wrapper)
 {
@@ -343,20 +326,12 @@ npt_d3d12_reserve_gate_rings(void *device_wrapper)
    return dev ? npt_event_reserve_gate_rings(dev) : 0;
 }
 
-/* The host knows the fence once this returns: a hardware-queue payload which
- * names it does not travel on its ring. */
-void npt_d3d12_fence_roundtrip(void *fence_wrapper);
-
 void
 npt_d3d12_fence_roundtrip(void *fence_wrapper)
 {
    (void)npt_call_ID3D12Fence_GetCompletedValue(
       npt_com_self_ring(fence_wrapper), npt_com_self_id(fence_wrapper));
 }
-
-/* As npt_d3d12_fence_roundtrip, for the serial queue the start commands of
- * npt_d3d12_queue_gate_submit name. */
-void npt_d3d12_queue_roundtrip(void *queue_wrapper);
 
 void
 npt_d3d12_queue_roundtrip(void *queue_wrapper)
@@ -383,14 +358,6 @@ npt_d3d12_queue_roundtrip(void *queue_wrapper)
  * links it costs each batch.
  * start_fence NULL: no lists, the gate alone, outside the chain.
  * gate_ring is the queue's (npt_d3d12_reserve_gate_rings). */
-BOOL npt_d3d12_queue_gate_submit(UINT gate_ring, void *serial_queue,
-                                 void *start_fence,
-                                 UINT64 start_value, void *drain_fence,
-                                 UINT64 drain_value,
-                                 bool (*submit)(void *data, uint32_t ring_idx,
-                                                const void *cmd, size_t size),
-                                 void *data);
-
 BOOL
 npt_d3d12_queue_gate_submit(UINT gate_ring, void *serial_queue,
                             void *start_fence,
