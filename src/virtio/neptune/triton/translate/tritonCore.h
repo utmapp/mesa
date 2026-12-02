@@ -401,15 +401,18 @@ typedef struct TRITON_SHADER {
     UINT64                 SoSourceCookie;
     /* The coverage workaround's (tritonWaShader.c), set only on a device
      * whose back end asks for it.  A PS that reads vCoverage keeps its
-     * bytecode for the copies bound under target-independent rasterization,
-     * one per ForcedSampleCount N in slot log2(N) - 1 (N = 2, 4, 8, 16),
-     * made for the coverage in TirCoverage (the N samples under the sample
-     * mask) and made again when that changes.  TirTried marks the slots
-     * attempted; a tried slot left NULL keeps the original PS. */
+     * bytecode for the copies bound under target-independent rasterization:
+     * per ForcedSampleCount N, in slot log2(N) - 1 (N = 2, 4, 8, 16), the
+     * last TRITON_TIR_COVERAGES copies made, each for the coverage beside it
+     * (the N samples under the sample mask), so that blend states which
+     * alternate masks reuse them.  TirMade counts a slot's copies, the
+     * oldest replaced first; an entry whose copy could not be made is NULL
+     * and keeps the original PS. */
     BOOL                   fReadsCoverage;
-    ID3D11PixelShader     *apTirPS[4];
-    UINT                   TirCoverage[4];
-    UINT                   TirTried;
+#define TRITON_TIR_COVERAGES 4
+    ID3D11PixelShader     *apTirPS[4][TRITON_TIR_COVERAGES];
+    UINT                   TirCoverage[4][TRITON_TIR_COVERAGES];
+    UINT                   TirMade[4];
 } TRITON_SHADER, *PTRITON_SHADER;
 
 /* A blit which a copy cannot do: the source box drawn into the destination

@@ -133,7 +133,7 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
     s->pSoOnlyGS      = NULL;
     s->fReadsCoverage = FALSE;
     memset(s->apTirPS, 0, sizeof(s->apTirPS));
-    s->TirTried       = 0;
+    memset(s->TirMade, 0, sizeof(s->TirMade));
 
     const SIZE_T cbTokens = tritonDxbcTokenBytes(pShaderCode);
     /* Compute shaders have no input/output signature; HS/DS carry an
@@ -243,7 +243,8 @@ tritonDestroyShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
             pD->pWa->pSentPS = NULL;
     }
     for (UINT i = 0; i < 4; ++i)
-        if (s->apTirPS[i]) { ID3D11PixelShader_Release(s->apTirPS[i]); s->apTirPS[i] = NULL; }
+        for (UINT j = 0; j < TRITON_TIR_COVERAGES; ++j)
+            if (s->apTirPS[i][j]) { ID3D11PixelShader_Release(s->apTirPS[i][j]); s->apTirPS[i][j] = NULL; }
     if (s->core.u.pDeviceChild) { ID3D11DeviceChild_Release(s->core.u.pDeviceChild); s->core.u.pDeviceChild = NULL; }
     if (s->pSoOnlyGS)      { ID3D11GeometryShader_Release(s->pSoOnlyGS);  s->pSoOnlyGS = NULL; }
     if (s->pSoDecl)        { HeapFree(GetProcessHeap(), 0, s->pSoDecl);    s->pSoDecl = NULL; }
@@ -394,7 +395,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
     s->pSoOnlyGS      = NULL;
     s->fReadsCoverage = FALSE;
     memset(s->apTirPS, 0, sizeof(s->apTirPS));
-    s->TirTried       = 0;
+    memset(s->TirMade, 0, sizeof(s->TirMade));
     if (pArgs->NumEntries > D3D11_SO_STREAM_COUNT * D3D11_SO_OUTPUT_COMPONENT_COUNT) {
         TR_LOG("CreateGSWithSO: NumEntries %u exceeds SO decl cap", pArgs->NumEntries);
         tritonSetCreateError(pD, E_INVALIDARG);

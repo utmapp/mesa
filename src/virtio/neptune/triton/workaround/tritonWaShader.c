@@ -28,9 +28,8 @@ static BOOL tritonTirActive(const TRITON_DEVICE_CORE *pD)
 }
 
 /* The fixed-coverage copy of s for the bound ForcedSampleCount and sample
- * mask, made on the first request for that count and made again when the
- * mask changes; NULL when it could not be made, or for a count D3D11 does
- * not allow. */
+ * mask, made on the first request for that coverage; NULL when it could not
+ * be made, or for a count D3D11 does not allow. */
 static ID3D11PixelShader *tritonTirPixelShader(TRITON_DEVICE_CORE *pD, PTRITON_SHADER s)
 {
     const UINT n = pD->pWa->rsForcedSampleCount;
@@ -41,19 +40,22 @@ static ID3D11PixelShader *tritonTirPixelShader(TRITON_DEVICE_CORE *pD, PTRITON_S
         ++slot;
     /* The input coverage is the rasterized coverage under the sample mask. */
     const UINT coverage = ((1u << n) - 1u) & ~pD->pWa->tirSampleMaskOff;
-    if (s->TirTried & (1u << slot)) {
-        if (s->TirCoverage[slot] == coverage)
-            return s->apTirPS[slot];
-        if (s->apTirPS[slot]) {
-            /* Compared by address: what is made next may be given it. */
-            if (pD->pWa->pSentPS == s->apTirPS[slot])
-                pD->pWa->pSentPS = NULL;
-            ID3D11PixelShader_Release(s->apTirPS[slot]);
-            s->apTirPS[slot] = NULL;
-        }
+    const UINT made = s->TirMade[slot];
+    for (UINT i = 0; i < made && i < TRITON_TIR_COVERAGES; ++i)
+        if (s->TirCoverage[slot][i] == coverage)
+            return s->apTirPS[slot][i];
+    ID3D11PixelShader **pps = &s->apTirPS[slot][made % TRITON_TIR_COVERAGES];
+    if (*pps) {
+        /* Compared by address: what is made next may be given it. */
+        if (pD->pWa->pSentPS == *pps)
+            pD->pWa->pSentPS = NULL;
+        ID3D11PixelShader_Release(*pps);
+        *pps = NULL;
     }
-    s->TirTried |= 1u << slot;
-    s->TirCoverage[slot] = coverage;
+    s->TirCoverage[slot][made % TRITON_TIR_COVERAGES] = coverage;
+    /* Wraps past the size of the list only after 2^32 copies, where a
+     * list shorter for a while costs remakes, not a wrong copy. */
+    s->TirMade[slot] = made + 1;
     SIZE_T cb = 0;
     void *p = tritonDxbcFixInputCoverage(s->pBytecode, s->cbBytecode,
                                          coverage, &cb);
@@ -61,14 +63,13 @@ static ID3D11PixelShader *tritonTirPixelShader(TRITON_DEVICE_CORE *pD, PTRITON_S
         TR_LOG("TIR: fixed-coverage copy of PS failed (ForcedSampleCount %u)", n);
         return NULL;
     }
-    HRESULT hr = ID3D11Device5_CreatePixelShader(pD->pDev, p, cb, NULL,
-                                                 &s->apTirPS[slot]);
+    HRESULT hr = ID3D11Device5_CreatePixelShader(pD->pDev, p, cb, NULL, pps);
     HeapFree(GetProcessHeap(), 0, p);
     if (FAILED(hr)) {
         TR_LOG("TIR: CreatePixelShader for the fixed-coverage copy failed 0x%08lx", hr);
-        s->apTirPS[slot] = NULL;
+        *pps = NULL;
     }
-    return s->apTirPS[slot];
+    return *pps;
 }
 
 /* The host PS the next draw needs: the tracked PS, or its fixed-coverage
