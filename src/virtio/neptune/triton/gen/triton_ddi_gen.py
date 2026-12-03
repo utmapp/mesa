@@ -341,7 +341,8 @@ def face_off(api, face, enable):
             "}"]
 
 
-LIBRARY_REFERENCE = "pipeline libraries are not implemented"
+LIBRARY_REFERENCE = ("a library holds no compiled state: the shader is made "
+                     "from its bytecode")
 
 # A sampler's: the API takes 1 to 16 and the runtime hands on what the
 # application gave where the filter does not read it.
@@ -1599,7 +1600,6 @@ FAMILIES = [
 # ---------------------------------------------------------------------------
 NO_DEFERRED = ("deferred contexts and command lists are not offered "
                "(D3D11DDICAPS_THREADING)")
-NO_LIBRARY = "pipeline libraries are not implemented: the host keeps its own shader cache"
 D3D12_NO_DXGI = "a D3D12 device presents through its command list table"
 
 # The D3D10/11 device tables the driver fills (tritonSelectVersions offers
@@ -1644,12 +1644,6 @@ TABLES12 = ["D3D12DDI_DEVICE_FUNCS_CORE_0022", "D3D12DDI_DEVICE_FUNCS_CORE_0080"
 TABLE12_DXGI = "DXGI1_6_1_DDI_BASE_FUNCTIONS"
 STUBBED12 = {
     "pfnRetrieveShaderComment": "shader comments are not kept",
-    "pfnCalcPrivatePipelineLibrarySize": NO_LIBRARY,
-    "pfnCreatePipelineLibrary": NO_LIBRARY,
-    "pfnDestroyPipelineLibrary": NO_LIBRARY,
-    "pfnAddPipelineStateToLibrary": NO_LIBRARY,
-    "pfnCalcSerializedLibrarySize": NO_LIBRARY,
-    "pfnSerializeLibrary": NO_LIBRARY,
     "pfnGetDebugAllocationInfo": "no debug allocation information",
     "pfnBlt": "the D3D12 runtime presents with pfnPresent",
 }
@@ -1769,6 +1763,12 @@ HAND = {
 }
 
 HAND12_DEVICE = {
+    "pfnCalcPrivatePipelineLibrarySize": "t12CalcPrivatePipelineLibrarySize",
+    "pfnCreatePipelineLibrary": "t12CreatePipelineLibrary",
+    "pfnDestroyPipelineLibrary": "t12DestroyPipelineLibrary",
+    "pfnAddPipelineStateToLibrary": "t12AddPipelineStateToLibrary",
+    "pfnCalcSerializedLibrarySize": "t12CalcSerializedLibrarySize",
+    "pfnSerializeLibrary": "t12SerializeLibrary",
     "pfnCheckFormatSupport": "triton12CheckFormatSupport",
     "pfnCheckMultisampleQualityLevels": "triton12CheckMultisampleQualityLevels",
     "pfnGetMipPacking": "triton12GetMipPacking",

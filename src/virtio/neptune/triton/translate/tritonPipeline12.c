@@ -684,3 +684,66 @@ t12CreateGsWithSo(D3D12DDI_HDEVICE hDevice,
 }
 
 
+
+/* Pipeline libraries.  The runtime keeps a library's pipeline descriptions
+ * and bytecode in its own blob and hands each shader create a
+ * LibraryReference only as a hint; the driver part of a library is a cache
+ * of compiled state.  Shaders compile on the host, which keeps its own
+ * cache, so the driver's part is empty: a library is created whatever blob
+ * it is given (an empty one is a valid start for every application),
+ * keeps nothing, and serializes to nothing.  Failing these instead makes
+ * the runtime remove the device. */
+SIZE_T APIENTRY
+t12CalcPrivatePipelineLibrarySize(D3D12DDI_HDEVICE hDevice,
+                                  const D3D12DDIARG_CREATE_PIPELINE_LIBRARY_0010 *pArgs)
+{
+    (void)hDevice;
+    (void)pArgs;
+    return sizeof(UINT64);
+}
+
+HRESULT APIENTRY
+t12CreatePipelineLibrary(D3D12DDI_HDEVICE hDevice,
+                         const D3D12DDIARG_CREATE_PIPELINE_LIBRARY_0010 *pArgs,
+                         D3D12DDI_HPIPELINELIBRARY hLibrary)
+{
+    (void)hDevice;
+    (void)pArgs;
+    (void)hLibrary;
+    return S_OK;
+}
+
+VOID APIENTRY
+t12DestroyPipelineLibrary(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINELIBRARY hLibrary)
+{
+    (void)hDevice;
+    (void)hLibrary;
+}
+
+HRESULT APIENTRY
+t12AddPipelineStateToLibrary(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINELIBRARY hLibrary,
+                             D3D12DDI_HPIPELINESTATE hPipelineState, UINT PipelineIndex)
+{
+    (void)hDevice;
+    (void)hLibrary;
+    (void)hPipelineState;
+    (void)PipelineIndex;
+    return S_OK;
+}
+
+SIZE_T APIENTRY
+t12CalcSerializedLibrarySize(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINELIBRARY hLibrary)
+{
+    (void)hDevice;
+    (void)hLibrary;
+    return 0;
+}
+
+HRESULT APIENTRY
+t12SerializeLibrary(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINELIBRARY hLibrary, VOID *pBlob)
+{
+    (void)hDevice;
+    (void)hLibrary;
+    (void)pBlob;
+    return S_OK;
+}
