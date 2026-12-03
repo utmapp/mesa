@@ -25,6 +25,14 @@
  *                   drawn into it by a pre-recorded command list.
  *                   Pool reuse is gated on X IDLE_NOTIFY release
  *                   counts drained by a per-swapchain thread.
+ *   scaling         X shows a pixmap 1:1 at the window's origin, so a
+ *                   window whose client area differs from the buffers
+ *                   (fullscreen covers the output; a resized window)
+ *                   gets a window-sized pool instead, and the command
+ *                   list draws the buffer into it through a linear
+ *                   sampler: stretched, or centered at its own aspect
+ *                   for DXGI_SCALING_ASPECT_RATIO_STRETCH.  Present
+ *                   rebuilds the pool when the client area changes.
  */
 
 #include "npt_swapchain.h"
@@ -65,9 +73,13 @@
 #include "neptune-protocol/npt_protocol_guest_id3d11devicecontext.h"
 #include "neptune-protocol/npt_protocol_guest_id3d11fence.h"
 
-/* Deferred context, VS, PS, backbuffer SRV, then an RTV and a command
- * list per pool image. */
-#define NPT_SC_CONVERT_HELD (4 + 2 * NPT_SC_PRESENT_IMAGES)
+/* Deferred context, VS, PS, backbuffer SRV, sampler, then an RTV and a
+ * command list per pool image. */
+#define NPT_SC_CONVERT_HELD (5 + 2 * NPT_SC_PRESENT_IMAGES)
+
+/* Two target-size changes this close together are one resize in progress
+ * (a window being dragged): the pool waits for it to end. */
+#define NPT_SC_RESIZE_SETTLE_MS 250u
 
 /* DXGI usage bits the protocol types header doesn't carry. */
 #define NPT_DXGI_USAGE_SHADER_INPUT      0x00000010u
@@ -95,10 +107,30 @@ struct npt_guest_swapchain {
    /* Pool rotation cursor; the pool itself lives in the common state. */
    uint32_t next_image;
 
+   /* Pool image size: the buffers' size, or the window's client size when
+    * presents scale (gsc_target_size). */
+   uint32_t pool_width, pool_height;
+   /* The pool shows the buffer centered 1:1 instead of scaled to it
+    * (gsc_centered). */
+   bool pool_centered;
+   /* A client size whose scaled pool could not be brought up: a window of
+    * that size is presented to 1:1 until it or the buffers change.  0 x 0
+    * when there is none. */
+   uint32_t scale_failed_width, scale_failed_height;
+   /* The target size the last Present saw, and when (GetTickCount) a
+    * Present last saw it change: while it keeps changing (a window being
+    * dragged) the pool is not rebuilt every frame.
+    * rebuild_refused: a DO_NOT_WAIT Present was turned away for the
+    * rebuild to the current target. */
+   uint32_t last_target_width, last_target_height;
+   uint32_t target_changed_ms;
+   bool rebuild_refused;
+
    /* Present conversion for backbuffer formats the pool cannot hold
-    * (npt_gsc_pool_format): per pool image, a deferred-context command list
-    * that draws the backbuffer into it.  The held objects live and die
-    * with the pool; convert_list[] borrows from them. */
+    * (npt_gsc_pool_format) and for a scaled pool: per pool image, a
+    * deferred-context command list that draws the backbuffer into it.  The
+    * held objects live and die with the pool; convert_list[] borrows from
+    * them. */
    void *convert_held[NPT_SC_CONVERT_HELD];
    uint64_t convert_held_id[NPT_SC_CONVERT_HELD];
    uint32_t convert_held_count;
@@ -164,8 +196,58 @@ gsc_release_convert(struct npt_guest_swapchain *s, struct npt_device *dev)
    memset(s->convert_list, 0, sizeof(s->convert_list));
 }
 
-/* Record, per pool image, a fullscreen triangle loading the backbuffer
- * into that image.  Present executes it with RestoreContextState, which
+static bool
+gsc_scaled(const struct npt_guest_swapchain *s)
+{
+   return s->pool_width != s->base.desc.Width ||
+          s->pool_height != s->base.desc.Height;
+}
+
+/* A fullscreen swapchain whose mode asks for DXGI_MODE_SCALING_CENTERED
+ * shows its buffer 1:1 in the middle of the output, with black borders. */
+static bool
+gsc_centered(const struct npt_guest_swapchain *s)
+{
+   return s->base.fullscreen &&
+          s->base.fs_desc.Scaling == DXGI_MODE_SCALING_CENTERED;
+}
+
+/* Where a scaled present draws the buffer in the pool image: all of it, for
+ * DXGI_SCALING_ASPECT_RATIO_STRETCH the largest centered rect of the
+ * buffer's aspect (DXGI shows black borders around it), or for a centered
+ * fullscreen mode the buffer 1:1 in the middle (cropped evenly when it is
+ * the larger). */
+static D3D11_VIEWPORT
+gsc_scale_viewport(const struct npt_guest_swapchain *s)
+{
+   const uint64_t bw = s->base.desc.Width, bh = s->base.desc.Height;
+   const uint64_t pw = s->pool_width, ph = s->pool_height;
+   int64_t x = 0, y = 0;
+   uint64_t w = pw, h = ph;
+   if (s->pool_centered) {
+      w = bw;
+      h = bh;
+      x = ((int64_t)pw - (int64_t)bw) / 2;
+      y = ((int64_t)ph - (int64_t)bh) / 2;
+   } else if (s->base.desc.Scaling == DXGI_SCALING_ASPECT_RATIO_STRETCH) {
+      if (pw * bh > ph * bw) {
+         w = (ph * bw + bh / 2) / bh;
+         x = (int64_t)(pw - w) / 2;
+      } else {
+         h = (pw * bh + bw / 2) / bw;
+         y = (int64_t)(ph - h) / 2;
+      }
+   }
+   const D3D11_VIEWPORT vp = {
+      (float)x, (float)y, (float)w, (float)h, 0.0f, 1.0f,
+   };
+   return vp;
+}
+
+/* Record, per pool image, a fullscreen triangle drawing the backbuffer
+ * into that image: texel for texel when the pool only converts the
+ * format, through a linear sampler into the scale viewport when it is
+ * window-sized.  Present executes it with RestoreContextState, which
  * leaves the app's immediate-context state as it was. */
 static bool
 gsc_record_convert(struct npt_guest_swapchain *s)
@@ -173,24 +255,39 @@ gsc_record_convert(struct npt_guest_swapchain *s)
    struct npt_guest_swapchain_common *c = &s->base;
    const struct npt_id3d11device_client_vtbl *dv =
       (const void *)((struct npt_com_base *)s->device)->lpVtbl;
+   const bool scaled = gsc_scaled(s);
+   const bool srgb = c->desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                     c->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
 
    ID3D11DeviceContext *ctx = NULL;
    ID3D11VertexShader *vs = NULL;
    ID3D11PixelShader *ps = NULL;
    ID3D11ShaderResourceView *srv = NULL;
+   ID3D11SamplerState *smp = NULL;
    HRESULT hr = dv->CreateDeferredContext(s->device, 0, &ctx);
    if (NPT_FAILED(hr) || !ctx)
       goto fail;
    gsc_convert_hold(s, ctx);
 
-   hr = dv->CreateVertexShader(s->device, npt_present_convert_vs,
-                               sizeof(npt_present_convert_vs), NULL, &vs);
+   if (scaled)
+      hr = dv->CreateVertexShader(s->device, npt_present_scale_vs,
+                                  sizeof(npt_present_scale_vs), NULL, &vs);
+   else
+      hr = dv->CreateVertexShader(s->device, npt_present_convert_vs,
+                                  sizeof(npt_present_convert_vs), NULL, &vs);
    if (NPT_FAILED(hr) || !vs)
       goto fail;
    gsc_convert_hold(s, vs);
 
-   hr = dv->CreatePixelShader(s->device, npt_present_convert_ps,
-                              sizeof(npt_present_convert_ps), NULL, &ps);
+   if (scaled && srgb)
+      hr = dv->CreatePixelShader(s->device, npt_present_scale_srgb_ps,
+                                 sizeof(npt_present_scale_srgb_ps), NULL, &ps);
+   else if (scaled)
+      hr = dv->CreatePixelShader(s->device, npt_present_scale_ps,
+                                 sizeof(npt_present_scale_ps), NULL, &ps);
+   else
+      hr = dv->CreatePixelShader(s->device, npt_present_convert_ps,
+                                 sizeof(npt_present_convert_ps), NULL, &ps);
    if (NPT_FAILED(hr) || !ps)
       goto fail;
    gsc_convert_hold(s, ps);
@@ -202,11 +299,33 @@ gsc_record_convert(struct npt_guest_swapchain *s)
       goto fail;
    gsc_convert_hold(s, srv);
 
+   if (scaled) {
+      D3D11_SAMPLER_DESC sd;
+      memset(&sd, 0, sizeof(sd));
+      sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+      sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+      sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+      sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+      sd.MaxAnisotropy = 1;
+      sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+      sd.MaxLOD = 3.402823466e+38f;
+      hr = dv->CreateSamplerState(s->device, &sd, &smp);
+      if (NPT_FAILED(hr) || !smp)
+         goto fail;
+      gsc_convert_hold(s, smp);
+   }
+
    const struct npt_id3d11devicecontext_client_vtbl *cv =
       (const void *)((struct npt_com_base *)ctx)->lpVtbl;
-   const D3D11_VIEWPORT vp = {
+   D3D11_VIEWPORT vp = {
       0.0f, 0.0f, (float)c->desc.Width, (float)c->desc.Height, 0.0f, 1.0f,
    };
+   if (scaled)
+      vp = gsc_scale_viewport(s);
+   const bool borders = vp.TopLeftX > 0.0f || vp.TopLeftY > 0.0f ||
+                        vp.TopLeftX + vp.Width < (float)s->pool_width ||
+                        vp.TopLeftY + vp.Height < (float)s->pool_height;
+   static const FLOAT black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
    for (uint32_t i = 0; i < NPT_SC_PRESENT_IMAGES; i++) {
       ID3D11RenderTargetView *rtv = NULL;
       hr = dv->CreateRenderTargetView(
@@ -215,10 +334,14 @@ gsc_record_convert(struct npt_guest_swapchain *s)
          goto fail;
       gsc_convert_hold(s, rtv);
 
+      if (borders)
+         cv->ClearRenderTargetView(ctx, rtv, black);
       cv->IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       cv->VSSetShader(ctx, vs, NULL, 0);
       cv->PSSetShader(ctx, ps, NULL, 0);
       cv->PSSetShaderResources(ctx, 0, 1, &srv);
+      if (smp)
+         cv->PSSetSamplers(ctx, 0, 1, &smp);
       cv->RSSetViewports(ctx, 1, &vp);
       cv->OMSetRenderTargets(ctx, 1, &rtv, NULL);
       cv->Draw(ctx, 3, 0);
@@ -233,8 +356,9 @@ gsc_record_convert(struct npt_guest_swapchain *s)
    return true;
 
 fail:
-   npt_log("guest swapchain: present conversion fmt=%u setup failed hr=0x%x",
-           c->desc.Format, hr);
+   npt_log("guest swapchain: present %s fmt=%u %ux%u setup failed hr=0x%x",
+           scaled ? "scaling" : "conversion", c->desc.Format,
+           s->pool_width, s->pool_height, hr);
    gsc_release_convert(s, c->com->base.device);
    return false;
 }
@@ -249,6 +373,79 @@ gsc_teardown_wsi(struct npt_guest_swapchain *s, bool shutting_down)
       npt_gsc_release_pool(c);
    }
    s->next_image = 0;
+   s->rebuild_refused = false;
+}
+
+/* The pool size presents target: the window's client area when the
+ * swapchain scales or a fullscreen mode centers, else the buffers' own
+ * size -- also for a client size whose scaled pool could not be brought
+ * up.  False for a window with no client area to show (minimized): the
+ * caller keeps what it has. */
+static bool
+gsc_target_size(struct npt_guest_swapchain *s, uint32_t *w, uint32_t *h)
+{
+   struct npt_guest_swapchain_common *c = &s->base;
+   *w = c->desc.Width;
+   *h = c->desc.Height;
+   if (c->desc.Scaling == DXGI_SCALING_NONE && !gsc_centered(s))
+      return true;
+   RECT r;
+   if (!c->hwnd || IsIconic(c->hwnd) || !GetClientRect(c->hwnd, &r) ||
+       r.right <= r.left || r.bottom <= r.top)
+      return false;
+   const uint32_t cw = (uint32_t)(r.right - r.left);
+   const uint32_t ch = (uint32_t)(r.bottom - r.top);
+   if (cw == s->scale_failed_width && ch == s->scale_failed_height)
+      return true;
+   *w = cw;
+   *h = ch;
+   return true;
+}
+
+/* A w x h pool, plus the command lists that draw into it when it
+ * converts or scales.  On failure nothing is left allocated. */
+static bool
+gsc_create_pool(struct npt_guest_swapchain *s, uint32_t fmt, uint32_t w,
+                uint32_t h)
+{
+   struct npt_guest_swapchain_common *c = &s->base;
+   for (uint32_t i = 0; i < NPT_SC_PRESENT_IMAGES; i++) {
+      void *tex = npt_shared_texture_create_exportable(s->device, w, h, fmt);
+      if (!tex) {
+         npt_gsc_release_pool(c);
+         return false;
+      }
+      c->present_tex[i] = tex;
+      c->present_tex_id[i] = npt_com_self_id(tex);
+   }
+   s->pool_width = w;
+   s->pool_height = h;
+   s->pool_centered = gsc_centered(s);
+
+   if ((gsc_scaled(s) || npt_gsc_needs_convert(c->desc.Format)) &&
+       !gsc_record_convert(s)) {
+      npt_gsc_release_pool(c);
+      return false;
+   }
+   return true;
+}
+
+/* Build a w x h pool and bring the WSI up on it.  On failure nothing is
+ * left allocated and wsi_failed is set. */
+static bool
+gsc_bring_up(struct npt_guest_swapchain *s, uint32_t fmt, uint32_t w,
+             uint32_t h)
+{
+   struct npt_guest_swapchain_common *c = &s->base;
+   if (!gsc_create_pool(s, fmt, w, h)) {
+      c->wsi_failed = true;
+      return false;
+   }
+   if (!npt_gsc_wsi_bringup(c, fmt, w, h)) {
+      gsc_release_convert(s, c->com->base.device);
+      return false;
+   }
+   return true;
 }
 
 /* First Present: build the exportable pool and hand its dmabufs to
@@ -263,26 +460,30 @@ gsc_ensure_wsi(struct npt_guest_swapchain *s)
       return;
 
    const uint32_t fmt = npt_gsc_pool_format(c->desc.Format);
-   for (uint32_t i = 0; i < NPT_SC_PRESENT_IMAGES; i++) {
-      void *tex = npt_shared_texture_create_exportable(
-         s->device, c->desc.Width, c->desc.Height, fmt);
-      if (!tex) {
-         npt_gsc_release_pool(c);
-         c->wsi_failed = true;
+   uint32_t w, h;
+   if (!gsc_target_size(s, &w, &h)) {
+      w = c->desc.Width;
+      h = c->desc.Height;
+   }
+   s->last_target_width = w;
+   s->last_target_height = h;
+   if (!gsc_bring_up(s, fmt, w, h)) {
+      if (w == c->desc.Width && h == c->desc.Height)
          return;
-      }
-      c->present_tex[i] = tex;
-      c->present_tex_id[i] = npt_com_self_id(tex);
+      /* The window-sized pool could not be built or shown: present the
+       * buffers 1:1 at this client size rather than nothing. */
+      npt_log("guest swapchain: no %ux%u pool to scale %ux%u into; "
+              "presenting unscaled", w, h, c->desc.Width, c->desc.Height);
+      s->scale_failed_width = w;
+      s->scale_failed_height = h;
+      c->wsi_failed = false;
+      if (!gsc_bring_up(s, fmt, c->desc.Width, c->desc.Height))
+         return;
    }
-
-   if (npt_gsc_needs_convert(c->desc.Format) && !gsc_record_convert(s)) {
-      npt_gsc_release_pool(c);
-      c->wsi_failed = true;
-      return;
-   }
-
-   if (!npt_gsc_wsi_bringup(c, fmt))
-      gsc_release_convert(s, c->com->base.device);
+   if (gsc_scaled(s))
+      npt_log("guest swapchain: presenting %ux%u scaled to %ux%u "
+              "(scaling=%u)", c->desc.Width, c->desc.Height, s->pool_width,
+              s->pool_height, c->desc.Scaling);
 }
 
 /* ------------------------------------------------------------------ */
@@ -355,6 +556,45 @@ gsc_present_common(void *self, UINT SyncInterval, UINT Flags)
 
    mtx_lock(&c->present_mutex);
 
+   /* The window's client area moved off the pool size (entering or
+    * leaving fullscreen, a user resize the buffers did not follow), or
+    * fullscreen changed where the image goes: rebuild the pool at the new
+    * target, on the first Present that sees it -- an app may present only
+    * once after the change.  Not while the size keeps changing, a change
+    * following the last one within NPT_SC_RESIZE_SETTLE_MS: a window being
+    * dragged would otherwise tear down and rebuild the pool (threads,
+    * pixmaps, host textures) every frame; then the rebuild comes on the
+    * first Present that sees the size unchanged.  The rebuild blocks, so
+    * one DO_NOT_WAIT Present is turned away first (only one: an app which
+    * always passes it must still get its pool). */
+   if (c->wsi_initialized) {
+      uint32_t w, h;
+      if (gsc_target_size(s, &w, &h)) {
+         const bool changed = w != s->last_target_width ||
+                              h != s->last_target_height;
+         bool dragging = false;
+         if (changed) {
+            const uint32_t now = (uint32_t)GetTickCount();
+            dragging = now - s->target_changed_ms < NPT_SC_RESIZE_SETTLE_MS;
+            s->target_changed_ms = now;
+            s->last_target_width = w;
+            s->last_target_height = h;
+            s->rebuild_refused = false;
+         }
+         if (!dragging &&
+             (w != s->pool_width || h != s->pool_height ||
+              ((w != c->desc.Width || h != c->desc.Height) &&
+               gsc_centered(s) != s->pool_centered))) {
+            if ((Flags & NPT_DXGI_PRESENT_DO_NOT_WAIT) &&
+                !s->rebuild_refused) {
+               s->rebuild_refused = true;
+               mtx_unlock(&c->present_mutex);
+               return NPT_DXGI_ERROR_WAS_STILL_DRAWING;
+            }
+            gsc_teardown_wsi(s, false);
+         }
+      }
+   }
    if (!c->wsi_initialized && !c->wsi_failed)
       gsc_ensure_wsi(s);
    if (c->wsi_failed) {
@@ -516,9 +756,13 @@ gsc_create_backbuffer(struct npt_guest_swapchain *s)
    d.SampleDesc = c->desc.SampleDesc;
    d.Usage = D3D11_USAGE_DEFAULT;
    d.BindFlags = D3D11_BIND_RENDER_TARGET;
+   /* A present that converts, scales or centers samples the buffer (an
+    * MSAA one through its resolve target, which binds it anyway). */
    const bool msaa = d.SampleDesc.Count > 1;
    if ((c->desc.BufferUsage & NPT_DXGI_USAGE_SHADER_INPUT) ||
-       (npt_gsc_needs_convert(c->desc.Format) && !msaa))
+       ((npt_gsc_needs_convert(c->desc.Format) ||
+         c->desc.Scaling != DXGI_SCALING_NONE ||
+         c->fs_desc.Scaling == DXGI_MODE_SCALING_CENTERED) && !msaa))
       d.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
    if (c->desc.BufferUsage & NPT_DXGI_USAGE_UNORDERED_ACCESS)
       d.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
@@ -566,8 +810,9 @@ gsc_resize_common(void *self, UINT BufferCount, UINT Width, UINT Height,
    mtx_lock(&c->present_mutex);
 
    /* Old pool (and its X pixmaps) die here; the new pool is built
-    * lazily on the next Present. */
+    * lazily on the next Present, scaled again if the window wants it. */
    gsc_teardown_wsi(s, false);
+   s->scale_failed_width = s->scale_failed_height = 0;
 
    if (BufferCount)
       c->desc.BufferCount = BufferCount;

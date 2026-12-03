@@ -390,12 +390,13 @@ npt_gsc_wsi_backend_available(struct npt_guest_swapchain_common *c)
    return true;
 }
 
-/* Bind the (already created) exportable pool to guest blobs, hand the
- * dmabufs to the WSI backend, and start the worker threads.  On any
- * failure the pool is released and presents degrade to the no-WSI
- * path (they silently succeed). */
+/* Bind the (already created) width x height exportable pool to guest
+ * blobs, hand the dmabufs to the WSI backend, and start the worker
+ * threads.  On any failure the pool is released and presents degrade to
+ * the no-WSI path (they silently succeed). */
 bool
-npt_gsc_wsi_bringup(struct npt_guest_swapchain_common *c, uint32_t fmt)
+npt_gsc_wsi_bringup(struct npt_guest_swapchain_common *c, uint32_t fmt,
+                    uint32_t width, uint32_t height)
 {
    struct npt_renderer *renderer = c->com->base.device->renderer;
 
@@ -425,10 +426,10 @@ npt_gsc_wsi_bringup(struct npt_guest_swapchain_common *c, uint32_t fmt)
 
    if (!npt_renderer_wsi_init(renderer, NPT_SC_PRESENT_IMAGES, fds, strides,
                               npt_shared_texture_virgl_format(fmt),
-                              c->desc.Width, c->desc.Height,
+                              width, height,
                               (uint64_t)(uintptr_t)c->hwnd, &c->wsi)) {
       npt_log("%s: WSI init failed (hwnd=%p %ux%u)", c->tag,
-              (void *)c->hwnd, c->desc.Width, c->desc.Height);
+              (void *)c->hwnd, width, height);
       goto fail;
    }
 

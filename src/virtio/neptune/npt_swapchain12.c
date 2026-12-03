@@ -547,7 +547,7 @@ gsc12_ensure_wsi(struct npt_guest_swapchain12 *s)
       c->present_tex_id[i] = npt_com_self_id(tex);
    }
 
-   if (!npt_gsc_wsi_bringup(c, fmt))
+   if (!npt_gsc_wsi_bringup(c, fmt, c->desc.Width, c->desc.Height))
       return;
 
    /* The lists only reference the pool and the backbuffers; the (just

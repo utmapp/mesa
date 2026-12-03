@@ -184,8 +184,11 @@ npt_gsc_pool_format(uint32_t backbuffer_format);
 bool
 npt_gsc_needs_convert(uint32_t backbuffer_format);
 
+/* The pool is width x height: the buffers' size, or the window's when
+ * presents scale (npt_swapchain.c). */
 bool
-npt_gsc_wsi_bringup(struct npt_guest_swapchain_common *c, uint32_t fmt);
+npt_gsc_wsi_bringup(struct npt_guest_swapchain_common *c, uint32_t fmt,
+                    uint32_t width, uint32_t height);
 
 void
 npt_gsc_wsi_quiesce(struct npt_guest_swapchain_common *c, bool shutting_down);
