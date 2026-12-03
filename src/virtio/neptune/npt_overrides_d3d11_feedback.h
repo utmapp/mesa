@@ -37,6 +37,9 @@ struct npt_d3d11_query_aux {
    /* Bytes for the host to memcpy each successful poll. */
    uint32_t query_data_size;
 
+   /* D3D11_QUERY_EVENT: its result is TRUE whenever it is ready. */
+   bool is_event;
+
    /* Number of Ends issued; bumped before the slot is cleared and the
     * wire End is sent.  The host counts the Ends it executes and stamps
     * that count on each result, so a GetData racing a stale write from
@@ -47,6 +50,11 @@ struct npt_d3d11_query_aux {
     * already sent the host its (reply-less) GetData, i.e. the flush the
     * flag asks for.  One per End, however often the app polls. */
    _Atomic uint32_t flushed_version;
+
+   /* An End was recorded on a deferred context: the host counts it each
+    * time the command list runs, which the guest's count cannot follow,
+    * so GetData asks the host from then on. */
+   _Atomic bool deferred_end;
 };
 
 /* Type-safe downcast from an ID3D11Asynchronous (or any tier in the

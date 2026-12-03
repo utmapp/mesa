@@ -105,6 +105,7 @@ query_aux_init(struct npt_com_base *com,
    aux->base.fb_offset = 0;
    aux->base.registered = false;
    aux->query_data_size = 0;
+   aux->is_event = false;
    atomic_store_explicit(&aux->local_version, 0, memory_order_relaxed);
    atomic_store_explicit(&aux->flushed_version, UINT32_MAX, memory_order_relaxed);
    com->aux_destroy = query_aux_destroy;
@@ -162,6 +163,8 @@ npt_d3d11_query_finalize_create(struct npt_device *dev, void *wrapper,
    struct npt_d3d11_query_aux *aux = com->aux;
    if (!aux)
       return;
+   /* Whether or not it gets a feedback slot: GetData reads it either way. */
+   aux->is_event = type == D3D11_QUERY_EVENT;
 
    const uint32_t data_size = npt_query_data_size_for_type(type);
    if (!data_size || data_size > NPT_QUERY_FEEDBACK_SLOT_RESULT)

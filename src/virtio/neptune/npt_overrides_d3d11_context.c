@@ -631,7 +631,9 @@ static void NPT_STDMETHODCALLTYPE
 ctx_End_override(void *self, ID3D11Asynchronous *pAsync)
 {
    struct npt_d3d11_query_aux *aux = npt_d3d11_query_aux_cast(pAsync);
-   if (aux && aux->base.registered) {
+   if (aux && aux->base.registered && !npt_d3d11_context_is_immediate(self))
+      atomic_store_explicit(&aux->deferred_end, true, memory_order_relaxed);
+   else if (aux && aux->base.registered) {
       /* Clear the flag under the new version BEFORE the wire End, so a
        * GetData racing the host's write for the previous End sees a
        * version mismatch (S_FALSE).  The host writes ready only after
@@ -653,10 +655,16 @@ ctx_GetData_override(void *self, ID3D11Asynchronous *pAsync, void *pData,
 {
    struct npt_d3d11_query_aux *aux = npt_d3d11_query_aux_cast(pAsync);
    struct npt_query_feedback_slot *slot = ctx_query_slot(aux);
-   if (!slot || !aux->base.registered) {
-      /* Counter, OOM at Create, or a query not made by CreateQuery. */
-      return npt_id3d11devicecontext_default_GetData(self, pAsync, pData,
-                                                     DataSize, GetDataFlags);
+   if (!slot || !aux->base.registered ||
+       atomic_load_explicit(&aux->deferred_end, memory_order_relaxed)) {
+      /* Counter, OOM at Create, or a query not made by CreateQuery.  An
+       * event query answered from the host is signalled when ready too. */
+      const HRESULT hr = npt_id3d11devicecontext_default_GetData(
+         self, pAsync, pData, DataSize, GetDataFlags);
+      if (hr == NPT_S_OK && aux && aux->is_event && pData &&
+          DataSize >= sizeof(BOOL))
+         *(BOOL *)pData = TRUE;
+      return hr;
    }
 
    const uint64_t s = atomic_load_explicit(&slot->state,
@@ -671,6 +679,12 @@ ctx_GetData_override(void *self, ID3D11Asynchronous *pAsync, void *pData,
          const UINT copy = DataSize <= aux->query_data_size ?
                            DataSize : aux->query_data_size;
          memcpy(pData, slot->result, copy);
+         /* An event query that is ready is signalled: its BOOL is TRUE.
+          * A host library may answer S_OK without writing it (the slot
+          * then holds the zero it was cleared to), and an application
+          * waiting for TRUE would poll for good. */
+         if (aux->is_event && DataSize >= sizeof(BOOL))
+            *(BOOL *)pData = TRUE;
       }
       return NPT_S_OK;
    }
