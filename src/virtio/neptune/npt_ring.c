@@ -394,12 +394,109 @@ static bool
 npt_ring_submit_locked(struct npt_ring *ring, const void *data,
                        uint32_t size);
 
+static void
+npt_ring_stage_thread_exit(void *data);
+
+#ifdef _WIN32
+typedef BOOLEAN(WINAPI *npt_shutdown_fn)(void);
+/* ntdll's RtlDllShutdownInProgress, looked up with the stage key: the
+ * destructor runs only on a thread that made a stage, so the lookup is
+ * done by then, and never at exit, where the loader's locks may belong
+ * to a thread which is already gone. */
+static npt_shutdown_fn npt_shutdown_in_progress;
+#endif
+
+/* Create the stage key, and on Windows find what tells its destructor that
+ * the process is exiting. */
+static bool
+npt_ring_stage_key_init(void)
+{
+#ifdef _WIN32
+   HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+   if (ntdll)
+      npt_shutdown_in_progress = (npt_shutdown_fn)(void *)GetProcAddress(
+         ntdll, "RtlDllShutdownInProgress");
+#endif
+   return tss_create(&npt_stage_key, npt_ring_stage_thread_exit) ==
+          thrd_success;
+}
+
+/* Whether the process is exiting.  ExitProcess kills every other thread
+ * before the exiting one runs the thread-exit destructors, so a lock one
+ * of them held stays held for good; nothing may wait on one then. */
+static inline bool
+npt_process_exiting(void)
+{
+#ifdef _WIN32
+   return npt_shutdown_in_progress && npt_shutdown_in_progress();
+#else
+   return false;
+#endif
+}
+
+/* A try that fails only when the lock is held: npt_ring_lock_try's weak
+ * compare-exchange may also fail spuriously. */
+static bool
+npt_ring_lock_try_strong(struct npt_ring_lock *l)
+{
+   while (atomic_load_explicit(&l->v, memory_order_relaxed) == 0u) {
+      if (npt_ring_lock_try(l))
+         return true;
+   }
+   return false;
+}
+
+/* Process exit: publish what the thread staged, where nothing has to wait
+ * for it -- both locks free, and room in the ring now.  A lock still held
+ * belongs to a thread ExitProcess killed, and the host may never make
+ * room.  The stage itself goes with the process. */
+static void
+npt_ring_stage_exit_flush(struct npt_ring_stage *stage)
+{
+   if (!npt_ring_lock_try_strong(&stage->lock))
+      return;
+   struct npt_ring *ring = stage->ring;
+   const uint32_t used =
+      atomic_load_explicit(&stage->used, memory_order_relaxed);
+   if (ring && used && npt_ring_lock_try_strong(&ring->lock)) {
+      /* Nothing after this publishes the tail: show the host all of it.
+       * Without a doorbell: that is a kernel call under the renderer's
+       * lock, which may belong to a thread ExitProcess killed.  A host
+       * which does not read it before the process's context goes drops
+       * it with the context. */
+      bool sent = false;
+      if (npt_ring_has_space(ring, used) &&
+          npt_ring_submit_locked(ring, stage->buf, used)) {
+         npt_ring_publish_locked(ring, false);
+         sent = true;
+      }
+      ring->notify_pending = false;
+      npt_ring_lock_release(&ring->lock);
+      /* As npt_ring_stage_flush_locked: code that still runs on this
+       * thread (another DLL's detach) must not send the bytes again. */
+      if (sent) {
+         atomic_store_explicit(&stage->used, 0, memory_order_relaxed);
+         atomic_store_explicit(
+            &stage->epoch,
+            atomic_load_explicit(&stage->epoch, memory_order_relaxed) + 1,
+            memory_order_release);
+      }
+   }
+   npt_ring_lock_release(&stage->lock);
+}
+
 /* Thread exit: publish what the thread still holds and hand the stage
- * over for adoption -- or free it, when the ring went first. */
+ * over for adoption -- or free it, when the ring went first.  At process
+ * exit the stage or ring lock may belong to a thread which is already
+ * gone, so it publishes only what it can without waiting. */
 static void
 npt_ring_stage_thread_exit(void *data)
 {
    struct npt_ring_stage *stage = data;
+   if (npt_process_exiting()) {
+      npt_ring_stage_exit_flush(stage);
+      return;
+   }
    npt_ring_lock_acquire(&stage->lock);
    if (stage->ring) {
       npt_ring_stage_flush_locked(stage);
@@ -469,9 +566,7 @@ npt_ring_stage_get(struct npt_ring *ring)
    }
 
    NPT_CALL_ONCE(npt_stage_key_state,
-                 npt_stage_key_ok =
-                    tss_create(&npt_stage_key, npt_ring_stage_thread_exit) ==
-                    thrd_success);
+                 npt_stage_key_ok = npt_ring_stage_key_init());
 
    mtx_lock(&ring->stages_mutex);
    const uint32_t count =
