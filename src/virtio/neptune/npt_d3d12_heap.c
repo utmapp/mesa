@@ -230,15 +230,32 @@ npt_d3d12_heap_create_shmem_backed(void *device_wrapper, const GUID *riid,
    /* Bulk ceiling: the store has no eviction, so staging that would eat
     * into the transport reserve first reclaims its own unmapped windows
     * and, when everything left is pinned, degrades to the callers'
-    * host-heap fallback instead of starving the ring and pool. */
+    * host-heap fallback instead of starving the ring and pool.
+    *
+    * A heap the CPU may read (READBACK, or CUSTOM with a CPU page property)
+    * may take half the reserve first: on the host-heap path a persistent
+    * map is a copy taken at Map, which the GPU's writes never reach,
+    * whereas the host GPU writes a shmem heap's own pages.  The other half
+    * stays for the transport and other processes.  Past it, or when the
+    * shmem create itself fails, such a heap degrades too: there a Map made
+    * after the GPU is done still reads current data, and only a persistent
+    * map reads stale data, where failing the create would fail them all. */
+   const bool cpu_reads =
+      app_desc->Properties.Type == D3D12_HEAP_TYPE_READBACK ||
+      (app_desc->Properties.Type == D3D12_HEAP_TYPE_CUSTOM &&
+       (app_desc->Properties.CPUPageProperty ==
+           D3D12_CPU_PAGE_PROPERTY_WRITE_BACK ||
+        app_desc->Properties.CPUPageProperty ==
+           D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE));
+   const uint64_t reserve =
+      cpu_reads ? NPT_SHMEM_BULK_RESERVE / 2 : NPT_SHMEM_BULK_RESERVE;
    uint64_t st_total = 0, st_used = 0;
    if (npt_renderer_shmem_info(dev->renderer, &st_total, &st_used) &&
-       st_total > NPT_SHMEM_BULK_RESERVE &&
-       st_used + size > st_total - NPT_SHMEM_BULK_RESERVE) {
+       st_total > reserve && st_used + size > st_total - reserve) {
       npt_d3d12_heap_trim(dev->renderer,
-                          st_used + size - (st_total - NPT_SHMEM_BULK_RESERVE));
+                          st_used + size - (st_total - reserve));
       if (npt_renderer_shmem_info(dev->renderer, &st_total, &st_used) &&
-          st_used + size > st_total - NPT_SHMEM_BULK_RESERVE) {
+          st_used + size > st_total - reserve) {
          npt_log("d3d12_heap: store near capacity (%" PRIu64 "/%" PRIu64
                  "); %" PRIu64 "-byte staging heap degrades to the "
                  "host-heap path", st_used, st_total, size);
