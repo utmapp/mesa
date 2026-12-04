@@ -252,10 +252,11 @@ npt_d3d12_heap_create_shmem_backed(void *device_wrapper, const GUID *riid,
    uint64_t st_total = 0, st_used = 0;
    if (npt_renderer_shmem_info(dev->renderer, &st_total, &st_used) &&
        st_total > reserve && st_used + size > st_total - reserve) {
-      npt_d3d12_heap_trim(dev->renderer,
-                          st_used + size - (st_total - reserve));
-      if (npt_renderer_shmem_info(dev->renderer, &st_total, &st_used) &&
-          st_used + size > st_total - reserve) {
+      /* What the trim released, not a fresh occupancy: the store may count
+       * an unmapped window as held until the host has answered the unmap,
+       * so a query right after the trim would not show it yet. */
+      const uint64_t want = st_used + size - (st_total - reserve);
+      if (npt_d3d12_heap_trim(dev->renderer, want) < want) {
          npt_log("d3d12_heap: store near capacity (%" PRIu64 "/%" PRIu64
                  "); %" PRIu64 "-byte staging heap degrades to the "
                  "host-heap path", st_used, st_total, size);
