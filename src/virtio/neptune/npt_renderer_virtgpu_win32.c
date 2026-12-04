@@ -340,6 +340,22 @@ npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
    return &s->base;
 }
 
+/* Occupancy of the hostmem BAR, which every process's blobs share. */
+static bool
+npt_vgw32_shmem_info(struct npt_renderer *r, uint64_t *out_total,
+                     uint64_t *out_used)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   uint64_t total = 0, used = 0, largest = 0;
+   if (npt_renderer_runtime_gone(r) ||
+       !NT_SUCCESS(wddm_virtgpu_shmem_info(gpu->wddm, &total, &used, &largest)) ||
+       !total)
+      return false;
+   *out_total = total;
+   *out_used = used;
+   return true;
+}
+
 /* Give the shmem's BAR window back while the blob lives on.  The caller
  * guarantees nothing touches mmap_ptr meanwhile. */
 static bool
@@ -720,6 +736,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
 
    gpu->base.shmem_ops.create = npt_vgw32_shmem_create;
    gpu->base.shmem_ops.destroy = npt_vgw32_shmem_destroy;
+   gpu->base.shmem_ops.info = npt_vgw32_shmem_info;
    gpu->base.shmem_ops.window_release = npt_vgw32_shmem_window_release;
    gpu->base.shmem_ops.window_restore = npt_vgw32_shmem_window_restore;
    /* The map escape returns once the host has answered RESOURCE_MAP_BLOB,

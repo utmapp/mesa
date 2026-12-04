@@ -90,6 +90,22 @@ wddm_virtgpu_blob_unmap(struct wddm_device *wddm, D3DKMT_HANDLE alloc,
    return wddm_escape(wddm, NULL, &blob_map, sizeof(blob_map));
 }
 
+NTSTATUS
+wddm_virtgpu_shmem_info(struct wddm_device *wddm, uint64_t *total,
+                        uint64_t *used, uint64_t *largest_free)
+{
+   VIRTIO_WDDM_ShmemInfo info = {
+      .tag = VIRTIO_WDDM_ESCAPE_SHMEM_INFO_TAG,
+   };
+   NTSTATUS status = wddm_escape(wddm, NULL, &info, sizeof(info));
+   if (NT_SUCCESS(status)) {
+      *total = info.total_bytes;
+      *used = info.used_bytes;
+      *largest_free = info.largest_free_bytes;
+   }
+   return status;
+}
+
 static void
 wddm_virtgpu_command_header(VIRTIO_WDDM_CommandHeader *hdr,
                             bool use_ring_idx,

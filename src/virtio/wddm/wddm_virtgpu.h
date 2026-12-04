@@ -33,6 +33,7 @@
 #include "wddm.h"
 
 #include "virtio/virtio-gpu/virtio_wddm_uapi.h"
+#include "virtio/virtio-gpu/virtio_wddm_neptune_uapi.h"
 
 /* The layouts the kernel driver reads and writes (its uapi.rs): the header
  * is generated from it, and these pin what this library sends. */
@@ -102,6 +103,12 @@ wddm_virtgpu_blob_map(struct wddm_device *wddm, D3DKMT_HANDLE alloc,
 NTSTATUS
 wddm_virtgpu_blob_unmap(struct wddm_device *wddm, D3DKMT_HANDLE alloc,
                         void *ptr);
+
+/* The hostmem window blobs are mapped into: its size, the bytes mapped
+ * blobs hold, and the largest run one map could still take. */
+NTSTATUS
+wddm_virtgpu_shmem_info(struct wddm_device *wddm, uint64_t *total,
+                        uint64_t *used, uint64_t *largest_free);
 
 /* The largest command a submission or an exec takes. */
 #define WDDM_VIRTGPU_MAX_COMMAND_SIZE (4096 - 32)
