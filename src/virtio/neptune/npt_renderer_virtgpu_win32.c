@@ -92,6 +92,10 @@ struct npt_virtgpu {
 struct npt_virtgpu_shmem {
    struct npt_renderer_shmem base;
    struct wddm_bo bo;
+   /* The CPU window is given back (mmap_ptr NULL): the KMD unmapped the
+    * blob from the hostmem BAR and freed its pages there, while the blob
+    * and whatever the host imported over it live on. */
+   bool window_released;
 };
 
 static void
@@ -239,6 +243,42 @@ npt_vgw32_make_resident(struct npt_virtgpu *gpu, D3DKMT_HANDLE alloc)
    return status;
 }
 
+/* The KMD returns an unmapped blob's BAR pages when the host has answered
+ * the unmap, so for a moment after this process unmapped one (a window the
+ * trimmer released, a shmem destroyed) a map can still find them taken.
+ * GetTickCount of the last such unmap. */
+static uint32_t npt_vgw32_last_unmap_ms;
+
+/* Longer than the host takes to answer an unmap. */
+#define NPT_VGW32_UNMAP_SETTLE_MS 100
+
+static void
+npt_vgw32_blob_unmapped(void)
+{
+   p_atomic_set(&npt_vgw32_last_unmap_ms, (uint32_t)GetTickCount());
+}
+
+/* Map a blob into the BAR.  On want of memory, retry briefly: another
+ * process's unmap may be about to give pages back, and some allocations
+ * (ring growth, the map-shadow pool) have no other way out.  Soon after an
+ * unmap of our own, whose pages come back once the host has answered it,
+ * keep trying a little longer.  A BAR that is really full costs a few
+ * milliseconds, and the caller's own way out (trim, degrade) follows. */
+static NTSTATUS
+npt_vgw32_blob_map(struct npt_virtgpu *gpu, D3DKMT_HANDLE alloc, void **ptr)
+{
+   NTSTATUS status = wddm_virtgpu_blob_map(gpu->wddm, alloc, ptr);
+   for (int i = 0; i < 4 && status == STATUS_NO_MEMORY; i++) {
+      if (i >= 2 &&
+          (uint32_t)GetTickCount() - p_atomic_read(&npt_vgw32_last_unmap_ms) >=
+             NPT_VGW32_UNMAP_SETTLE_MS)
+         break;
+      Sleep(1u << i);
+      status = wddm_virtgpu_blob_map(gpu->wddm, alloc, ptr);
+   }
+   return status;
+}
+
 static struct npt_renderer_shmem *
 npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
 {
@@ -279,7 +319,7 @@ npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
    }
 
    void *ptr = NULL;
-   status = wddm_virtgpu_blob_map(gpu->wddm, s->bo.allocation, &ptr);
+   status = npt_vgw32_blob_map(gpu, s->bo.allocation, &ptr);
    if (!NT_SUCCESS(status) || !ptr) {
       npt_log("virtgpu: blob map (res %u, %zu bytes) failed 0x%lx",
               alloc_priv.res_id, size, status);
@@ -293,8 +333,59 @@ npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
    s->base.res_id = alloc_priv.res_id;
    s->base.size = alloc_priv.base.blob.size;
    s->base.mmap_ptr = ptr;
+   /* The KMD takes BAR pages at map and returns them at unmap, so a
+    * window can be released and restored. */
+   s->base.window_reclaimable = true;
 
    return &s->base;
+}
+
+/* Give the shmem's BAR window back while the blob lives on.  The caller
+ * guarantees nothing touches mmap_ptr meanwhile. */
+static bool
+npt_vgw32_shmem_window_release(struct npt_renderer *r,
+                               struct npt_renderer_shmem *_s)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   struct npt_virtgpu_shmem *s = (struct npt_virtgpu_shmem *)_s;
+   if (s->window_released || !s->base.mmap_ptr || npt_renderer_runtime_gone(r))
+      return false;
+   NTSTATUS status = wddm_virtgpu_blob_unmap(gpu->wddm, s->bo.allocation,
+                                             s->base.mmap_ptr);
+   if (!NT_SUCCESS(status)) {
+      npt_log("virtgpu: window release (res %u) failed 0x%lx",
+              s->base.res_id, status);
+      npt_vgw32_check_lost(gpu, status);
+      return false;
+   }
+   npt_vgw32_blob_unmapped();
+   s->base.mmap_ptr = NULL;
+   s->window_released = true;
+   return true;
+}
+
+/* Map a released window again; the address may differ from the last one. */
+static bool
+npt_vgw32_shmem_window_restore(struct npt_renderer *r,
+                               struct npt_renderer_shmem *_s)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   struct npt_virtgpu_shmem *s = (struct npt_virtgpu_shmem *)_s;
+   if (!s->window_released)
+      return true;
+   if (npt_renderer_runtime_gone(r))
+      return false;
+   void *ptr = NULL;
+   NTSTATUS status = npt_vgw32_blob_map(gpu, s->bo.allocation, &ptr);
+   if (!NT_SUCCESS(status) || !ptr) {
+      npt_log("virtgpu: window restore (res %u) failed 0x%lx",
+              s->base.res_id, status);
+      npt_vgw32_check_lost(gpu, status);
+      return false;
+   }
+   s->base.mmap_ptr = ptr;
+   s->window_released = false;
+   return true;
 }
 
 static void
@@ -310,8 +401,10 @@ npt_vgw32_shmem_destroy(struct npt_renderer *r, struct npt_renderer_shmem *_s)
       free(s);
       return;
    }
-   if (s->base.mmap_ptr)
-      wddm_virtgpu_blob_unmap(gpu->wddm, s->bo.allocation, s->base.mmap_ptr);
+   if (s->base.mmap_ptr &&
+       NT_SUCCESS(wddm_virtgpu_blob_unmap(gpu->wddm, s->bo.allocation,
+                                          s->base.mmap_ptr)))
+      npt_vgw32_blob_unmapped();
    wddm_destroy_bo(gpu->wddm, &s->bo);
    free(s);
 }
@@ -627,6 +720,8 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
 
    gpu->base.shmem_ops.create = npt_vgw32_shmem_create;
    gpu->base.shmem_ops.destroy = npt_vgw32_shmem_destroy;
+   gpu->base.shmem_ops.window_release = npt_vgw32_shmem_window_release;
+   gpu->base.shmem_ops.window_restore = npt_vgw32_shmem_window_restore;
    /* The map escape returns once the host has answered RESOURCE_MAP_BLOB,
     * which follows the blob's create and attach on the same virtqueue. */
    gpu->base.shmem_create_host_visible = true;
