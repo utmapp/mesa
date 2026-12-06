@@ -803,6 +803,9 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     tritonKmInit(&p->Km, pAdapter->hRTAdapter.handle, pArgs->hRTDevice.handle,
                  &p->KTCallbacks);
     p->hRTCoreLayer   = pArgs->hRTCoreLayer;
+    /* Video function tables (ID3D11VideoDevice), tritonVideo.c. */
+    if (pArgs->ppfnRetrieveSubObject)
+        *pArgs->ppfnRetrieveSubObject = tritonRetrieveSubObject;
     /* The CREATEDEVICE callbacks are a union: every member aliases the
      * same pointer. Every D3D*DDI_CORELAYER_DEVICECALLBACKS version shares
      * pfnSetErrorCb as its first field, and the pfnState*Cb slots follow at

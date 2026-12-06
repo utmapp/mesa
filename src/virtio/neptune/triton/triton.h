@@ -347,6 +347,21 @@ typedef struct TRITON_RESOURCE {
 
     /* Head of the intrusive list of live views wrapping this resource. */
     TRITON_VIEWLINK       *pViewList;
+
+    /* Guest-only storage (tritonVideo.c): video formats (NV12) and DXVA
+     * decoder buffers, which the host cannot hold.  pResource stays NULL.
+     * Per array slice: SysLumaRows rows of the first plane, then the
+     * chroma rows, up to SysRows rows of SysRowPitch bytes. */
+    BYTE                  *pSysmem;
+    SIZE_T                 SysmemSize;
+    UINT                   SysRowPitch;
+    UINT                   SysSlicePitch;
+    UINT                   SysRows;
+    UINT                   SysLumaRows;
+    UINT                   SysSlices;
+    /* Per slice: decodes queued for it on a decoder worker thread and not
+     * yet written (tritonVideo.c).  Readers and writers wait for 0. */
+    volatile LONG         *pSlicePending;
 } TRITON_RESOURCE, *PTRITON_RESOURCE;
 
 /* Views keep the host desc they were created with, so recreating them after
@@ -498,6 +513,26 @@ void tritonUpdateTirPixelShader(PTRITON_DEVICE pD);
 
 /* Fill r's present companion, if any (tritonResource.c). */
 void tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r);
+
+/* D3D11 video decode and guest-only resources (tritonVideo.c). */
+HRESULT APIENTRY tritonRetrieveSubObject(D3D10DDI_HDEVICE hDevice, UINT32 id,
+                                         SIZE_T ps, void *pParams,
+                                         SIZE_T os, void *pOut);
+BOOL tritonVideoIsGuestFormat(DXGI_FORMAT f);
+BOOL tritonVideoIsGuestOnlyCreate(const D3D11DDIARG_CREATERESOURCE *a);
+BOOL tritonVideoFormatSupport(DXGI_FORMAT f, UINT *pOut);
+void tritonVideoCreateGuestResource(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
+                                    const D3D11DDIARG_CREATERESOURCE *a);
+void tritonVideoDestroyGuestResource(PTRITON_RESOURCE r);
+void tritonVideoMap(PTRITON_RESOURCE r, UINT Subresource,
+                    D3D10DDI_MAPPED_SUBRESOURCE *pMapped);
+BOOL tritonVideoCopy(PTRITON_DEVICE pD, PTRITON_RESOURCE d, PTRITON_RESOURCE s);
+BOOL tritonVideoCopyRegion(PTRITON_DEVICE pD, PTRITON_RESOURCE d, UINT dsub,
+                           UINT dx, UINT dy, PTRITON_RESOURCE s, UINT ssub,
+                           const D3D10_DDI_BOX *box);
+void tritonVideoUpdateSubresource(PTRITON_RESOURCE r, UINT sub,
+                                  const D3D10_DDI_BOX *box, const VOID *pSrc,
+                                  UINT SrcRowPitch);
 
 #ifdef __cplusplus
 } /* extern "C" */

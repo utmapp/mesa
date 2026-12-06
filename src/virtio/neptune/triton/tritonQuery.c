@@ -490,6 +490,9 @@ tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOu
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     if (!pD || !pOut) { if (pOut) *pOut = 0; return; }
     *pOut = 0;
+    /* Video formats never reach the host (guest-only, tritonVideo.c). */
+    if (tritonVideoFormatSupport(Format, pOut))
+        return;
     if ((UINT)Format < 256u) {
         const LONG64 e = tritonCacheLoad(&s_fmtCache[Format]);
         if (e & TRITON_CACHE_VALID) { *pOut = (UINT)e; return; }

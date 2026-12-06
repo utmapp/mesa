@@ -260,6 +260,17 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         r->Width = r->Height = r->Depth = 0;
     }
 
+    /* Video formats and DXVA decoder buffers live in guest memory only
+     * (tritonVideo.c): the host has no planar formats. */
+    r->pSysmem = NULL;
+    r->SysmemSize = 0;
+    r->SysRowPitch = r->SysSlicePitch = r->SysRows = r->SysLumaRows = r->SysSlices = 0;
+    r->pSlicePending = NULL;
+    if (tritonVideoIsGuestOnlyCreate(pArgs)) {
+        tritonVideoCreateGuestResource(pD, r, pArgs);
+        return;
+    }
+
     /* A host create is asynchronous and reports nothing back, so a texture
      * whose format the host cannot make must be refused here: forwarded, the
      * app holds a texture that never existed, its first Map comes back
@@ -509,6 +520,10 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
     PTRITON_RESOURCE r = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
     if (!r) return;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    if (r->pSysmem) {
+        tritonVideoDestroyGuestResource(r);
+        return;
+    }
 
     /* Consumer: drop the transport-context attach rig before the host
      * texture; the imported texture keeps the dmabuf alive on its own. */
@@ -754,6 +769,10 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
 {
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
+    if (r && r->pSysmem && pMapped) {
+        tritonVideoMap(r, Subresource, pMapped);
+        return;
+    }
     if (!pD || !r || !r->pResource || !pMapped) return;
 
     UINT mapFlags = 0;
@@ -817,6 +836,10 @@ tritonResourceUpdateSubresourceUP(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE h
 {
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
+    if (r && r->pSysmem) {
+        tritonVideoUpdateSubresource(r, DstSubresource, pDstBox, pSrc, SrcRowPitch);
+        return;
+    }
     if (!pD || !r || !r->pResource) return;
     ID3D11DeviceContext1_UpdateSubresource(
         pD->pCtx1, r->pResource, DstSubresource,
@@ -831,6 +854,10 @@ tritonResourceUpdateSubresourceUP_11_1(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOU
 {
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
+    if (r && r->pSysmem) {
+        tritonVideoUpdateSubresource(r, DstSubresource, pDstBox, pSrc, SrcRowPitch);
+        return;
+    }
     if (!pD || !r || !r->pResource) return;
     ID3D11DeviceContext1_UpdateSubresource1(
         pD->pCtx1, r->pResource, DstSubresource,
@@ -844,6 +871,7 @@ tritonResourceCopy(D3D10DDI_HDEVICE hDevice,
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE d  = (PTRITON_RESOURCE)(hDst.pDrvPrivate);
     PTRITON_RESOURCE s  = (PTRITON_RESOURCE)(hSrc.pDrvPrivate);
+    if (pD && d && s && tritonVideoCopy(pD, d, s)) return;
     if (!pD || !d || !s || !d->pResource || !s->pResource) return;
     ID3D11DeviceContext1_CopyResource(pD->pCtx1, d->pResource, s->pResource);
 }
@@ -858,6 +886,8 @@ tritonResourceCopyRegion(D3D10DDI_HDEVICE hDevice,
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE d  = (PTRITON_RESOURCE)(hDst.pDrvPrivate);
     PTRITON_RESOURCE s  = (PTRITON_RESOURCE)(hSrc.pDrvPrivate);
+    if (pD && d && s && tritonVideoCopyRegion(pD, d, DstSubresource, DstX, DstY,
+                                              s, SrcSubresource, pSrcBox)) return;
     if (!pD || !d || !s || !d->pResource || !s->pResource) return;
     ID3D11DeviceContext1_CopySubresourceRegion(
         pD->pCtx1, d->pResource, DstSubresource, DstX, DstY, DstZ,
@@ -874,6 +904,8 @@ tritonResourceCopyRegion_11_1(D3D10DDI_HDEVICE hDevice,
     PTRITON_DEVICE   pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     PTRITON_RESOURCE d  = (PTRITON_RESOURCE)(hDst.pDrvPrivate);
     PTRITON_RESOURCE s  = (PTRITON_RESOURCE)(hSrc.pDrvPrivate);
+    if (pD && d && s && tritonVideoCopyRegion(pD, d, DstSubresource, DstX, DstY,
+                                              s, SrcSubresource, pSrcBox)) return;
     if (!pD || !d || !s || !d->pResource || !s->pResource) return;
     ID3D11DeviceContext1_CopySubresourceRegion1(
         pD->pCtx1, d->pResource, DstSubresource, DstX, DstY, DstZ,
