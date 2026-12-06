@@ -23,6 +23,9 @@ triton_src = files(
   'tritonKm.c',
   'tritonSharedBridge.c',
   'tritonHostCaps.c',
+  'tritonVideo.c',
+  'tritonVideoH264.c',
+  'tritonVideoMft.c',
 )
 
 triton_incs = [
