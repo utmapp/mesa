@@ -167,6 +167,27 @@ typedef struct TRITON_DEVICE {
     HANDLE                          presentEventPool[TRITON_PRESENT_EVENT_POOL];
     UINT                            presentEventPoolCount;
     BOOL                            presentEventPoolArmed[TRITON_PRESENT_EVENT_POOL];
+    /* Adaptive UMD latency gate for windowed composited presents
+     * (!src->IsPresentable), guarded by presentLock.  Light frames (< 3 ms
+     * oldest backlog) bypass per-frame GPU waits while bounded by a
+     * slow-starting in-flight window; GPU-bound frames (>= 3 ms backlog)
+     * switch to synchronous per-frame completion before pfnPresentCb so DWM
+     * never samples a half-written back buffer and fill p95 stays near 1
+     * frame. */
+#define TRITON_PRESENT_QPC_RING          32
+#define TRITON_PRESENT_FAST_INIT_AHEAD    3
+#define TRITON_PRESENT_FAST_MAX_AHEAD    16
+#define TRITON_PRESENT_GPU_BOUND_US    3000
+#define TRITON_PRESENT_FAST_EXIT_US    1500
+#define TRITON_PRESENT_FAST_EXIT_STREAK   8
+    LONGLONG                        presentQpcFreq;
+    LONGLONG                        presentSubmitQpc[TRITON_PRESENT_QPC_RING];
+    UINT64                          presentSubmitVal[TRITON_PRESENT_QPC_RING];
+    UINT64                          presentLastDoneVal;
+    LONGLONG                        presentLastDoneQpc;
+    UINT                            presentFastCwnd;
+    BOOL                            presentGpuBound;
+    UINT                            presentFastStreak;
     /* Serialises the present-fence protocol and every use of the shared
      * internal immediate context (lazy fence init/teardown, the fence-value
      * increment, Signal/Flush, SetEventOnCompletion, the event pool): DWM
@@ -236,6 +257,9 @@ typedef struct TRITON_DEVICE {
 #define TRITON_PRESENT_MAX_AHEAD      3
 #define TRITON_PRESENT_MAX_EXTENSIONS 4
 #define TRITON_PRESENT_GRACE_MS       100
+/* Adaptive pace wait for windowed presents is capped at 100 ms and
+ * transitions to GPU-bound mode on expiry. */
+#define TRITON_PRESENT_GATE_PACE_TIMEOUT_MS 100
 
 /* Bound on how long the gate can hold one present, plus a margin for the
  * pfnPresentCb that follows it. */

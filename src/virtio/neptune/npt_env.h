@@ -22,6 +22,10 @@ enum npt_perf {
    NPT_PERF_MULTI_RING               = 1ull << 0,
 
    NPT_PERF_NO_FENCE_FEEDBACK        = 1ull << 1,
+
+   /* Disable the adaptive UMD latency gate for windowed D3D11 presents
+    * and fall back to synchronous per-frame completion waits. */
+   NPT_PERF_NO_ADAPTIVE_PRESENT_GATE = 1ull << 2,
 };
 
 enum npt_debug {

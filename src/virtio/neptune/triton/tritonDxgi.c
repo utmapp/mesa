@@ -212,8 +212,13 @@ triton_pt_account(double sig, double arm, double wait, BOOL already)
  * arm=TRUE  wait=TRUE    DWM-composited surfaces (everything without
  *   pPrimaryDesc).  The consumer is dwm.exe sampling a shared texture from
  *   another process; the frame-ready signal is pfnPresentCb itself and no
- *   scanout-side gate can order that handoff, so the producer must not
- *   report the frame until the GPU finished it.
+ *   scanout-side gate can order that handoff, so dxgkrnl/DWM must not
+ *   observe an unfinished frame.  When allowAdaptiveGate is TRUE (and
+ *   NPT_PERF=no_adaptive_present_gate is unset), light frames (< 3 ms
+ *   oldest backlog) run ahead up to a slow-starting in-flight window
+ *   without blocking per frame; GPU-bound frames (>= 3 ms backlog) switch
+ *   to synchronous per-frame completion until consecutive fast frames
+ *   recover.
  *
  * arm=FALSE              presentation blts: the pixels travel in the DMA
  *   buffer's transfer commands, not in a fenced GPU render.
@@ -232,8 +237,38 @@ tritonGateTraceMs(void)
    return (int)npt_env.present_gate_trace_ms;
 }
 
+static inline BOOL
+tritonAdaptiveGateDisabled(void)
+{
+   npt_env_init();
+   return NPT_PERF(NO_ADAPTIVE_PRESENT_GATE) ? TRUE : FALSE;
+}
+
+static inline LONGLONG
+tritonPresentQpcNow(LONGLONG *pFreq)
+{
+   if (pFreq && *pFreq == 0) {
+      LARGE_INTEGER f;
+      QueryPerformanceFrequency(&f);
+      *pFreq = f.QuadPart > 0 ? f.QuadPart : 1;
+   }
+   LARGE_INTEGER t;
+   QueryPerformanceCounter(&t);
+   return t.QuadPart;
+}
+
+static inline LONGLONG
+tritonPresentQpcDiffUs(LONGLONG endQpc, LONGLONG startQpc, LONGLONG freq)
+{
+   if (freq <= 0 || endQpc <= startQpc)
+      return 0;
+   LONGLONG diff = endQpc - startQpc;
+   return (diff / freq) * 1000000LL + ((diff % freq) * 1000000LL) / freq;
+}
+
 static void
-tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm, BOOL wait)
+tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm, BOOL wait,
+                          BOOL allowAdaptiveGate)
 {
    if (!pD->pCtx1)
       return;
@@ -250,6 +285,216 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm, BOOL wait)
       EnterCriticalSection(&pD->presentLock);
       ID3D11DeviceContext1_Flush(pD->pCtx1);
       LeaveCriticalSection(&pD->presentLock);
+      return;
+   }
+
+   if (wait && allowAdaptiveGate) {
+      const double pt_t0 = TRITON_PT_NOW();
+      double pt_sig = pt_t0, pt_arm = pt_t0;
+      ID3D11Fence *pFence = NULL;
+      HANDLE hEvt = NULL;
+      UINT64 v = 0;
+      UINT64 done = 0;
+      UINT64 waitTarget = 0;
+      BOOL isPaceWait = FALSE;
+      LONGLONG targetSubmitQpc = 0;
+      LONGLONG qpcFreq = 0;
+
+      EnterCriticalSection(&pD->presentLock);
+      if (!tritonPresentEnsureFenceLocked(pD)) {
+         ID3D11DeviceContext1_Flush(pD->pCtx1);
+         LeaveCriticalSection(&pD->presentLock);
+         return;
+      }
+      v = ++pD->presentFenceValue;
+      ID3D11DeviceContext4_Signal(pD->pCtx4, pD->pPresentFence, v);
+      ID3D11DeviceContext1_Flush(pD->pCtx1);
+      pt_sig = TRITON_PT_NOW();
+      LONGLONG nowQpc = tritonPresentQpcNow(&pD->presentQpcFreq);
+      pD->presentSubmitQpc[v & (TRITON_PRESENT_QPC_RING - 1)] = nowQpc;
+      pD->presentSubmitVal[v & (TRITON_PRESENT_QPC_RING - 1)] = v;
+      done = ID3D11Fence_GetCompletedValue(pD->pPresentFence);
+      if (pD->presentFastCwnd == 0)
+         pD->presentFastCwnd = TRITON_PRESENT_FAST_INIT_AHEAD;
+      BOOL doneAdvanced = (done > pD->presentLastDoneVal);
+      if (doneAdvanced || pD->presentLastDoneQpc == 0) {
+         pD->presentLastDoneVal = done;
+         pD->presentLastDoneQpc = nowQpc;
+      }
+      if (done >= v) {
+         if (pD->presentGpuBound) {
+            if (++pD->presentFastStreak >= TRITON_PRESENT_FAST_EXIT_STREAK) {
+               pD->presentGpuBound = FALSE;
+               pD->presentFastStreak = 0;
+               pD->presentFastCwnd = TRITON_PRESENT_FAST_INIT_AHEAD;
+            }
+         }
+         LeaveCriticalSection(&pD->presentLock);
+         triton_pt_account(pt_sig - pt_t0, 0.0, 0.0, TRUE);
+         return;
+      }
+
+      UINT64 inFlight = v - done;
+      UINT64 oldest = done + 1;
+      LONGLONG oldestAgeUs;
+      if (v - oldest < TRITON_PRESENT_QPC_RING &&
+          pD->presentSubmitVal[oldest & (TRITON_PRESENT_QPC_RING - 1)] == oldest) {
+         oldestAgeUs = tritonPresentQpcDiffUs(
+            nowQpc,
+            pD->presentSubmitQpc[oldest & (TRITON_PRESENT_QPC_RING - 1)],
+            pD->presentQpcFreq);
+      } else {
+         oldestAgeUs = TRITON_PRESENT_GPU_BOUND_US;
+      }
+
+      if (!pD->presentGpuBound && oldestAgeUs >= TRITON_PRESENT_GPU_BOUND_US) {
+         pD->presentGpuBound = TRUE;
+         pD->presentFastStreak = 0;
+         pD->presentFastCwnd = TRITON_PRESENT_FAST_INIT_AHEAD;
+      }
+
+      if (pD->presentGpuBound) {
+         waitTarget = v;
+         targetSubmitQpc = nowQpc;
+         isPaceWait = FALSE;
+      } else {
+         if (doneAdvanced && oldestAgeUs < TRITON_PRESENT_FAST_EXIT_US &&
+             pD->presentFastCwnd < TRITON_PRESENT_FAST_MAX_AHEAD) {
+            UINT nextCwnd = pD->presentFastCwnd + 2;
+            pD->presentFastCwnd = nextCwnd > TRITON_PRESENT_FAST_MAX_AHEAD
+                                  ? TRITON_PRESENT_FAST_MAX_AHEAD
+                                  : nextCwnd;
+         }
+         if (inFlight <= pD->presentFastCwnd) {
+            LeaveCriticalSection(&pD->presentLock);
+            triton_pt_account(pt_sig - pt_t0, 0.0, 0.0, TRUE);
+            return;
+         }
+         waitTarget = v - pD->presentFastCwnd;
+         isPaceWait = TRUE;
+         if (v - waitTarget < TRITON_PRESENT_QPC_RING &&
+             pD->presentSubmitVal[waitTarget & (TRITON_PRESENT_QPC_RING - 1)] == waitTarget) {
+            targetSubmitQpc = pD->presentSubmitQpc[waitTarget & (TRITON_PRESENT_QPC_RING - 1)];
+         } else {
+            targetSubmitQpc = nowQpc;
+         }
+      }
+
+      hEvt = tritonPresentPopEvent(pD);
+      tritonPresentDrainEvent(hEvt);
+      if (hEvt && SUCCEEDED(ID3D11Fence_SetEventOnCompletion(pD->pPresentFence,
+                                                             waitTarget, hEvt))) {
+         pFence = pD->pPresentFence;
+         ID3D11Fence_AddRef(pFence);
+      } else {
+         if (hEvt) {
+            tritonPresentPushEvent(pD, hEvt, TRUE /* armed */);
+            hEvt = NULL;
+         }
+         static LONG afeN;
+         LONG n = InterlockedIncrement(&afeN);
+         if (n == 1 || (n & 255) == 0)
+            TR_LOG("present-fence: adaptive arm failed #%ld (ungated)", n);
+      }
+      qpcFreq = pD->presentQpcFreq;
+      LeaveCriticalSection(&pD->presentLock);
+      pt_arm = TRITON_PT_NOW();
+
+      if (!pFence) {
+         triton_pt_account(pt_sig - pt_t0, pt_arm - pt_sig, 0.0, FALSE);
+         return;
+      }
+
+      BOOL evtConsumed = FALSE;
+      BOOL timedOut = FALSE;
+      if (ID3D11Fence_GetCompletedValue(pFence) >= waitTarget) {
+         evtConsumed = (hEvt && WaitForSingleObject(hEvt, 0) == WAIT_OBJECT_0);
+      } else if (isPaceWait) {
+         const ULONGLONG deadline = GetTickCount64() + TRITON_PRESENT_GATE_PACE_TIMEOUT_MS;
+         while (ID3D11Fence_GetCompletedValue(pFence) < waitTarget) {
+            const ULONGLONG nowMs = GetTickCount64();
+            if (nowMs >= deadline) {
+               timedOut = TRUE;
+               static LONG aptN;
+               LONG n = InterlockedIncrement(&aptN);
+               if (n == 1 || (n & 255) == 0)
+                  TR_LOG("present-gate: adaptive pace wait timed out after %u ms #%ld (proceeding)",
+                         (unsigned)TRITON_PRESENT_GATE_PACE_TIMEOUT_MS, n);
+               break;
+            }
+            DWORD rem = (DWORD)(deadline - nowMs);
+            DWORD slice = rem < 20 ? rem : 20;
+            DWORD wr = WaitForSingleObject(hEvt, slice);
+            if (wr == WAIT_OBJECT_0) {
+               evtConsumed = TRUE;
+               break;
+            }
+            if (wr != WAIT_TIMEOUT)
+               Sleep(1);
+         }
+      } else {
+         ULONGLONG deadline = GetTickCount64() + TRITON_PRESENT_DEADLINE_MS;
+         unsigned extensions = 0;
+         while (ID3D11Fence_GetCompletedValue(pFence) < waitTarget) {
+            const ULONGLONG nowMs = GetTickCount64();
+            if (nowMs >= deadline) {
+               if (extensions < TRITON_PRESENT_MAX_EXTENSIONS &&
+                   ID3D11Device1_GetDeviceRemovedReason(pD->pDev1) == S_OK) {
+                  extensions++;
+                  deadline = nowMs + TRITON_PRESENT_DEADLINE_MS;
+                  continue;
+               }
+               timedOut = TRUE;
+               static LONG agtN;
+               LONG n = InterlockedIncrement(&agtN);
+               if (n == 1 || (n & 255) == 0)
+                  TR_LOG("present-fence: adaptive GPU wait timed out #%ld (presenting anyway)", n);
+               break;
+            }
+            DWORD rem = (DWORD)(deadline - nowMs);
+            DWORD wr = WaitForSingleObject(hEvt, rem);
+            if (wr == WAIT_OBJECT_0) {
+               /* Direct DPC completion signal on freshly drained event: no re-arm needed! */
+               evtConsumed = TRUE;
+               break;
+            }
+            if (wr != WAIT_TIMEOUT)
+               break;
+         }
+      }
+
+      LONGLONG endQpc = tritonPresentQpcNow(&qpcFreq);
+      LONGLONG elapsedUs = tritonPresentQpcDiffUs(endQpc, targetSubmitQpc, qpcFreq);
+
+      EnterCriticalSection(&pD->presentLock);
+      tritonPresentPushEvent(pD, hEvt, !evtConsumed);
+      if (isPaceWait) {
+         if (timedOut || elapsedUs >= TRITON_PRESENT_GPU_BOUND_US) {
+            pD->presentGpuBound = TRUE;
+            pD->presentFastStreak = 0;
+            pD->presentFastCwnd = TRITON_PRESENT_FAST_INIT_AHEAD;
+         } else if (elapsedUs < TRITON_PRESENT_FAST_EXIT_US &&
+                    pD->presentFastCwnd < TRITON_PRESENT_FAST_MAX_AHEAD) {
+            UINT nextCwnd = pD->presentFastCwnd + 4;
+            pD->presentFastCwnd = nextCwnd > TRITON_PRESENT_FAST_MAX_AHEAD
+                                  ? TRITON_PRESENT_FAST_MAX_AHEAD
+                                  : nextCwnd;
+         }
+      } else {
+         if (!timedOut && elapsedUs < TRITON_PRESENT_FAST_EXIT_US) {
+            if (++pD->presentFastStreak >= TRITON_PRESENT_FAST_EXIT_STREAK) {
+               pD->presentGpuBound = FALSE;
+               pD->presentFastStreak = 0;
+               pD->presentFastCwnd = TRITON_PRESENT_FAST_INIT_AHEAD;
+            }
+         } else {
+            pD->presentFastStreak = 0;
+         }
+      }
+      LeaveCriticalSection(&pD->presentLock);
+      ID3D11Fence_Release(pFence);
+      triton_pt_account(pt_sig - pt_t0, pt_arm - pt_sig,
+                        TRITON_PT_NOW() - pt_arm, FALSE);
       return;
    }
 
@@ -613,15 +858,17 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
     * consumer would composite stale or initial-zero contents.  Flush and
     * arm the GPU-completion fence; scanout primaries return without
     * waiting for the frame (the KMD gates the flip on the token this arm
-    * submits), composited surfaces block until the GPU finishes (DWM's
-    * sampling cannot be ordered any other way).  See
+    * submits), while composited surfaces use the adaptive latency gate
+    * (or block synchronously when disabled via NPT_PERF).  See
     * tritonPresentFlushAndGate. */
    if (src->pPresentCompanion) {
       tritonPresentLock(pD);
       tritonResourceSyncPresentCompanion(pD, src);
       tritonPresentUnlock(pD);
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
+   const BOOL allowAdaptiveGate = !src->IsPresentable && !tritonAdaptiveGateDisabled();
+   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */,
+                             allowAdaptiveGate);
 
    /* DXGIDDICB_PRESENT (MSDN):
     *   hSrcAllocation  the rendered back buffer to present (a flip-primary
@@ -1140,7 +1387,8 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                               (DXGI_FORMAT)dst->Format);
       tritonPresentUnlock(pD);
       if (Flags.Present)
-         tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */);
+         tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */,
+                                   FALSE /* allowAdaptiveGate */);
       InterlockedDecrement(&pD->presentInFlight);
       return S_OK;
    }
@@ -1177,7 +1425,8 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                             src, SrcSubresource, &box);
          if (SUCCEEDED(shr)) {
             if (Flags.Present)
-               tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */);
+               tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */,
+                                         FALSE /* allowAdaptiveGate */);
             InterlockedDecrement(&pD->presentInFlight);
             return S_OK;
          }
@@ -1207,7 +1456,8 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    tritonPresentUnlock(pD);
    /* A presentation blt is the present: nothing later submits it. */
    if (Flags.Present)
-      tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */);
+      tritonPresentFlushAndGate(pD, FALSE /* arm */, FALSE /* wait */,
+                                FALSE /* allowAdaptiveGate */);
    InterlockedDecrement(&pD->presentInFlight);
    return S_OK;
 }
@@ -1331,14 +1581,16 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
    }
    /* See tritonDxgiPresent: the frame must be submitted or it never reaches
     * the shared dmabuf.  Arm always -- the KMD's flip gate is keyed on the
-    * token the arm submits; wait only for composited (non-primary)
-    * surfaces. */
+    * token the arm submits; wait (via the adaptive latency gate unless
+    * disabled via NPT_PERF) only for composited (non-primary) surfaces. */
    if (src->pPresentCompanion) {
       tritonPresentLock(pD);
       tritonResourceSyncPresentCompanion(pD, src);
       tritonPresentUnlock(pD);
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
+   const BOOL allowAdaptiveGate = !src->IsPresentable && !tritonAdaptiveGateDisabled();
+   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */,
+                             allowAdaptiveGate);
 
    DXGIDDICB_PRESENT cb;
    memset(&cb, 0, sizeof(cb));

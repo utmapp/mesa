@@ -725,6 +725,9 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
          * whatever object later inherits the handle value.  The leak is
          * bounded to TRITON_PRESENT_EVENT_POOL handles per device teardown. */
         p->presentEventPoolCount = 0;
+        p->presentFastCwnd       = 0;
+        p->presentGpuBound       = FALSE;
+        p->presentFastStreak     = 0;
         LeaveCriticalSection(&p->presentLock);
         DeleteCriticalSection(&p->presentLock);
         DeleteCriticalSection(&p->kmCtxLock);
