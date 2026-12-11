@@ -5,9 +5,14 @@
 
 #include "vn_renderer_internal.h"
 #include "vn_image.h"
+#include "vn_instance.h"
 
 #define WIN32_NO_STATUS
 #include <windows.h>
+#include <winddk_compat.h>
+#define _D3D10_CONSTANTS
+#define _D3D10_1_CONSTANTS
+#include <d3d10umddi.h>
 #undef WIN32_NO_STATUS
 #include <ntstatus.h>
 #include <winternl.h>
@@ -20,6 +25,8 @@
 #include "virtio/virtio-gpu/virtio_wddm_uapi.h"
 
 #include "wddm.h"
+
+#include "vk_internal_d3dddi_ext.h"
 
 #ifndef DRM_FORMAT_MOD_INVALID
 #define DRM_FORMAT_MOD_INVALID 0x00FFFFFFFFFFFFFF
@@ -123,6 +130,7 @@ static NTSTATUS
 virtgpu_allocate_blob(struct virtgpu *gpu,
                       VIRTIO_WDDM_CreateAllocation *alloc_priv,
                       size_t alloc_priv_size,
+                      const VkD3DDDICreateResourceMESA *d3d_create,
                       bool nt_shared,
                       struct vn_renderer_submit_batch *batch,
                       struct wddm_bo *out_bo)
@@ -155,7 +163,7 @@ virtgpu_allocate_blob(struct virtgpu *gpu,
    NTSTATUS status = wddm_allocate_bo(gpu->wddm,
                                       &res_priv, res_priv_size,
                                       alloc_priv, alloc_priv_size,
-                                      NULL, is_shareable, nt_shared,
+                                      d3d_create, is_shareable, nt_shared,
                                       out_bo);
    if (!NT_SUCCESS(status))
       return status;
@@ -223,6 +231,10 @@ virtgpu_sync_export_handle(struct vn_renderer *renderer,
 {
    struct virtgpu *gpu = (struct virtgpu *)renderer;
    struct virtgpu_sync *sync = (struct virtgpu_sync *)_sync;
+
+   if (wddm_device_is_d3dddi(gpu->wddm)) {
+      return (void *) (uintptr_t) sync->sync.handle;
+   }
 
    uintptr_t nt_handle = 0;
    NTSTATUS status =
@@ -374,17 +386,32 @@ virtgpu_bo_create_from_device_memory(
       external_handles & (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT |
                           VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT);
 
-
-   VIRTIO_WDDM_CreateAllocation alloc_priv = {
-      .base.blob = {
-         .tag = VIRTIO_WDDM_ALLOCATE_BLOB_TAG,
-         .id = mem_id,
-         .mem = gpu->bo_blob_mem,
-         .flags = blob_flags,
-         .size = align64(size, 4096),
+   struct {
+      VIRTIO_WDDM_CreateAllocation create;
+      uint8_t extra_data[MAX_COMMAND_SIZE];
+   } alloc_priv = {
+      .create = {
+         .base.blob = {
+            .tag = VIRTIO_WDDM_ALLOCATE_BLOB_TAG,
+            .id = mem_id,
+            .mem = gpu->bo_blob_mem,
+            .flags = blob_flags,
+            .size = align64(size, 4096),
+         },
+         .modifier = DRM_FORMAT_MOD_INVALID,
       },
-      .modifier = DRM_FORMAT_MOD_INVALID,
    };
+   size_t alloc_priv_size = sizeof(alloc_priv.create);
+
+   const VkD3DDDICreateResourceMESA *d3d_create =
+      vk_find_struct_const(alloc_info, D3DDDI_CREATE_RESOURCE_MESA);
+   if (wddm_device_is_d3dddi(gpu->wddm) && d3d_create != NULL) {
+      if (d3d_create->ExtraDataSize > 0) {
+         memcpy(alloc_priv.extra_data, d3d_create->pExtraData,
+                d3d_create->ExtraDataSize);
+         alloc_priv_size += d3d_create->ExtraDataSize;
+      }
+   }
 
    const VkMemoryDedicatedAllocateInfo *dedicated =
       vk_find_struct_const(alloc_info, MEMORY_DEDICATED_ALLOCATE_INFO);
@@ -424,10 +451,10 @@ virtgpu_bo_create_from_device_memory(
                assert(result == VK_SUCCESS);
             }
 
-            alloc_priv.num_planes = 1;
-            alloc_priv.modifier = mod_props.drmFormatModifier;
+            alloc_priv.create.num_planes = 1;
+            alloc_priv.create.modifier = mod_props.drmFormatModifier;
 
-            alloc_priv.planes[0] = (VIRTIO_WDDM_PlaneLayout) {
+            alloc_priv.create.planes[0] = (VIRTIO_WDDM_PlaneLayout) {
                .offset = sub_res_layout.offset,
                .stride = sub_res_layout.rowPitch,
                .size = sub_res_layout.size,
@@ -441,7 +468,7 @@ virtgpu_bo_create_from_device_memory(
                    mod_props.drmFormatModifier);
          }
 
-         alloc_priv.base.blob.info = (VIRTIO_WDDM_BlobInfo) {
+         alloc_priv.create.base.blob.info = (VIRTIO_WDDM_BlobInfo) {
             .format = format,
             .width = img->base.vk.extent.width,
             .height = img->base.vk.extent.height,
@@ -449,16 +476,17 @@ virtgpu_bo_create_from_device_memory(
          };
 
          if (img->base.vk.usage & VK_IMAGE_USAGE_2_DEPTH_STENCIL_ATTACHMENT_BIT_KHR)
-            alloc_priv.base.blob.info.bind |= 1u << 0;
+            alloc_priv.create.base.blob.info.bind |= 1u << 0;
          if (img->base.vk.usage & VK_IMAGE_USAGE_2_COLOR_ATTACHMENT_BIT_KHR)
-            alloc_priv.base.blob.info.bind |= 1u << 1;
+            alloc_priv.create.base.blob.info.bind |= 1u << 1;
          if (img->base.vk.usage & VK_IMAGE_USAGE_2_SAMPLED_BIT_KHR)
-            alloc_priv.base.blob.info.bind |= 1u << 3;
+            alloc_priv.create.base.blob.info.bind |= 1u << 3;
       }
    }
 
    struct wddm_bo wbo = {};
-   NTSTATUS status = virtgpu_allocate_blob(gpu, &alloc_priv, sizeof(alloc_priv),
+   NTSTATUS status = virtgpu_allocate_blob(gpu, &alloc_priv.create,
+                                           alloc_priv_size, d3d_create,
                                            nt_shared, batch, &wbo);
    if (!NT_SUCCESS(status)) {
       vn_log(gpu->instance,
@@ -468,7 +496,7 @@ virtgpu_bo_create_from_device_memory(
       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
    }
 
-   size_t real_size = alloc_priv.base.blob.size;
+   size_t real_size = alloc_priv.create.base.blob.size;
 
    /* There's a single underlying bo mapping shared by the initial alloc here
     * and the later import of the same. The mapping size has to be initialized
@@ -492,7 +520,7 @@ virtgpu_bo_create_from_device_memory(
    *bo = (struct virtgpu_bo){
       .base = {
          .refcount = VN_REFCOUNT_INIT(1),
-         .res_id = alloc_priv.res_id,
+         .res_id = alloc_priv.create.res_id,
          .mmap_size = size,
       },
       .bo = wbo,
@@ -515,12 +543,27 @@ virtgpu_bo_create_from_handle(struct vn_renderer *renderer,
 {
    struct virtgpu *gpu = (struct virtgpu *)renderer;
    struct virtgpu_bo *bo = NULL;
+
    struct wddm_bo_open_info *open_info = NULL;
+   const VIRTIO_WDDM_CreateAllocation *alloc_priv = NULL;
+   struct wddm_bo wbo = {};
 
    mtx_lock(&gpu->win32_handle_import_mutex);
 
    NTSTATUS status;
-   if (is_kmt) {
+
+   const VkD3DDDIOpenResourceMESA *d3d_open =
+      vk_find_struct_const(alloc_info, D3DDDI_OPEN_RESOURCE_MESA);
+
+   if (wddm_device_is_d3dddi(gpu->wddm)) {
+      assert(d3d_open != NULL);
+
+      wbo.resource.d3d = (uintptr_t)d3d_open->hRTResource;
+      wbo.allocation = d3d_open->pOpenResource->pOpenAllocationInfo[0].hAllocation;
+
+      const VIRTIO_WDDM_ResourceInfo *res_info = d3d_open->pResourceInfo;
+      alloc_priv = &res_info->info;
+   } else if (is_kmt) {
       status = wddm_bo_open(gpu->wddm, (uint32_t)(uintptr_t)handle, &open_info);
       if (!NT_SUCCESS(status)) {
          vn_log(gpu->instance, "failed to open resource: 0x%lx", status);
@@ -535,8 +578,12 @@ virtgpu_bo_create_from_handle(struct vn_renderer *renderer,
       }
    }
 
-   VIRTIO_WDDM_CreateAllocation *alloc_priv = open_info->alloc_priv;
-   struct wddm_bo wbo = open_info->bo;
+   if (open_info) {
+      alloc_priv = open_info->alloc_priv;
+      wbo = open_info->bo;
+   }
+
+   assert(alloc_priv);
 
    if (!wbo.allocation)
       goto fail;
@@ -653,6 +700,12 @@ virtgpu_bo_export_handle(struct vn_renderer *renderer,
    struct virtgpu *gpu = (struct virtgpu *)renderer;
    struct virtgpu_bo *bo = (struct virtgpu_bo *)_bo;
    const bool shareable = bo->blob_flags & VIRTIO_WDDM_BLOB_FLAG_SHAREABLE;
+
+   if (wddm_device_is_d3dddi(gpu->wddm)) {
+      assert(is_kmt);
+      /* Special case for D3D DDI */
+      return (void *)(uintptr_t) bo->bo.allocation;
+   }
 
    if (!shareable)
       return NULL;
@@ -899,6 +952,7 @@ virtgpu_shmem_create(struct vn_renderer *renderer, size_t size)
    struct wddm_bo wbo = {};
    NTSTATUS status = virtgpu_allocate_blob(gpu, &alloc_priv,
                                            sizeof(alloc_priv),
+                                           NULL /* d3d_create */,
                                            false /* nt_shared */,
                                            NULL /* batch */,
                                            &wbo);
@@ -1266,6 +1320,13 @@ virtgpu_init_params(struct virtgpu *gpu)
 static VkResult
 virtgpu_open(struct virtgpu *gpu)
 {
+   const VkD3DDDICallbacksMESA *callbacks = gpu->instance->base.vk.d3dddi;
+   if (callbacks != NULL) {
+      assert(callbacks->sType == VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA);
+      gpu->wddm = wddm_open_device_d3dddi(callbacks);
+      return gpu->wddm ? VK_SUCCESS :VK_ERROR_INITIALIZATION_FAILED;
+   }
+
    gpu->wddm = wddm_open_device_by_pci_id(VIRTGPU_PCI_VENDOR_ID,
                                           VIRTGPU_PCI_DEVICE_ID);
    if (gpu->wddm == NULL) {
@@ -1339,7 +1400,17 @@ virtgpu_init_renderer_info(struct virtgpu *gpu)
    info->max_timeline_count = gpu->max_timeline_count;
 
    info->has_guest_vram = false;
-   info->has_keyed_mutex = true;
+
+
+   if (wddm_device_is_d3dddi(gpu->wddm)) {
+       /* D3D runtime will insert waits for IDXGIKeyedMutex_AcquireSync or
+       * ID3D11DeviceContext4_Wait, so we need to roundtrip */
+      info->needs_implicit_queue_sync = true;
+      info->has_keyed_mutex = false;
+   } else {
+      info->needs_implicit_queue_sync = false;
+      info->has_keyed_mutex = true;
+   }
 
    struct wddm_luid luid = wddm_device_get_luid(gpu->wddm);
    STATIC_ASSERT(sizeof(luid) == VK_LUID_SIZE);

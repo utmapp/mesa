@@ -1340,7 +1340,7 @@ vn_queue_submit(struct vn_queue_submission *submit)
       return vn_error(dev->instance, result);
 
 #if DETECT_OS_WINDOWS
-   bool roundtrip = false;
+   bool roundtrip = dev->renderer->info.needs_implicit_queue_sync;
 
    const VkWin32KeyedMutexAcquireReleaseInfoKHR *keyed_mutex_info =
       vn_get_keyed_mutex(submit);

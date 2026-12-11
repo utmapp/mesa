@@ -72,6 +72,7 @@ struct vn_renderer_info {
    bool has_guest_vram;
 
 #if DETECT_OS_WINDOWS
+   bool needs_implicit_queue_sync;
    bool has_keyed_mutex;
 #endif
 
