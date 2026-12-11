@@ -220,10 +220,17 @@ vn_renderer_create_virtgpu(struct vn_instance *instance,
                            struct vn_renderer **renderer);
 #endif
 
+#if DETECT_OS_WINDOWS
+VkResult
+vn_renderer_create_virtgpu_win32(struct vn_instance *instance,
+                                 const VkAllocationCallbacks *alloc,
+                                 struct vn_renderer **renderer);
+#else
 VkResult
 vn_renderer_create_vtest(struct vn_instance *instance,
                          const VkAllocationCallbacks *alloc,
                          struct vn_renderer **renderer);
+#endif
 
 static inline VkResult
 vn_renderer_create(struct vn_instance *instance,
@@ -242,6 +249,8 @@ vn_renderer_create(struct vn_instance *instance,
          result = vn_renderer_create_vtest(instance, alloc, renderer);
    }
    return result;
+#elif DETECT_OS_WINDOWS
+   return vn_renderer_create_virtgpu_win32(instance, alloc, renderer);
 #else
    return vn_renderer_create_vtest(instance, alloc, renderer);
 #endif

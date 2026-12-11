@@ -133,6 +133,8 @@ vn_link_args = [
 
 vn_libs = []
 
+vn_kwargs = {}
+
 if not with_platform_windows
   libvn_files += files('vn_renderer_vtest.c')
 endif
@@ -146,8 +148,7 @@ if system_has_kms_drm
 endif
 
 if with_platform_wayland or with_platform_x11 or \
-   (system_has_kms_drm and not with_platform_android) or \
-   with_platform_windows
+   (system_has_kms_drm and not with_platform_android)
   libvn_files += files('vn_wsi.c')
   vn_c_args += '-DVN_USE_WSI_PLATFORM'
 endif
@@ -165,6 +166,16 @@ if with_platform_android
   vn_deps += [dep_android, idep_u_gralloc]
 endif
 
+if with_platform_windows
+  libvn_files += files('vn_renderer_virtgpu_win32.c')
+  vn_incs += inc_winddk
+  vn_deps += idep_wddm
+  vn_kwargs = {
+    'vs_module_defs': vulkan_api_def,
+    'name_prefix': '',
+  }
+endif
+
 libvulkan_virtio = shared_library(
   'vulkan_virtio',
   [libvn_files, vn_entrypoints, vn_drirc, sha1_h],
@@ -175,5 +186,6 @@ libvulkan_virtio = shared_library(
   link_args : vn_link_args,
   link_depends : vulkan_icd_link_depends,
   gnu_symbol_visibility : 'hidden',
+  kwargs: vn_kwargs,
   install : true,
 )
