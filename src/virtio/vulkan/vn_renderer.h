@@ -7,6 +7,7 @@
 #define VN_RENDERER_H
 
 #include "vn_common.h"
+#include "vn_image.h"
 
 struct vn_renderer_shmem {
    struct vn_refcount refcount;
@@ -147,16 +148,37 @@ struct vn_renderer_bo_ops {
       const VkMemoryAllocateInfo *alloc_info,
       struct vn_renderer_bo **out_bo);
 
+#if DETECT_OS_WINDOWS
+   VkResult (*create_from_handle)(struct vn_renderer *renderer,
+                                  VkDeviceSize size,
+                                  bool is_kmt,
+                                  void *handle,
+                                  VkMemoryPropertyFlags flags,
+                                  const VkMemoryAllocateInfo *alloc_info,
+                                  struct vn_renderer_bo **out_bo);
+   VkResult (*query_info)(
+      struct vn_renderer *renderer,
+      struct vn_renderer_bo *bo,
+      VkImageDrmFormatModifierExplicitCreateInfoEXT *out_mod,
+      VkSubresourceLayout out_layouts[VN_MAX_PLANES]);
+#else
    VkResult (*create_from_dma_buf)(struct vn_renderer *renderer,
                                    VkDeviceSize size,
                                    int fd,
                                    VkMemoryPropertyFlags flags,
                                    struct vn_renderer_bo **out_bo);
+#endif
 
    bool (*destroy)(struct vn_renderer *renderer, struct vn_renderer_bo *bo);
 
+#if DETECT_OS_WINDOWS
+   void *(*export_handle)(struct vn_renderer *renderer,
+                          struct vn_renderer_bo *bo,
+                          bool is_kmt);
+#else
    int (*export_dma_buf)(struct vn_renderer *renderer,
                          struct vn_renderer_bo *bo);
+#endif
 
    int (*export_sync_file)(struct vn_renderer *renderer,
                            struct vn_renderer_bo *bo);
@@ -338,6 +360,40 @@ vn_renderer_bo_create_from_device_memory(
    return VK_SUCCESS;
 }
 
+#if DETECT_OS_WINDOWS
+static inline VkResult
+vn_renderer_bo_create_from_handle(struct vn_renderer *renderer,
+                                  VkDeviceSize size,
+                                  bool is_kmt,
+                                  void *handle,
+                                  VkMemoryPropertyFlags flags,
+                                  const VkMemoryAllocateInfo *alloc_info,
+                                  struct vn_renderer_bo **out_bo)
+{
+   struct vn_renderer_bo *bo;
+   VkResult result = renderer->bo_ops.create_from_handle(
+      renderer, size, is_kmt, handle, flags, alloc_info, &bo);
+   if (result != VK_SUCCESS)
+      return result;
+
+   assert(vn_refcount_is_valid(&bo->refcount));
+   assert(bo->res_id);
+   assert(!bo->mmap_size || bo->mmap_size >= size);
+
+   *out_bo = bo;
+   return VK_SUCCESS;
+}
+
+static inline VkResult
+vn_renderer_bo_query_info(
+   struct vn_renderer *renderer,
+   struct vn_renderer_bo *bo,
+   VkImageDrmFormatModifierExplicitCreateInfoEXT *out_mod,
+   VkSubresourceLayout out_layouts[VN_MAX_PLANES])
+{
+   return renderer->bo_ops.query_info(renderer, bo, out_mod, out_layouts);
+}
+#else
 static inline VkResult
 vn_renderer_bo_create_from_dma_buf(struct vn_renderer *renderer,
                                    VkDeviceSize size,
@@ -358,6 +414,7 @@ vn_renderer_bo_create_from_dma_buf(struct vn_renderer *renderer,
    *out_bo = bo;
    return VK_SUCCESS;
 }
+#endif
 
 static inline struct vn_renderer_bo *
 vn_renderer_bo_ref(struct vn_renderer *renderer, struct vn_renderer_bo *bo)
@@ -374,12 +431,22 @@ vn_renderer_bo_unref(struct vn_renderer *renderer, struct vn_renderer_bo *bo)
    return false;
 }
 
+#if DETECT_OS_WINDOWS
+static inline void *
+vn_renderer_bo_export_handle(struct vn_renderer *renderer,
+                             struct vn_renderer_bo *bo,
+                             bool is_kmt)
+{
+   return renderer->bo_ops.export_handle(renderer, bo, is_kmt);
+}
+#else
 static inline int
 vn_renderer_bo_export_dma_buf(struct vn_renderer *renderer,
                               struct vn_renderer_bo *bo)
 {
    return renderer->bo_ops.export_dma_buf(renderer, bo);
 }
+#endif
 
 static inline int
 vn_renderer_bo_export_sync_file(struct vn_renderer *renderer,

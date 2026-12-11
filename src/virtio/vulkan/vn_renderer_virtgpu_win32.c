@@ -42,6 +42,7 @@ struct virtgpu_bo {
    struct vn_renderer_bo base;
    struct wddm_bo bo;
    uint32_t blob_flags; /* 3d resource if 0 */
+   bool external;
 };
 
 struct virtgpu_sync {
@@ -83,6 +84,8 @@ struct virtgpu {
     */
    struct util_sparse_array shmem_array;
    struct util_sparse_array bo_array;
+
+   mtx_t win32_handle_import_mutex;
 
    struct vn_renderer_shmem_cache shmem_cache;
 };
@@ -291,6 +294,48 @@ virtgpu_bo_blob_flags(struct virtgpu *gpu,
    return blob_flags;
 }
 
+static uint32_t
+virtgpu_format_from_vk(VkFormat format)
+{
+   /* TODO: handle SNORM/USCALED/SSCALED/UINT/SINT/SRGB */
+   switch (format) {
+   case VK_FORMAT_B8G8R8A8_UNORM:
+      return 1; /* VIRGL_FORMAT_B8G8R8A8_UNORM */
+   case VK_FORMAT_R8G8B8_UNORM:
+      return 66; /* VIRGL_FORMAT_R8G8B8_UNORM */
+   case VK_FORMAT_R8G8B8A8_UNORM:
+      return 67; /* VIRGL_FORMAT_R8G8B8A8_UNORM */
+   case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+      return 121; /* VIRGL_FORMAT_A8B8G8R8_UNORM */
+   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+      return 8; /* VIRGL_FORMAT_R10G10B10A2_UNORM */
+   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+      return 131; /* VIRGL_FORMAT_B10G10R10A2_UNORM */
+   case VK_FORMAT_R8_UNORM:
+      return 64; /* VIRGL_FORMAT_R8_UNORM */
+   case VK_FORMAT_A8_UNORM:
+      return 10; /* VIRGL_FORMAT_A8_UNORM */
+   default:
+      return 0;
+   }
+}
+
+static VkFormat
+vk_format_from_virtgpu(uint32_t format)
+{
+   switch (format) {
+   case 1:   return VK_FORMAT_B8G8R8A8_UNORM;
+   case 66:  return VK_FORMAT_R8G8B8_UNORM;
+   case 67:  return VK_FORMAT_R8G8B8A8_UNORM;
+   case 121: return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+   case 8:   return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   case 131: return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+   case 64:  return VK_FORMAT_R8_UNORM;
+   case 10:  return VK_FORMAT_A8_UNORM;
+   default:  return VK_FORMAT_UNDEFINED;
+   }
+}
+
 static VkResult
 virtgpu_bo_create_from_device_memory(
    struct vn_renderer *renderer,
@@ -322,6 +367,77 @@ virtgpu_bo_create_from_device_memory(
       },
       .modifier = DRM_FORMAT_MOD_INVALID,
    };
+
+   const VkMemoryDedicatedAllocateInfo *dedicated =
+      vk_find_struct_const(alloc_info, MEMORY_DEDICATED_ALLOCATE_INFO);
+   if (dedicated != NULL) {
+      struct vn_image *img = vn_image_from_handle(dedicated->image);
+
+      const bool is_image_2d = img->base.vk.image_type == VK_IMAGE_TYPE_2D;
+      const bool is_linear = img->base.vk.tiling == VK_IMAGE_TILING_LINEAR;
+      const bool has_mod =
+         img->base.vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+
+      uint32_t format = virtgpu_format_from_vk(img->base.vk.format);
+
+      if (is_image_2d && format != 0) {
+         if (is_linear || has_mod) {
+            VkImageSubresource sub_res = {
+               .aspectMask = is_linear ? VK_IMAGE_ASPECT_COLOR_BIT
+                                       : VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT,
+            };
+            VkSubresourceLayout sub_res_layout = { 0 };
+            vn_GetImageSubresourceLayout(device, dedicated->image, &sub_res,
+                                         &sub_res_layout);
+
+            VkImageDrmFormatModifierPropertiesEXT mod_props = {
+               .sType =
+                  VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+               .drmFormatModifier = DRM_FORMAT_MOD_INVALID,
+            };
+
+            if (img->base.vk.tiling == VK_IMAGE_TILING_LINEAR) {
+               mod_props.drmFormatModifier = 0;
+            } else if (img->base.vk.tiling ==
+                       VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
+               ASSERTED VkResult result =
+                  vn_GetImageDrmFormatModifierPropertiesEXT(
+                     device, dedicated->image, &mod_props);
+               assert(result == VK_SUCCESS);
+            }
+
+            alloc_priv.num_planes = 1;
+            alloc_priv.modifier = mod_props.drmFormatModifier;
+
+            alloc_priv.planes[0] = (VIRTIO_WDDM_PlaneLayout) {
+               .offset = sub_res_layout.offset,
+               .stride = sub_res_layout.rowPitch,
+               .size = sub_res_layout.size,
+            };
+
+            vn_log(gpu->instance,
+                   "BLOB INFO: type=%u, flags=%u, size=%zu, "
+                   "id=%" PRIu64 ", format=%u, w=%u, h=%u, mod=0x%016llx",
+                   gpu->bo_blob_mem, blob_flags, size, mem_id, format,
+                   img->base.vk.extent.width, img->base.vk.extent.height,
+                   mod_props.drmFormatModifier);
+         }
+
+         alloc_priv.base.blob.info = (VIRTIO_WDDM_BlobInfo) {
+            .format = format,
+            .width = img->base.vk.extent.width,
+            .height = img->base.vk.extent.height,
+            .bind = (1u << 20), /* VIRGL_BIND_SHARED */
+         };
+
+         if (img->base.vk.usage & VK_IMAGE_USAGE_2_DEPTH_STENCIL_ATTACHMENT_BIT_KHR)
+            alloc_priv.base.blob.info.bind |= 1u << 0;
+         if (img->base.vk.usage & VK_IMAGE_USAGE_2_COLOR_ATTACHMENT_BIT_KHR)
+            alloc_priv.base.blob.info.bind |= 1u << 1;
+         if (img->base.vk.usage & VK_IMAGE_USAGE_2_SAMPLED_BIT_KHR)
+            alloc_priv.base.blob.info.bind |= 1u << 3;
+      }
+   }
 
    struct wddm_bo wbo = {};
    NTSTATUS status = virtgpu_allocate_blob(gpu, &alloc_priv, sizeof(alloc_priv),
@@ -366,6 +482,215 @@ virtgpu_bo_create_from_device_memory(
    };
 
    *out_bo = &bo->base;
+
+   return VK_SUCCESS;
+}
+
+static VkResult
+virtgpu_bo_create_from_handle(struct vn_renderer *renderer,
+                              VkDeviceSize size,
+                              bool is_kmt,
+                              void *handle,
+                              VkMemoryPropertyFlags flags,
+                              const VkMemoryAllocateInfo *alloc_info,
+                              struct vn_renderer_bo **out_bo)
+{
+   struct virtgpu *gpu = (struct virtgpu *)renderer;
+   struct virtgpu_bo *bo = NULL;
+   struct wddm_bo_open_info *open_info = NULL;
+
+   mtx_lock(&gpu->win32_handle_import_mutex);
+
+   NTSTATUS status;
+   if (is_kmt) {
+      status = wddm_bo_open(gpu->wddm, (uint32_t)(uintptr_t)handle, &open_info);
+      if (!NT_SUCCESS(status)) {
+         vn_log(gpu->instance, "failed to open resource: 0x%lx", status);
+         goto fail;
+      }
+   } else {
+      status = wddm_bo_open_nt_handle(gpu->wddm, (uintptr_t)handle, &open_info);
+      if (!NT_SUCCESS(status)) {
+         vn_log(gpu->instance, "failed to open resource from nt handle: 0x%lx",
+                status);
+         goto fail;
+      }
+   }
+
+   VIRTIO_WDDM_CreateAllocation *alloc_priv = open_info->alloc_priv;
+   struct wddm_bo wbo = open_info->bo;
+
+   if (!wbo.allocation)
+      goto fail;
+
+   uint64_t paging_fence_value = 0;
+   status = wddm_make_resident(gpu->wddm, &gpu->paging, &wbo,
+                               &paging_fence_value);
+   if (status == STATUS_PENDING) {
+      status = wddm_wait_syncs_from_cpu(gpu->wddm, 1,
+         &gpu->paging.paging_fence.handle, &paging_fence_value, false, 0);
+   }
+   if (!NT_SUCCESS(status)) {
+      /* Not fatal; the allocation may still be usable */
+      vn_log(gpu->instance,
+             "failed to make opened resource resident: 0x%lx", status);
+   }
+
+   bo = util_sparse_array_get(&gpu->bo_array, wbo.allocation);
+
+   /* Upon import, blob_flags is not passed to the kernel and is only for
+    * internal use. Set it to what works best for us.
+    * - blob mem: SHAREABLE + conditional MAPPABLE per VkMemoryPropertyFlags
+    * - classic 3d: SHAREABLE only for export and to fail the map
+    */
+   VIRTIO_WDDM_BlobFlag blob_flags = VIRTIO_WDDM_BLOB_FLAG_SHAREABLE;
+   size_t mmap_size = 0;
+   if (alloc_priv->base.tag == VIRTIO_WDDM_ALLOCATE_BLOB_TAG) {
+      /* must be VIRTIO_WDDM_BLOB_MEM_HOST3D */
+      if (alloc_priv->base.blob.mem != gpu->bo_blob_mem) {
+         vn_log(gpu->instance,
+                "NT/KMT handle import failed: info.blob_mem(%u) != "
+                "gpu->bo_blob_mem(%u)",
+                alloc_priv->base.blob.mem, gpu->bo_blob_mem);
+         goto fail;
+      }
+
+      blob_flags |= virtgpu_bo_blob_flags(gpu, flags, 0);
+
+      if (blob_flags & VIRTIO_WDDM_BLOB_FLAG_MAPPABLE) {
+         if (alloc_priv->base.blob.size < size) {
+            /* If queried blob size is smaller than requested allocation size,
+             * we drop the mappable flag to defer the mapping failure till the
+             * app attempts to map the imported memory. */
+            blob_flags &= ~VIRTIO_WDDM_BLOB_FLAG_MAPPABLE;
+         } else {
+            /* The app can do multiple imports with different sizes for
+             * suballocation. On the initial import the mapping size has to be
+             * initialized with the real size of the backing blob resource. */
+            mmap_size = alloc_priv->base.blob.size;
+         }
+      }
+   } else {
+      assert(alloc_priv->base.tag == VIRTIO_WDDM_ALLOCATE_3D_TAG);
+   }
+
+   /* we check bo->bo.allocation instead of refcount because refcount might
+    * only be memset to 0 and is not considered initialized in theory */
+   if (bo->bo.allocation == wbo.allocation) {
+      if (bo->base.mmap_size < mmap_size) {
+         vn_log(gpu->instance,
+                "NT/KMT handle import failed: bo->base.mmap_size(%zu) < "
+                "mmap_size(%zu)",
+                bo->base.mmap_size, mmap_size);
+         goto fail;
+      }
+      if (blob_flags & ~bo->blob_flags) {
+         vn_log(gpu->instance,
+                "NT/KMT handle import failed: blob_flags(%u) & "
+                "~bo->blob_flags(%u)",
+                blob_flags, bo->blob_flags);
+         goto fail;
+      }
+
+      /* we can't use vn_renderer_bo_ref as the refcount may drop to 0
+       * temporarily before virtgpu_bo_destroy grabs the lock */
+      vn_refcount_fetch_add_relaxed(&bo->base.refcount, 1);
+   } else {
+      *bo = (struct virtgpu_bo){
+         .base = {
+            .refcount = VN_REFCOUNT_INIT(1),
+            .res_id = alloc_priv->res_id,
+            .mmap_size = mmap_size,
+         },
+         .bo = wbo,
+         .blob_flags = blob_flags,
+         .external = true,
+      };
+   }
+
+   if (open_info)
+      free(open_info);
+
+   mtx_unlock(&gpu->win32_handle_import_mutex);
+
+   *out_bo = &bo->base;
+
+   return VK_SUCCESS;
+
+fail:
+   if (open_info) {
+      struct wddm_bo tmp = open_info->bo;
+      free(open_info);
+      wddm_destroy_bo(gpu->wddm, &tmp);
+   }
+   mtx_unlock(&gpu->win32_handle_import_mutex);
+   return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+}
+
+static void *
+virtgpu_bo_export_handle(struct vn_renderer *renderer,
+                         struct vn_renderer_bo *_bo,
+                         bool is_kmt)
+{
+   struct virtgpu *gpu = (struct virtgpu *)renderer;
+   struct virtgpu_bo *bo = (struct virtgpu_bo *)_bo;
+   const bool shareable = bo->blob_flags & VIRTIO_WDDM_BLOB_FLAG_SHAREABLE;
+
+   if (!shareable)
+      return NULL;
+
+   if (is_kmt)
+      return (void *)(uintptr_t)bo->bo.resource.kmt.global;
+
+   uintptr_t nt_handle = 0;
+   NTSTATUS status = wddm_share_objects(gpu->wddm, SHARED_ALLOCATION_ALL_ACCESS,
+                                        1, &bo->bo.resource.kmt.local,
+                                        &nt_handle);
+   if (!NT_SUCCESS(status)) {
+      vn_log(gpu->instance, "failed to share bo: 0x%lx", status);
+      return NULL;
+   }
+   return (void *)nt_handle;
+}
+
+static VkResult
+virtgpu_bo_query_info(struct vn_renderer *renderer,
+                      struct vn_renderer_bo *bo_,
+                      VkImageDrmFormatModifierExplicitCreateInfoEXT *out_mod,
+                      VkSubresourceLayout out_layouts[VN_MAX_PLANES])
+{
+   struct virtgpu *gpu = (struct virtgpu *)renderer;
+   struct virtgpu_bo *bo = (struct virtgpu_bo *)bo_;
+
+   VIRTIO_WDDM_ResourceInfo escape_priv = {
+      .tag = VIRTIO_WDDM_ESCAPE_RESOURCE_INFO_TAG,
+      .handle = bo->bo.allocation,
+      .info = {
+         .modifier = DRM_FORMAT_MOD_INVALID,
+      },
+   };
+
+   NTSTATUS status =
+      wddm_escape(gpu->wddm, NULL, &escape_priv, sizeof(escape_priv));
+   if (!NT_SUCCESS(status)) {
+      vn_log(gpu->instance, "Resource info query failed: 0x%lx", status);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   *out_mod = (VkImageDrmFormatModifierExplicitCreateInfoEXT){
+      .sType =
+         VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+      .drmFormatModifier = escape_priv.info.modifier,
+      .drmFormatModifierPlaneCount = escape_priv.info.num_planes,
+      .pPlaneLayouts = out_layouts,
+   };
+
+   for (size_t i = 0; i < escape_priv.info.num_planes; i++) {
+      out_layouts[i] = (VkSubresourceLayout) {
+         .offset = escape_priv.info.planes[i].offset,
+         .rowPitch = escape_priv.info.planes[i].stride,
+      };
+   }
 
    return VK_SUCCESS;
 }
@@ -416,12 +741,25 @@ virtgpu_bo_destroy(struct vn_renderer *renderer, struct vn_renderer_bo *_bo)
    struct virtgpu *gpu = (struct virtgpu *)renderer;
    struct virtgpu_bo *bo = (struct virtgpu_bo *)_bo;
 
+   mtx_lock(&gpu->win32_handle_import_mutex);
+
+   /* Check the refcount again after the import lock is grabbed.  Yes, we use
+    * the double-checked locking anti-pattern. bo->bo.allocation can be zero if
+    * another thread has imported and unref to destroy the bo first before the
+    * bo_destroy wakes up on this thread.
+    */
+   if (vn_refcount_is_valid(&bo->base.refcount) || !bo->bo.allocation) {
+      mtx_unlock(&gpu->win32_handle_import_mutex);
+      return false;
+   }
+
    if (bo->base.mmap_ptr) {
       virtgpu_blob_unmap(gpu, bo->bo.allocation, bo->base.mmap_ptr);
       bo->base.mmap_ptr = NULL;
    }
 
    struct wddm_bo wbo = bo->bo;
+
    /* memset the bo to 0 to indicate that the bo is invalid. Must be set
     * before closing kmt handle. Otherwise the same kmt handle can be reused
     * by another newly created bo and unexpectedly gotten zero'ed out the
@@ -429,7 +767,11 @@ virtgpu_bo_destroy(struct vn_renderer *renderer, struct vn_renderer_bo *_bo)
     */
    memset(bo, 0, sizeof(*bo));
 
-   wddm_destroy_bo(gpu->wddm, &wbo);
+   if (!bo->external) {
+      wddm_destroy_bo(gpu->wddm, &wbo);
+   }
+
+   mtx_unlock(&gpu->win32_handle_import_mutex);
 
    return true;
 }
@@ -872,7 +1214,7 @@ virtgpu_init_renderer_info(struct virtgpu *gpu)
       .pciFunction = gpu->pci_bus_info.func,
    };
 
-   info->has_dma_buf_import = false;
+   info->has_dma_buf_import = true;
    info->has_external_sync = false;
    info->has_timeline_sync = !VN_PERF(NO_TIMELINE_SYNC);
    info->has_implicit_fencing = false;
@@ -915,6 +1257,7 @@ virtgpu_destroy(struct vn_renderer *renderer,
 
    vn_renderer_shmem_cache_fini(&gpu->shmem_cache);
    mtx_destroy(&gpu->hwq_submit_lock);
+   mtx_destroy(&gpu->win32_handle_import_mutex);
 
    if (gpu->wddm) {
       if (gpu->hw_queue.kmt || gpu->hw_queue.d3d)
@@ -940,6 +1283,7 @@ virtgpu_init(struct virtgpu *gpu)
    util_sparse_array_init(&gpu->bo_array, sizeof(struct virtgpu_bo), 1024);
 
    mtx_init(&gpu->hwq_submit_lock, mtx_plain);
+   mtx_init(&gpu->win32_handle_import_mutex, mtx_plain);
 
    VkResult result = virtgpu_open(gpu);
    if (result == VK_SUCCESS)
@@ -967,6 +1311,9 @@ virtgpu_init(struct virtgpu *gpu)
 
    gpu->base.bo_ops.create_from_device_memory =
       virtgpu_bo_create_from_device_memory;
+   gpu->base.bo_ops.create_from_handle = virtgpu_bo_create_from_handle;
+   gpu->base.bo_ops.query_info = virtgpu_bo_query_info;
+   gpu->base.bo_ops.export_handle = virtgpu_bo_export_handle;
    gpu->base.bo_ops.destroy = virtgpu_bo_destroy;
    gpu->base.bo_ops.export_sync_file =
       vn_renderer_bo_export_sync_file_internal;
