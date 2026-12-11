@@ -10,6 +10,10 @@ if with_platform_android
 subdir('u_gralloc')
 endif
 
+if with_platform_windows
+subdir('wddm')
+endif
+
 subdir('blake3')
 
 files_mesa_util = files(
