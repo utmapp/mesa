@@ -93,6 +93,11 @@ struct vk_instance {
    /** VkInstanceCreateInfo::pApplicationInfo */
    struct vk_app_info app_info;
 
+#ifdef _WIN32
+   /** VkD3DDDICallbacksMESA from VkInstanceCreateInfo::pNext chain */
+   void *d3dddi;
+#endif
+
    /** Table of all supported instance extensions
     *
     * This is the static const struct passed by the driver as the

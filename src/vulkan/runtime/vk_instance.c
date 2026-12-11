@@ -38,7 +38,9 @@
 #include "compiler/glsl_types.h"
 #endif
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include "vk_internal_d3dddi_ext.h"
+#else
 #include "dlfcn.h"
 #endif
 
@@ -93,6 +95,13 @@ vk_instance_init(struct vk_instance *instance,
                       &instance->debug_utils.instance_callbacks);
       }
    }
+
+#ifdef _WIN32
+   /* If non-null, ICD should use these to comminucate with the KMD as this
+    * VkInstance is used in DirectX user-mode driver */
+   instance->d3dddi = (void *)
+      vk_find_struct_const(pCreateInfo->pNext, D3DDDI_CALLBACKS_MESA);
+#endif
 
    uint32_t instance_version = VK_API_VERSION_1_0;
    if (dispatch_table->EnumerateInstanceVersion)
