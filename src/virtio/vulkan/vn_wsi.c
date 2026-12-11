@@ -28,6 +28,7 @@
 #include "vn_instance.h"
 #include "vn_physical_device.h"
 #include "vn_queue.h"
+#include "vn_sync.h"
 
 #ifndef DRM_FORMAT_MOD_LINEAR
 #define DRM_FORMAT_MOD_LINEAR 0
@@ -518,7 +519,7 @@ vn_wsi_sync_wait(struct vn_device *dev, int fd)
       vn_wsi_chains_unlock(dev, queue->async_present.info, /*all=*/false);
    }
 
-   sync_wait(fd, -1);
+   vn_sync_wait(fd, -1);
 
    if (queue) {
       vn_wsi_chains_lock(dev, queue->async_present.info, /*all=*/false);
