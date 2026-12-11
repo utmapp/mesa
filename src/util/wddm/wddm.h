@@ -94,9 +94,11 @@ struct wddm_bo_open_info {
 
 struct wddm_device *wddm_open_device_by_luid(const struct wddm_luid *luid);
 struct wddm_device *wddm_open_device_by_pci_id(uint16_t vendor_id, uint16_t device_id);
+struct wddm_device *wddm_open_device_d3dddi(const void *d3dddi);
 
 void wddm_close_device(struct wddm_device *device);
 
+bool wddm_device_is_d3dddi(const struct wddm_device *device);
 uintptr_t wddm_device_get_adapter_handle(const struct wddm_device *device);
 uintptr_t wddm_device_get_device_handle(const struct wddm_device *device);
 struct wddm_luid wddm_device_get_luid(const struct wddm_device *device);
