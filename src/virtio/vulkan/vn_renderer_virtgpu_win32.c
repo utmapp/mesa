@@ -189,7 +189,7 @@ virtgpu_sync_create(struct vn_renderer *renderer,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
 
    /* TODO: shared-ness should be a parameter */
-   NTSTATUS status = wddm_create_sync(gpu->wddm, initial_val, false, &sync->sync);
+   NTSTATUS status = wddm_create_sync(gpu->wddm, initial_val, true, &sync->sync);
    if (!NT_SUCCESS(status)) {
       vn_log(gpu->instance, "failed to create monitored fence: 0x%lx", status);
       free(sync);
@@ -215,6 +215,24 @@ virtgpu_sync_destroy(struct vn_renderer *renderer,
       vn_log(gpu->instance, "failed to destroy monitored fence: 0x%lx", status);
 
    free(sync);
+}
+
+static void *
+virtgpu_sync_export_handle(struct vn_renderer *renderer,
+                           struct vn_renderer_sync *_sync)
+{
+   struct virtgpu *gpu = (struct virtgpu *)renderer;
+   struct virtgpu_sync *sync = (struct virtgpu_sync *)_sync;
+
+   uintptr_t nt_handle = 0;
+   NTSTATUS status =
+      wddm_share_objects(gpu->wddm, D3DDDI_SYNC_OBJECT_ALL_ACCESS, 1,
+                         &sync->sync.handle, &nt_handle);
+   if (!NT_SUCCESS(status)) {
+      vn_log(gpu->instance, "failed to share syncobj: 0x%lx", status);
+      return NULL;
+   }
+   return (void *)nt_handle;
 }
 
 static VkResult
@@ -1215,7 +1233,7 @@ virtgpu_init_renderer_info(struct virtgpu *gpu)
    };
 
    info->has_dma_buf_import = true;
-   info->has_external_sync = false;
+   info->has_external_sync = true;
    info->has_timeline_sync = !VN_PERF(NO_TIMELINE_SYNC);
    info->has_implicit_fencing = false;
 
@@ -1323,6 +1341,7 @@ virtgpu_init(struct virtgpu *gpu)
 
    gpu->base.sync_ops.create = virtgpu_sync_create;
    gpu->base.sync_ops.destroy = virtgpu_sync_destroy;
+   gpu->base.sync_ops.export_handle = virtgpu_sync_export_handle;
    gpu->base.sync_ops.reset = virtgpu_sync_reset;
    gpu->base.sync_ops.read = virtgpu_sync_read;
    gpu->base.sync_ops.write = virtgpu_sync_write;

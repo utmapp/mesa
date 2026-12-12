@@ -521,6 +521,9 @@ vn_queue_submission_count_semaphore(struct vn_queue_submission *submit)
       bool sig_timeline;
    } fix = { 0 };
 
+   if (!submit->submit_batch)
+      return;
+
    const uint32_t wait_count = vn_get_wait_semaphore_count(submit);
    for (uint32_t i = 0; i < wait_count; i++) {
       VkSemaphore sem_handle = vn_get_wait_semaphore(submit, i);
@@ -544,7 +547,14 @@ vn_queue_submission_count_semaphore(struct vn_queue_submission *submit)
 
          if (sem->payload->type == VN_SYNC_TYPE_TIMELINE_SYNC) {
             submit->fix.sync_sem = true;
+#if DETECT_OS_WINDOWS
+            /* For each timeline semaphore we need to signal this queue's sync
+             * and the CPU sync
+             */
+            submit->sync_count += 2;
+#else
             submit->sync_count++;
+#endif
          }
       }
    }
@@ -1042,6 +1052,10 @@ vn_queue_submission_init_syncs(struct vn_queue_submission *submit)
    VK_FROM_HANDLE(vn_queue, queue, submit->queue_handle);
    uint32_t sync_index = 0;
 
+#if DETECT_OS_WINDOWS
+   struct vn_device *dev = vn_device_from_vk(queue->base.vk.base.device);
+#endif
+
    const uint32_t sig_count = vn_get_signal_semaphore_count(submit);
    for (uint32_t i = 0; i < sig_count; i++) {
       VkSemaphore sem_handle = vn_get_signal_semaphore(submit, i);
@@ -1054,6 +1068,20 @@ vn_queue_submission_init_syncs(struct vn_queue_submission *submit)
          const uint64_t sync_val = vn_get_signal_semaphore_counter(submit, i);
          submit->temp.syncs[sync_index] = sem->payload->syncs[queue->index];
          submit->temp.sync_vals[sync_index++] = sync_val;
+#if DETECT_OS_WINDOWS
+         /* vn_GetSemaphoreWin32HandleKHR will export "CPU sync" for what
+          * essentially is a WSI in_fence. More specifically, this sync should
+          * be waited in the present context which can be achieved by the
+          * the call to D3DKMTWaitForSynchronizationObjectFromGpu before
+          * D3DKMTPresent (or the D3DDDI equivalents).
+          *
+          * NOTE: neither import nor external guest-side signalling of
+          * the exported sync are handled right now.
+          */
+         submit->temp.syncs[sync_index] =
+            sem->payload->syncs[dev->queue_count];
+         submit->temp.sync_vals[sync_index++] = sync_val;
+#endif
       }
    }
 

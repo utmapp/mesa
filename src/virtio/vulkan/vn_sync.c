@@ -465,6 +465,42 @@ vn_CreateSemaphore(VkDevice device,
    }
 
    VkSemaphore sem_handle = vn_semaphore_to_handle(sem);
+
+#if DETECT_OS_WINDOWS
+   /* Drop VkExportSemaphoreCreateInfo as it may contain unsupported handle
+    * types.
+    * TODO: do we need exportable host semaphores?
+    */
+   VkSemaphoreCreateInfo local_create_info;
+   VkSemaphoreTypeCreateInfo local_type_info;
+
+   if (export_info) {
+      local_create_info = *pCreateInfo;
+      local_create_info.pNext = NULL;
+      pCreateInfo = &local_create_info;
+
+      if (type_info) {
+         local_type_info = *type_info;
+         local_type_info.pNext = NULL;
+         __vk_append_struct(&local_create_info, &local_type_info);
+      }
+
+      /* If semaphore is exported, we need to create it synchronously to avoid
+       * object lookup failures later.
+       * TODO: would vn_ring_roundtrip in vn_QueueSubmit* be enough?
+       */
+      VkResult result = vn_call_vkCreateSemaphore(dev->primary_ring, device,
+                                                  pCreateInfo, NULL,
+                                                  &sem_handle);
+      if (result != VK_SUCCESS)
+         goto out_payloads_fini;
+
+      *pSemaphore = sem_handle;
+
+      return VK_SUCCESS;
+   }
+#endif
+
    if (!sem->sync_fd_export) {
       vn_async_vkCreateSemaphore(dev->primary_ring, device, pCreateInfo, NULL,
                                  &sem_handle);
@@ -838,7 +874,29 @@ vn_ImportSemaphoreFdKHR(
    return VK_SUCCESS;
 }
 
-#if !DETECT_OS_WINDOWS
+#if DETECT_OS_WINDOWS
+VKAPI_ATTR VkResult VKAPI_CALL
+vn_GetSemaphoreWin32HandleKHR(
+   VkDevice device,
+   const VkSemaphoreGetWin32HandleInfoKHR *pGetWin32HandleInfo,
+   HANDLE *pHandle)
+{
+   VN_TRACE_FUNC();
+   struct vn_device *dev = vn_device_from_handle(device);
+   struct vn_semaphore *sem =
+      vn_semaphore_from_handle(pGetWin32HandleInfo->semaphore);
+
+   assert(pGetWin32HandleInfo->handleType ==
+          VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D11_FENCE_BIT);
+   assert(sem->payload->type == VN_SYNC_TYPE_TIMELINE_SYNC);
+   /* Export cpu sync */
+   struct vn_renderer_sync *sync = sem->payload->syncs[dev->queue_count];
+   *pHandle = vn_renderer_sync_export_handle(dev->renderer, sync);
+   /* TODO: external signals of this syncobj are ignored */
+
+   return VK_SUCCESS;
+}
+#else
 VKAPI_ATTR VkResult VKAPI_CALL
 vn_GetSemaphoreFdKHR(VkDevice device,
                      const VkSemaphoreGetFdInfoKHR *pGetFdInfo,
