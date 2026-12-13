@@ -42,7 +42,7 @@ npt_ring_notify(struct npt_ring *ring);
 #define NPT_RING_REPLY_POOL_MIN_SIZE (1u << 20)
 
 /*
- * Adaptive backoff with watchdog.  After warn_order iters, check the
+ * Adaptive backoff with watchdog.  Once a wait sleeps, check the
  * ring's heartbeat counter (the host stamps it at CREATE_RING and its ring
  * monitor advances it every NPT_RING_WATCHDOG_REPORT_PERIOD_US); too many
  * misses = host worker gone.  `ring` may be NULL when the watchdog isn't
@@ -54,8 +54,35 @@ npt_ring_notify(struct npt_ring *ring);
  * period or two (load, timer coalescing) must not count. */
 #define NPT_RING_WATCHDOG_PERIOD_NS (2ull * NPT_RING_WATCHDOG_REPORT_PERIOD_US * 1000)
 
+/* How often a waiting thread asks the kernel whether its device was
+ * removed: a kernel call, so not at every relax. */
+#define NPT_RING_DEVICE_STATE_PERIOD_NS (250ull * 1000 * 1000)
+
+/* A removed kernel device ends every wait on the ring, whether or not its
+ * host worker still beats: the kernel answers nothing of the device's any
+ * more. */
+static bool
+npt_ring_check_device_state(struct npt_ring *ring, uint64_t now)
+{
+   struct npt_renderer *renderer = ring->renderer;
+   if (!renderer || !renderer->ops.get_device_state)
+      return true;
+   uint64_t last = atomic_load_explicit(&ring->device_state_checked_ns,
+                                        memory_order_relaxed);
+   if (now - last < NPT_RING_DEVICE_STATE_PERIOD_NS ||
+       !atomic_compare_exchange_strong(&ring->device_state_checked_ns, &last,
+                                       now))
+      return true;
+   if (renderer->ops.get_device_state(renderer))
+      return true;
+   npt_log("watchdog: ring %llu: the kernel device was removed; marking "
+           "renderer lost", (unsigned long long)ring->id);
+   npt_renderer_set_lost(renderer);
+   return false;
+}
+
 void
-npt_ring_watchdog_tick(struct npt_ring *ring)
+npt_ring_watchdog_tick(struct npt_ring *ring, bool in_call)
 {
    const uint32_t max_misses = 3;
 
@@ -65,10 +92,13 @@ npt_ring_watchdog_tick(struct npt_ring *ring)
    if (ring->renderer && npt_renderer_is_lost(ring->renderer))
       return;
 
+   const uint64_t now = npt_profile_now_ns();
+   if (in_call && !npt_ring_check_device_state(ring, now))
+      return;
+
    /* One check per period for the ring, whichever thread makes it:
     * several threads waiting at once would otherwise each count the
     * same beat as a miss. */
-   const uint64_t now = npt_profile_now_ns();
    uint64_t last = atomic_load_explicit(&ring->watchdog_checked_ns,
                                         memory_order_relaxed);
    if (now - last < NPT_RING_WATCHDOG_PERIOD_NS ||
@@ -118,6 +148,23 @@ npt_ring_watchdog_tick(struct npt_ring *ring)
    }
 }
 
+/* The thread is outside any call of the driver: the event thread for its
+ * life (npt_ring_thread_outside_calls), and a thread flushing its stage on
+ * its way out (npt_ring_stage_thread_exit). */
+static NPT_TLS bool npt_tl_outside_call;
+
+void
+npt_ring_thread_outside_calls(void)
+{
+   npt_tl_outside_call = true;
+}
+
+bool
+npt_ring_thread_may_ask_kernel(void)
+{
+   return !npt_tl_outside_call;
+}
+
 static void
 npt_ring_relax(struct npt_ring *ring, uint32_t *iter)
 {
@@ -127,20 +174,20 @@ npt_ring_relax(struct npt_ring *ring, uint32_t *iter)
     * shorter budget lets reply reads see stale pre-submission bytes. */
    const uint32_t busy_wait_order = 8;
    const uint32_t base_sleep_us = 160;
-   /* Warn at iter=4096 (~3.5s slept); the checks are a period apart. */
-   const uint32_t warn_order = 12;
-
    (*iter)++;
    if (*iter < (1u << busy_wait_order)) {
       thrd_yield();
-   } else {
-      const uint32_t shift = util_last_bit(*iter) - busy_wait_order - 1;
-      npt_relax_sleep_us(base_sleep_us << shift);
+      return;
    }
+   const uint32_t shift = util_last_bit(*iter) - busy_wait_order - 1;
+   npt_relax_sleep_us(base_sleep_us << shift);
 
-   if (ring && *iter >= (1u << warn_order) &&
-       !(*iter & ((1u << warn_order) - 1)))
-      npt_ring_watchdog_tick(ring);
+   /* Once the wait sleeps: the watchdog's checks are a period apart, and
+    * the kernel's answer on the device a fraction of one, whatever the
+    * thread asks.  The waits on a ring are made inside a call of the
+    * driver, but on the event thread and in the flush of an exiting
+    * thread's stage. */
+   npt_ring_watchdog_tick(ring, !npt_tl_outside_call);
 }
 
 void
@@ -499,7 +546,9 @@ npt_ring_stage_thread_exit(void *data)
    }
    npt_ring_lock_acquire(&stage->lock);
    if (stage->ring) {
+      npt_tl_outside_call = true;
       npt_ring_stage_flush_locked(stage);
+      npt_tl_outside_call = false;
       stage->live = false;
       npt_ring_lock_release(&stage->lock);
    } else {

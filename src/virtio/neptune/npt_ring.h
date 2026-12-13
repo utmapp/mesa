@@ -294,6 +294,9 @@ struct npt_ring {
    uint32_t watchdog_misses;
    /* When a waiting thread last checked the heartbeat (npt_ring_relax). */
    _Atomic uint64_t watchdog_checked_ns;
+   /* When a waiting thread last asked the renderer whether its kernel
+    * device is removed (renderer get_device_state). */
+   _Atomic uint64_t device_state_checked_ns;
    /* Heartbeat counter (status bits 8..31) as of the last watchdog
     * check. */
    uint32_t heartbeat_seen;
@@ -333,9 +336,23 @@ struct npt_ring {
  * (whichever thread calls), and after three checks without a heartbeat the
  * renderer is marked lost.  npt_ring's waits call it; so does the event
  * thread, so that a worker which dies while no thread waits on a ring is
- * found too (npt_event.c). */
+ * found too (npt_event.c).  in_call: the caller is a thread inside a call
+ * of the driver, which may also ask the kernel whether the device was
+ * removed (at most every NPT_RING_DEVICE_STATE_PERIOD_NS), as Venus does
+ * while it waits; a removed device marks the renderer lost. */
 void
-npt_ring_watchdog_tick(struct npt_ring *ring);
+npt_ring_watchdog_tick(struct npt_ring *ring, bool in_call);
+
+/* The calling thread makes no call of the driver's, for the rest of its
+ * life (the event thread, npt_event.c): its waits on a ring do not ask the
+ * kernel, whose callbacks the runtime takes only inside a call. */
+void
+npt_ring_thread_outside_calls(void);
+
+/* Whether the calling thread may ask the kernel what it does not have to:
+ * not one npt_ring_thread_outside_calls marked. */
+bool
+npt_ring_thread_may_ask_kernel(void);
 
 void
 npt_ring_get_layout(size_t buf_size, size_t extra_size,

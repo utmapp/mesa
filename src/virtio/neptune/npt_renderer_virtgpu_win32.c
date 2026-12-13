@@ -33,6 +33,7 @@
 
 #include "npt_env.h"
 #include "npt_event.h"
+#include "npt_ring.h"
 #include "neptune-protocol/npt_protocol_defs.h"
 #include "neptune-protocol/npt_protocol_transport.h"
 #include "virtio/wddm/wddm_virtgpu.h"
@@ -97,11 +98,21 @@ struct npt_virtgpu_shmem {
    bool window_released;
 };
 
+/* Whether the kernel device is removed, asked only by a thread which may
+ * ask (npt_ring_thread_may_ask_kernel): the state query is a runtime
+ * callback, which a D3D10/11 runtime takes only inside a call of the
+ * driver. */
+static bool
+npt_vgw32_device_removed(struct npt_virtgpu *gpu)
+{
+   return npt_ring_thread_may_ask_kernel() &&
+          wddm_get_device_state(gpu->wddm) == STATUS_DEVICE_REMOVED;
+}
+
 static void
 npt_vgw32_check_lost(struct npt_virtgpu *gpu, NTSTATUS status)
 {
-   if (status == STATUS_DEVICE_REMOVED ||
-       wddm_get_device_state(gpu->wddm) == STATUS_DEVICE_REMOVED)
+   if (status == STATUS_DEVICE_REMOVED || npt_vgw32_device_removed(gpu))
       npt_renderer_set_lost(&gpu->base);
 }
 
@@ -208,8 +219,7 @@ npt_vgw32_wait(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
        * of its queue's progress fence. */
       if (NT_SUCCESS(status) &&
           (npt_renderer_is_lost(&gpu->base) ||
-           (npt_vgw32_progress(queue) < id && wddm_get_device_state(gpu->wddm) ==
-                                          STATUS_DEVICE_REMOVED)))
+           (npt_vgw32_progress(queue) < id && npt_vgw32_device_removed(gpu))))
          status = STATUS_DEVICE_REMOVED;
    }
    return status;
@@ -568,6 +578,17 @@ npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
 }
 
 
+/* renderer get_device_state: the device's execution state, as the kernel
+ * says (wddm_get_device_state). */
+static bool
+npt_vgw32_get_device_state(struct npt_renderer *r)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   if (npt_renderer_runtime_gone(r))
+      return false;
+   return wddm_get_device_state(gpu->wddm) != STATUS_DEVICE_REMOVED;
+}
+
 static void
 npt_vgw32_destroy(struct npt_renderer *r)
 {
@@ -733,6 +754,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
       gpu->base.ops.submit_gate = npt_vgw32_submit_gate;
    }
 
+   gpu->base.ops.get_device_state = npt_vgw32_get_device_state;
    gpu->base.shmem_ops.create = npt_vgw32_shmem_create;
    gpu->base.shmem_ops.destroy = npt_vgw32_shmem_destroy;
    gpu->base.shmem_ops.info = npt_vgw32_shmem_info;

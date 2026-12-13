@@ -111,7 +111,6 @@ _Static_assert(offsetof(TRITON_ALLOC_PRIVATE, Magic) ==
                "Triton's private data follows the kernel driver's part");
 
 
-
 #ifdef __cplusplus
 }
 #endif

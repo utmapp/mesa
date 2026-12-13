@@ -276,6 +276,9 @@ static void *event_waiter_thread(void *arg)
 {
    struct npt_device *dev = arg;
    struct npt_event_state *st = dev->event;
+   /* Its releases are written to the device's ring outside any call of the
+    * driver. */
+   npt_ring_thread_outside_calls();
 
    for (;;) {
       mtx_lock(&st->pending_mutex);
@@ -287,7 +290,7 @@ static void *event_waiter_thread(void *arg)
           * which is gone. */
          if (npt_cnd_wait_ms(&st->pending_cond, &st->pending_mutex,
                              1000) == thrd_timedout)
-            npt_ring_watchdog_tick(dev->ring);
+            npt_ring_watchdog_tick(dev->ring, false);
       }
       st->waiter_idle--;
       if (atomic_load(&st->waiter_join) && !st->pending_head) {
@@ -319,7 +322,7 @@ static void *event_waiter_thread(void *arg)
       int rc = wait_one(p->sync_fd, NPT_EVENT_WAIT_SLICE_MS);
       bool lost = false;
       while (rc == 0 && !atomic_load(&st->waiter_join)) {
-         npt_ring_watchdog_tick(dev->ring);
+         npt_ring_watchdog_tick(dev->ring, false);
          /* The host worker is gone and the fence will never be reached: a
           * removed device's waits end (D3D12 fences read UINT64_MAX). */
          if (npt_device_lost(dev)) {

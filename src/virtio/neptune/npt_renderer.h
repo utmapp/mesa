@@ -256,6 +256,13 @@ struct npt_renderer_ops {
                        const uint32_t *primaries, unsigned primary_count,
                        uint32_t *out_sync, uint64_t *out_value);
 
+   /* Windows kernel driver: whether the kernel device the renderer runs on
+    * still executes (false: removed), as Venus asks while it waits
+    * (vn_relax).  A runtime callback on a runtime device, so only a thread
+    * inside a call of the driver may ask (npt_ring_watchdog_tick).
+    * Optional. */
+   bool (*get_device_state)(struct npt_renderer *renderer);
+
 };
 
 struct npt_renderer {
