@@ -8,11 +8,10 @@
  * a device.
  */
 
-#include "triton.h"
+#include "tritonCore.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert.h"
 #include "triton_log.h"
-#include "tritonSharedBridge.h"
 
 /* The DDI's *pFormatCaps is the D3D10_DDI_FORMAT_SUPPORT_* /
  * D3D11_1DDI_FORMAT_SUPPORT_* / D3DWDDM*_* bitfield, which is a DIFFERENT

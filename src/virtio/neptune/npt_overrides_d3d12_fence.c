@@ -305,7 +305,7 @@ dev12_CreateFence_override(void *self, UINT64 InitialValue,
 }
 
 /*
- * Cross-TU entry for the D3D12 DDI (tritonQueue12.c): arm a GPU-true gate
+ * Cross-TU entry for the D3D12 DDI (tritonQueueKm12.c): arm a GPU-true gate
  * on `fence_wrapper` (an ID3D12Fence npt wrapper -- the per-queue drain
  * fence) reaching `value`.  `submit` sends the fenced submission, the
  * GATE_WAIT as its payload, on the ring it is given, on a hardware queue of
@@ -331,7 +331,7 @@ npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
                              value, submit, data);
 }
 
-/* Cross-TU entry for the D3D12 DDI (tritonDDI12.c): sets the gate rings of
+/* Cross-TU entry for the D3D12 DDI (tritonAdapter12.c): sets the gate rings of
  * the device behind `device_wrapper` aside, before any arm on it; returns
  * how many there are (0: no gates).  Command queues share them. */
 UINT npt_d3d12_reserve_gate_rings(void *device_wrapper);

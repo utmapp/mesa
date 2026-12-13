@@ -11,7 +11,7 @@
  * ID3D12Device::CreateSharedHandle natively.
  */
 
-#include "triton12.h"
+#include "tritonDevice12.h"
 #include "tritonSharedBridge.h"
 #include "npt_shared_texture.h"
 #include "virtio/virtio-gpu/virtio_wddm_uapi.h"   /* VIOGPU escape / allocation ABI */
@@ -329,7 +329,7 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
 
 /* ---------- companion present copy ----------
  *
- * Companion-backed back buffers (tritonResource12.c) render into a NATIVE
+ * Companion-backed back buffers (tritonResourceKm12.c) render into a NATIVE
  * host texture; the KM allocation the runtime's kernel present names is the
  * shared linear companion.  Copy the finished frame into it here, on the
  * presenting queue, BEFORE the present's GPU-done gate -- the drain-fence

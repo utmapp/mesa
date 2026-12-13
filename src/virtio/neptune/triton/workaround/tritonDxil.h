@@ -15,6 +15,10 @@
 extern "C" {
 #endif
 
+/* The fourcc of a container's DXIL part, and of the DxilProgramHeader at
+ * its dword 2: 'DXIL'. */
+#define FOURCC_DXIL 0x4C495844u
+
 typedef struct TritonDxilInput {
     const char     *Name;           /* SemanticName, NUL-terminated */
     const uint32_t *SemanticIndex;  /* one per row */

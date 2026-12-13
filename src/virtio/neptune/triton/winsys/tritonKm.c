@@ -5,7 +5,7 @@
  * Triton's kernel plumbing on the D3D runtime's device.  See tritonKm.h.
  */
 
-#include "triton.h"
+#include "tritonDevice.h"
 #include "triton_log.h"
 #include "tritonSharedBridge.h"
 #include "npt_shared_texture.h"

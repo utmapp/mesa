@@ -9,7 +9,7 @@
  * are.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "tritonWa12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
@@ -61,13 +61,13 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
             tritonDxbcSign(copy, cb);
         s->pDxbc = copy;
         s->cbDxbc = cb;
-        s->IsDxil = tritonDxbcFindPart(copy, cb, 0x4C495844u /* 'DXIL' */,
+        s->IsDxil = tritonDxbcFindPart(copy, cb, FOURCC_DXIL,
                                        NULL) != NULL;
         TR_LOG_HOT("12.CreateShader(%s): container %u bytes verbatim (dxil=%d)",
                tag, cb, (int)s->IsDxil);
         return;
     }
-    if (tok[2] == 0x4C495844u /* DxilProgramHeader: 'DXIL' at dword 2 */) {
+    if (tok[2] == FOURCC_DXIL /* DxilProgramHeader */) {
         /* Bare DXIL program part -- what the runtime hands a DXIL-consumer
          * driver (sliced from the app's container for DXIL apps, fresh
          * dxilconv ConvertInDriver output for DXBC apps).  Wrap it in a
@@ -81,7 +81,7 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
                    (size_t)cbPart);
             return;
         }
-        const TritonDxbcPart part = { 0x4C495844u /* 'DXIL' */, tok, cbPart };
+        const TritonDxbcPart part = { FOURCC_DXIL, tok, cbPart };
         SIZE_T cb = 0;
         void *c = tritonBuildDxbcFromParts(&part, 1, &cb);
         if (!c)
@@ -139,7 +139,7 @@ t12AddDxilInputSigPart(PTRITON12_SHADER s)
         return;
     SIZE_T cbProgram = 0;
     const unsigned char *program = (const unsigned char *)
-        tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4C495844u /* 'DXIL' */,
+        tritonDxbcFindPart(s->pDxbc, s->cbDxbc, FOURCC_DXIL,
                            &cbProgram);
     if (!program)
         return;
@@ -175,7 +175,7 @@ t12AddDxilInputSigPart(PTRITON12_SHADER s)
                                              &cbSigPart);
     const TritonDxbcPart parts[2] = {
         { 0x4E475349u /* 'ISGN' */, sigPart, cbSigPart },
-        { 0x4C495844u /* 'DXIL' */, program, cbProgram },
+        { FOURCC_DXIL, program, cbProgram },
     };
     SIZE_T cb = 0;
     void *c = tritonBuildDxbcFromParts(parts, 2, &cb);
@@ -200,7 +200,7 @@ t12CreateVertexShader(D3D12DDI_HDEVICE hDevice,
     /* The input-layout semantic names live only in the DXIL metadata; the
      * DDI hands registers.  Read them once for every PSO built on it. */
     SIZE_T cbProgram = 0;
-    const void *program = tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4C495844u /* 'DXIL' */,
+    const void *program = tritonDxbcFindPart(s->pDxbc, s->cbDxbc, FOURCC_DXIL,
                            &cbProgram);
     s->pDxilInputs = program ? tritonDxilReadInputSig(program, cbProgram) : NULL;
     if (!s->pDxilInputs)
@@ -239,7 +239,7 @@ t12OutputSig(const TRITON12_SHADER *s, TritonDxbcSig *out, UINT max)
     if (n || !s->IsDxil)
         return n;
     SIZE_T cbProgram = 0;
-    const void *program = tritonDxbcFindPart(s->pDxbc, s->cbDxbc, 0x4C495844u /* 'DXIL' */,
+    const void *program = tritonDxbcFindPart(s->pDxbc, s->cbDxbc, FOURCC_DXIL,
                            &cbProgram);
     TritonDxilInputSig *sig = program ? tritonDxilReadOutputSig(program, cbProgram) : NULL;
     for (UINT i = 0; sig && i < sig->Count; i++) {

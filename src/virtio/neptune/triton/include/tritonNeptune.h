@@ -6,7 +6,7 @@
  * client: the host's identity, its capabilities and the workarounds it asks
  * for.  The client's own headers declare the wire protocol's DirectX types,
  * which collide with the SDK's, so nothing here is of them: this header
- * includes <stdint.h> and <stdbool.h> alone, and tritonSharedBridge.c, which
+ * includes <stdint.h> and <stdbool.h> alone, and tritonNeptune.c, which
  * sees both sides, asserts that the values written out here are the
  * client's.
  */

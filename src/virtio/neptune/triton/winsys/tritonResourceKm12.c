@@ -14,7 +14,7 @@
  * declared arguments.  They must never be left to a generic stub.
  */
 
-#include "triton12.h"
+#include "tritonDevice12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"

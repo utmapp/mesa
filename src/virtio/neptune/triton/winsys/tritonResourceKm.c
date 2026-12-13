@@ -7,7 +7,7 @@
  * unimplementable WDDM 2.0+ stubs.
  */
 
-#include "triton.h"
+#include "tritonDevice.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert.h"
 #include "triton_log.h"
@@ -16,7 +16,7 @@
 #include "npt_shared_texture.h"          /* shared format + export helpers */
 
 
-/* tritonQuery.c; the DDI table in tritonDDI.c carries the same prototype. */
+/* tritonQuery.c; the DDI table in tritonAdapter.c carries the same prototype. */
 void APIENTRY tritonCheckFormatSupport(D3D10DDI_HDEVICE, DXGI_FORMAT, UINT *);
 
 
@@ -180,9 +180,12 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         DXGI_FORMAT scFmt = (DXGI_FORMAT)npt_shared_texture_host_format(r->core.Format);
 
         /* MISC_SHARED gives the texture exportable dedicated storage;
-         * the vendor LINEAR_EXPORT bit forces DRM_FORMAT_MOD_LINEAR so
-         * the scanout consumer (QEMU, no modifier plumbing) can import
-         * it.  SHADER_RESOURCE lets copy/composite paths sample it. */
+         * the vendor LINEAR_EXPORT bit (NPT_D3D11_MISC_LINEAR_EXPORT,
+         * dxvk's) says the texture is scanned out, which on dxvk forces
+         * DRM_FORMAT_MOD_LINEAR so the scanout consumer (QEMU, no modifier
+         * plumbing) can import it.  The host passes it to a dxvk back end
+         * only; the others export their own way.  SHADER_RESOURCE lets
+         * copy/composite paths sample it. */
         D3D11_TEXTURE2D_DESC d = {};
         d.Width            = r->core.Width;
         d.Height           = r->core.Height;
@@ -193,7 +196,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         d.Usage            = D3D11_USAGE_DEFAULT;
         d.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         d.MiscFlags        = D3D11_RESOURCE_MISC_SHARED |
-                             TRITON_D3D11_MISC_LINEAR_EXPORT;
+                             NPT_D3D11_MISC_LINEAR_EXPORT;
         ID3D11Texture2D *tex = NULL;
         HRESULT phr = ID3D11Device5_CreateTexture2D(pD->core.pDev, &d, NULL, &tex);
         if (FAILED(phr) || !tex) {

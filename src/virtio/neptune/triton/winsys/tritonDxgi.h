@@ -13,7 +13,7 @@
 #ifndef TRITON_DXGI_H_INCLUDED
 #define TRITON_DXGI_H_INCLUDED
 
-#include "triton.h"
+#include "tritonDevice.h"
 
 #ifdef __cplusplus
 extern "C" {

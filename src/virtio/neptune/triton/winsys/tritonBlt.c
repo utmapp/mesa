@@ -7,7 +7,7 @@
  * drawn: a full-target triangle with a shader which samples the source.
  */
 
-#include "triton.h"
+#include "tritonDevice.h"
 #include "triton_log.h"
 #include <dxgiddi.h>
 #include "tritonBlitShaders.h"

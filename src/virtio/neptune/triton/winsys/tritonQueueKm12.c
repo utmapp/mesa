@@ -8,7 +8,7 @@
  * monitored-fence gate below.
  */
 
-#include "triton12.h"
+#include "tritonDevice12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"
@@ -815,7 +815,7 @@ T12_QUEUE_CREATE_VARIANT(0023)
 T12_QUEUE_CREATE_VARIANT(0050)
 
 /* Tile mappings.  A reserved resource the host backs sparsely
- * (r->TiledHost, see tritonResource12.c) gets UpdateTileMappings and
+ * (r->TiledHost, see tritonResourceKm12.c) gets UpdateTileMappings and
  * CopyTileMappings forwarded: the host maps sparse-heap tiles for the
  * named regions and unmapped tiles read zero.  A resource on the
  * committed-backing shim is fully backed at create, so for it these are

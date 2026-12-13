@@ -1,41 +1,53 @@
 # Copyright 2026 Turing Software LLC
 # SPDX-License-Identifier: MIT
 
-triton_src = files(
-  'triton.c',
-  'winsys/tritonAdapter.c',
-  'winsys/tritonAdapter12.c',
+# The driver in its three layers (translate/, workaround/, winsys/) and what
+# joins them to the Neptune client.
+triton_translate_src = files(
   'translate/tritonFormat12.c',
   'translate/tritonCaps12.c',
   'translate/tritonFeatures12.c',
   'translate/tritonDescriptor12.c',
-  'winsys/tritonResourceKm12.c',
   'translate/tritonResourceDesc12.c',
   'translate/tritonResourceLayout12.c',
-  'winsys/tritonQueueKm12.c',
   'translate/tritonList12.c',
   'translate/tritonPipeline12.c',
-  'workaround/tritonShader12.c',
-  'winsys/tritonPresent12.c',
-  'winsys/tritonShare12.c',
-  'winsys/tritonResourceKm.c',
   'translate/tritonResourceOps.c',
   'translate/tritonView.c',
   'translate/tritonState.c',
-  'workaround/tritonWaOm.c',
-  'workaround/tritonShader.c',
   'translate/tritonInputLayout.c',
-  'workaround/tritonDxbc.cpp',
-  'workaround/tritonDxil.c',
   'translate/tritonQuery.c',
   'translate/tritonFormat.c',
+  'translate/tritonCaps.c',
+  'translate/tritonHostCaps.c',
+)
+
+triton_workaround_src = files(
+  'workaround/tritonShader12.c',
+  'workaround/tritonWaOm.c',
+  'workaround/tritonShader.c',
+  'workaround/tritonDxbc.cpp',
+  'workaround/tritonDxil.c',
+)
+
+triton_winsys_src = files(
+  'winsys/tritonAdapter.c',
+  'winsys/tritonAdapter12.c',
+  'winsys/tritonResourceKm12.c',
+  'winsys/tritonQueueKm12.c',
+  'winsys/tritonPresent12.c',
+  'winsys/tritonShare12.c',
+  'winsys/tritonResourceKm.c',
   'winsys/tritonDxgi.c',
   'winsys/tritonBlt.c',
-  'translate/tritonCaps.c',
   'winsys/tritonPresent.c',
   'winsys/tritonKm.c',
+  'winsys/tritonHostCapsKm.c',
+)
+
+triton_src = files(
+  'triton.c',
   'tritonNeptune.c',
-  'translate/tritonHostCaps.c',
 )
 
 # The DDI as the generator of the translation layer knows it: gen/ddi.json,
@@ -62,9 +74,11 @@ triton_ddi_check = custom_target(
 triton_ddi_gen = custom_target(
   'triton_ddi_gen',
   input : ['gen/triton_ddi_gen.py', 'gen/ddi.json'],
-  output : ['tritonUnwrap.h', 'tritonConvert.h', 'tritonDdiGen.h', 'tritonDdiGen.c',
-            'tritonUnwrap12.h', 'tritonConvert12.h', 'tritonDdiGen12.h', 'tritonDdiGen12.c',
-            'triton_ddi_coverage.txt'],
+  output : ['tritonUnwrap.h', 'tritonConvert.h', 'tritonDdiGen.h',
+            'tritonDdiGen_translate.c', 'tritonDdiGen_workaround.c', 'tritonDdiGen_winsys.c',
+            'tritonUnwrap12.h', 'tritonConvert12.h', 'tritonDdiGen12.h',
+            'tritonDdiGen12_translate.c', 'tritonDdiGen12_workaround.c',
+            'tritonDdiGen12_winsys.c', 'triton_ddi_coverage.txt'],
   command : [prog_python, '@INPUT0@', '--ddi', '@INPUT1@', '--outdir', '@OUTDIR@'],
 )
 
@@ -72,12 +86,61 @@ triton_ddi_gen = custom_target(
 # dxbc-spirv (subprojects/dxbc-spirv.wrap).
 dep_dxbc_spv_bytecode = dependency('dxbc-spirv-bytecode')
 
+# The translation and the workaround code are built with what they may
+# include and nothing else: the kit's headers, include/ and each other.  The
+# Neptune client's headers, the kernel-call library and winsys/ are not on their
+# path, and the winsys headers refuse TRITON_LAYER_NO_WINSYS.
+triton_layer_incs = [
+  inc_winddk,
+  include_directories('include', 'translate', 'workaround'),
+]
+triton_layer_args = ['-DTRITON_LAYER_NO_WINSYS', '/guard:cf']
+
+# custom_target outputs by position: see triton_ddi_gen above.
+triton_gen_headers = [triton_ddi_gen[0], triton_ddi_gen[1], triton_ddi_gen[2],
+                      triton_ddi_gen[6], triton_ddi_gen[7], triton_ddi_gen[8]]
+
+libtriton_translate = static_library(
+  'triton_translate',
+  [triton_translate_src, triton_gen_headers, triton_ddi_gen[3], triton_ddi_gen[9]],
+  include_directories : triton_layer_incs,
+  dependencies : dep_dxbc_spv_bytecode,
+  c_args : triton_layer_args,
+  cpp_args : triton_layer_args,
+)
+
+libtriton_workaround = static_library(
+  'triton_workaround',
+  [triton_workaround_src, triton_gen_headers, triton_ddi_gen[4], triton_ddi_gen[10]],
+  include_directories : triton_layer_incs,
+  dependencies : dep_dxbc_spv_bytecode,
+  c_args : triton_layer_args,
+  cpp_args : triton_layer_args,
+)
+
 triton_incs = [
   npt_incs,
   inc_winddk,
-  include_directories('.', 'include', 'translate', 'workaround', 'winsys'),
+  include_directories('include', 'translate', 'workaround', 'winsys'),
   include_directories('..'),
 ]
+
+libtriton_winsys = static_library(
+  'triton_winsys',
+  [triton_winsys_src, triton_gen_headers, triton_ddi_gen[5], triton_ddi_gen[11]],
+  include_directories : triton_incs,
+  dependencies : [npt_deps, dep_dxbc_spv_bytecode],
+  c_args : npt_c_args + ['/guard:cf'],
+)
+
+# What the two upper layers include, followed from their sources: fails on a
+# header of the kernel side or of the Neptune client.
+test(
+  'triton-layers',
+  prog_python,
+  args : [files('gen/check_layers.py'), meson.current_source_dir()],
+  suite : ['neptune'],
+)
 
 umd_version = get_option('npt_umd_version')
 if umd_version.split('.').length() != 4
@@ -94,13 +157,16 @@ umd_version_rc = import('windows').compile_resources(
 
 libneptune_umd = shared_library(
   'neptune_umd',
-  [npt_common_src, triton_src, triton_ddi_gen, triton_ddi_check, umd_version_rc,
+  [npt_common_src, triton_src, triton_gen_headers, triton_ddi_check, umd_version_rc,
    files('../npt_entry_d3d11.c', '../npt_entry_dxgi.c',
          '../npt_entry_d3d12.c')],
   include_directories : triton_incs,
   dependencies : [npt_deps, dep_dxbc_spv_bytecode],
   c_args : npt_c_args + ['/guard:cf'],
   cpp_args : ['/guard:cf'],
+  # Whole: the three refer to each other, and the runtime reaches the entry
+  # points through tables only.
+  link_whole : [libtriton_winsys, libtriton_translate, libtriton_workaround],
   # d3d10umddi.h redeclares many D3D10_* numeric constants as file-scope
   # `const UINT` variables on top of the #define forms in d3d10.h.  In C
   # those have external linkage, so every TU that includes the umddi

@@ -16,7 +16,7 @@
  *    pieces and forwards to the inner device.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "tritonWa12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
@@ -162,7 +162,7 @@ t12DestroyRasterizerState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRASTERIZERSTATE h)
 /* Serialize vdesc over the wire and create the host root signature from
  * the blob, so the blob the host sees is always one it produced itself. */
 static HRESULT
-t12SerializeAndCreateRootSignature(PTRITON12_DEVICE p, UINT nodeMask,
+t12SerializeAndCreateRootSignature(TRITON12_DEVICE_CORE *p, UINT nodeMask,
                                    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *vdesc,
                                    TRITON12_ROOTSIG *rs)
 {
@@ -174,7 +174,7 @@ t12SerializeAndCreateRootSignature(PTRITON12_DEVICE p, UINT nodeMask,
                err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "?");
     if (SUCCEEDED(hr) && blob)
         hr = ID3D12Device14_CreateRootSignature(
-            p->core.pDev, nodeMask, ID3D10Blob_GetBufferPointer(blob),
+            p->pDev, nodeMask, ID3D10Blob_GetBufferPointer(blob),
             ID3D10Blob_GetBufferSize(blob), &IID_ID3D12RootSignature,
             (void **)&rs->pRS);
     if (blob) ID3D10Blob_Release(blob);
@@ -190,7 +190,7 @@ t12CreateRootSignature(D3D12DDI_HDEVICE hDevice,
                        const D3D12DDIARG_CREATE_ROOT_SIGNATURE_0013 *pArgs,
                        D3D12DDI_HROOTSIGNATURE hRootSignature)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
     TRITON12_ROOTSIG *rs = (TRITON12_ROOTSIG *)hRootSignature.pDrvPrivate;
     if (!pArgs->pRootSignature_1_1)
         return E_INVALIDARG;
@@ -334,7 +334,7 @@ t12StreamPut(unsigned char *buf, SIZE_T *off,
  * (CreatePipelineState) built from the same assembled desc.
  * With ms set the mesh stages replace the vertex stages. */
 static HRESULT
-t12CreateStreamPipelineState(PTRITON12_DEVICE p,
+t12CreateStreamPipelineState(TRITON12_DEVICE_CORE *p,
                              const D3D12_GRAPHICS_PIPELINE_STATE_DESC *gd,
                              const D3D12_SHADER_BYTECODE *as,
                              const D3D12_SHADER_BYTECODE *ms,
@@ -403,7 +403,7 @@ t12CreateStreamPipelineState(PTRITON12_DEVICE p,
     sd.SizeInBytes = off;
     sd.pPipelineStateSubobjectStream = buf;
     HRESULT hr = ID3D12Device14_CreatePipelineState(
-        p->core.pDev, &sd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
+        p->pDev, &sd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
     TR_LOG_HR(hr, "12.CreatePipelineState(stream): mesh=%d bounds=%d rts=%u "
            "stream=%zu -> 0x%08lx", (int)(ms != NULL), (int)depthBounds,
            gd->NumRenderTargets, (size_t)off, (unsigned long)hr);
@@ -420,7 +420,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
                            D3D12DDI_HPIPELINESTATE hPipelineState,
                            D3D12DDI_HRTPIPELINESTATE hRTPipelineState)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
     TRITON12_PSO *pso = (TRITON12_PSO *)hPipelineState.pDrvPrivate;
     (void)hRTPipelineState;
     memset(pso, 0, sizeof(*pso));
@@ -434,7 +434,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         cd.CS.pShaderBytecode = cs->pDxbc;
         cd.CS.BytecodeLength  = cs->cbDxbc;
         hr = ID3D12Device14_CreateComputePipelineState(
-            p->core.pDev, &cd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
+            p->pDev, &cd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
         TR_LOG_HR(hr, "12.CreatePipelineState(compute) -> 0x%08lx", (unsigned long)hr);
         return hr;
     }
@@ -565,7 +565,7 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         hr = t12CreateStreamPipelineState(p, &gd, NULL, NULL, TRUE, pso);
     } else {
         hr = ID3D12Device14_CreateGraphicsPipelineState(
-            p->core.pDev, &gd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
+            p->pDev, &gd, &IID_ID3D12PipelineState, (void **)&pso->pPSO);
         TR_LOG_HR(hr, "12.CreatePipelineState(graphics): rts=%u rtv0=%d dsv=%d "
                "samples=%u forced=%u -> 0x%08lx",
                pArgs->NumRenderTargets, (int)gd.RTVFormats[0], (int)gd.DSVFormat,
@@ -644,7 +644,7 @@ t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
         return;
     /* A shader without its declaration would draw without stream output:
      * the create fails instead (the DDI reports it through the device). */
-    PTRITON12_DEVICE p = triton12Device(hDevice);
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
     HRESULT hr = S_OK;
     if (NumEntries > T12_SO_DECL_MAX || NumStrides > D3D12_SO_BUFFER_SLOT_COUNT) {
         TR_LOG("12.CreateGeometryShaderWithStreamOutput: %u entries, %u strides",
@@ -657,7 +657,7 @@ t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
             hr = E_OUTOFMEMORY;
     }
     if (FAILED(hr)) {
-        p->core.pUMCallbacks->pfnSetErrorCb(p->core.hRTDevice, hr);
+        p->pUMCallbacks->pfnSetErrorCb(p->hRTDevice, hr);
         return;
     }
     if (NumEntries) {

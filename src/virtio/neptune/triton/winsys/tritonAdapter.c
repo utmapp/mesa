@@ -11,8 +11,10 @@
  * DDI interface version.
  */
 
-#include "triton.h"
+#include "tritonDevice.h"
 #include "tritonDdiGen.h"
+#include "tritonDdiMacros.h"
+#include "tritonConvert.h"
 #include "triton_log.h"
 #include "tritonCallbacks.h"
 /* npt_log for the DestroyDevice drain timeout: unbuffered WriteFile, so the
@@ -616,3 +618,22 @@ HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
     return S_OK;
 }
 
+/* The clears, CopyStructureCount, GenerateMips and the binding of shader
+ * resource and unordered access views are generated: gen/triton_ddi_gen.py. */
+/* WDDM 2.0 Flush(ContextType, FlushFlags).
+ *
+ * ContextType is the DDI's D3DWDDM2_0DDI_CONTEXTTYPE_FLAG bit flag, which
+ * is NOT value-equal to D3D11_CONTEXT_TYPE at COPY/VIDEO (DDI COPY=4 would
+ * cast to VIDEO; DDI VIDEO=8 is out of range): converted, not cast. */
+BOOL APIENTRY
+tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
+{
+    (void)FlushFlags;
+    PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+    if (tritonReportLost(pD))
+        return FALSE;
+    D3D11_CONTEXT_TYPE type;
+    CONVERT_DISPATCH(CONTEXT_TYPE, D3DWDDM2_0DDI, D3D11, &ContextType, &type);
+    ID3D11DeviceContext4_Flush1(pD->core.pCtx, type, NULL);
+    return TRUE;
+}

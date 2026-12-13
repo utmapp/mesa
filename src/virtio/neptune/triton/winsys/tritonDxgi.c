@@ -10,7 +10,7 @@
  * and dxgiddi.h.
  */
 
-#include "triton.h"
+#include "tritonDevice.h"
 #include "triton_log.h"
 #include "tritonDxgi.h"
 #include "tritonPresent.h"
@@ -427,7 +427,7 @@ tritonDxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pArg
     * textures; rebuild them in place. */
    for (i = 0; i < n; ++i)
       tritonResourceRecreateViews(&pD->core,
-         (PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i]);
+         &((PTRITON_RESOURCE)(uintptr_t)pArgs->pResources[i])->core);
 
    /* Have the runtime replay current bindings through the DDI so the
     * host context picks up the recreated views ("the driver might be

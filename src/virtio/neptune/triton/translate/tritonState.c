@@ -12,7 +12,7 @@
  * ID3D11InputLayout on the first IaSetInputLayout once a VS is bound.
  */
 
-#include "triton.h"
+#include "tritonCore.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert.h"
 #include "triton_log.h"

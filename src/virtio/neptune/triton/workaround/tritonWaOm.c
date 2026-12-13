@@ -7,7 +7,7 @@
  * view bound), so what the host is given follows the binding.
  */
 
-#include "triton.h"
+#include "tritonWa.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert.h"
 #include "triton_log.h"

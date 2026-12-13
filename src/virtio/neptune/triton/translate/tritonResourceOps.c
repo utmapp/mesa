@@ -6,13 +6,10 @@
  * it asks about one (its layout, its mip packing).
  */
 
-#include "triton.h"
+#include "tritonCore.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert.h"
 #include "triton_log.h"
-#include "tritonPresent.h"
-#include "tritonSharedBridge.h"
-#include "npt_shared_texture.h"          /* shared format + export helpers */
 
 /* Assemble D3D11_SUBRESOURCE_DATA[] from pInitialDataUP for the
  * CreateBuffer/CreateTexture* initial-data forms. The caller owns the
@@ -172,14 +169,14 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
                   D3D10DDI_MAPPED_SUBRESOURCE *pMapped)
 {
     TRITON_DEVICE_CORE *  pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    PTRITON_RESOURCE r  = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
-    if (!pD || !r || !r->core.pResource || !pMapped) return;
+    TRITON_RESOURCE_CORE *r  = (TRITON_RESOURCE_CORE *)(hResource.pDrvPrivate);
+    if (!pD || !r || !r->pResource || !pMapped) return;
 
     UINT mapFlags = 0;
     if (Flags & D3D10_DDI_MAP_FLAG_DONOTWAIT) mapFlags |= D3D11_MAP_FLAG_DO_NOT_WAIT;
 
     D3D11_MAPPED_SUBRESOURCE m = {};
-    HRESULT hr = ID3D11DeviceContext4_Map(pD->pCtx, r->core.pResource, Subresource,
+    HRESULT hr = ID3D11DeviceContext4_Map(pD->pCtx, r->pResource, Subresource,
                                           (D3D11_MAP)DDIMap, mapFlags, &m);
     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         /* DO_NOT_WAIT + GPU busy: propagate to runtime so the app gets the

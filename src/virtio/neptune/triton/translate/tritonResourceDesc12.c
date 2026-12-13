@@ -7,7 +7,7 @@
  * subresources' placement, its mip packing; mapping a heap.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"
@@ -81,26 +81,26 @@ VOID APIENTRY
 triton12GetMipPacking(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hRes,
                       UINT *pNumPackedMips, UINT *pNumTilesForPackedMips)
 {
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hRes.pDrvPrivate;
+    TRITON12_RESOURCE_CORE *r = (TRITON12_RESOURCE_CORE *)hRes.pDrvPrivate;
     (void)hDevice;
     UINT packed = 0, tiles = 0;
-    if (r && r->core.Desc.ResourceType != D3D12DDI_RT_BUFFER) {
+    if (r && r->Desc.ResourceType != D3D12DDI_RT_BUFFER) {
         TRITON12_TILE_SHAPE tile;
-        t12TileShape((DXGI_FORMAT)r->core.Desc.Format, &tile);
-        const UINT mips = r->core.Desc.MipLevels ? r->core.Desc.MipLevels : 1;
+        t12TileShape((DXGI_FORMAT)r->Desc.Format, &tile);
+        const UINT mips = r->Desc.MipLevels ? r->Desc.MipLevels : 1;
 
         UINT standard = 0;
         while (standard < mips &&
-               t12MipExtent(r->core.Desc.Width, standard) >= tile.TexelW &&
-               t12MipExtent(r->core.Desc.Height, standard) >= tile.TexelH)
+               t12MipExtent(r->Desc.Width, standard) >= tile.TexelW &&
+               t12MipExtent(r->Desc.Height, standard) >= tile.TexelH)
             standard++;
         packed = mips - standard;
 
         if (packed) {
             UINT64 bytes = 0;
             for (UINT m = standard; m < mips; m++) {
-                const UINT64 w = t12MipExtent(r->core.Desc.Width, m);
-                const UINT64 h = t12MipExtent(r->core.Desc.Height, m);
+                const UINT64 w = t12MipExtent(r->Desc.Width, m);
+                const UINT64 h = t12MipExtent(r->Desc.Height, m);
                 bytes += ((w + tile.BlockEdge - 1) / tile.BlockEdge) *
                          ((h + tile.BlockEdge - 1) / tile.BlockEdge) *
                          tile.ElemBytes;
@@ -109,8 +109,8 @@ triton12GetMipPacking(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hRes,
             tiles = (UINT)((bytes + tileBytes - 1) / tileBytes);
             if (!tiles)
                 tiles = 1;
-            if (r->core.Desc.ResourceType == D3D12DDI_RT_TEXTURE3D)
-                tiles *= r->core.Desc.DepthOrArraySize ? r->core.Desc.DepthOrArraySize : 1;
+            if (r->Desc.ResourceType == D3D12DDI_RT_TEXTURE3D)
+                tiles *= r->Desc.DepthOrArraySize ? r->Desc.DepthOrArraySize : 1;
         }
     }
     if (pNumPackedMips) *pNumPackedMips = packed;
@@ -124,15 +124,15 @@ triton12GetMipPacking(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hRes,
 HRESULT APIENTRY
 t12MapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap, VOID **ppData)
 {
-    PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
+    TRITON12_HEAP_CORE *h = (TRITON12_HEAP_CORE *)hHeap.pDrvPrivate;
     (void)hDevice;
     if (!ppData)
         return E_INVALIDARG;
     *ppData = NULL;
-    if (h && h->core.pResource) {
+    if (h && h->pResource) {
         /* Committed resource's implicit heap: map the whole resource
          * (engages the shmem zero-wire Map path of npt_d3d12_heap.c). */
-        return ID3D12Resource_Map(h->core.pResource, 0, NULL, ppData);
+        return ID3D12Resource_Map(h->pResource, 0, NULL, ppData);
     }
     TR_LOG("12.MapHeap: standalone heap -- NOTIMPL");
     return E_NOTIMPL;
@@ -141,10 +141,10 @@ t12MapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap, VOID **ppData)
 VOID APIENTRY
 t12UnmapHeap(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap)
 {
-    PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
+    TRITON12_HEAP_CORE *h = (TRITON12_HEAP_CORE *)hHeap.pDrvPrivate;
     (void)hDevice;
-    if (h && h->core.pResource)
-        ID3D12Resource_Unmap(h->core.pResource, 0, NULL);
+    if (h && h->pResource)
+        ID3D12Resource_Unmap(h->pResource, 0, NULL);
 }
 
 /* ---------- allocation info ---------- */
@@ -202,7 +202,7 @@ t12InfoCacheSlot(const D3D12_RESOURCE_DESC *desc, UINT extra)
 }
 
 static void
-t12HostAllocInfo(PTRITON12_DEVICE p, const D3D12_RESOURCE_DESC *desc,
+t12HostAllocInfo(TRITON12_DEVICE_CORE *p, const D3D12_RESOURCE_DESC *desc,
                  D3D12_RESOURCE_ALLOCATION_INFO *info)
 {
     const UINT slot = t12InfoCacheSlot(desc, 0);
@@ -216,7 +216,7 @@ t12HostAllocInfo(PTRITON12_DEVICE p, const D3D12_RESOURCE_DESC *desc,
     ReleaseSRWLockShared(&t12InfoCacheLock);
     if (!hit) {
         memset(info, 0, sizeof(*info));
-        p->core.pDev->lpVtbl->GetResourceAllocationInfo(p->core.pDev, info, 0, 1, desc);
+        p->pDev->lpVtbl->GetResourceAllocationInfo(p->pDev, info, 0, 1, desc);
         /* A failed round trip leaves info zeroed; a real answer is
          * never zero-sized (an invalid desc reports UINT64_MAX).
          * Only host answers may enter the memo. */
@@ -238,7 +238,7 @@ t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
                                UINT VisibleNodeMask,
                                D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 *pOut)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
     (void)OptFlags; (void)VisibleNodeMask;
     if (!pOut)
         return;
@@ -285,7 +285,7 @@ t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
          * GPU-side layout of a DEFAULT-heap texture is unaffected: it is
          * chosen at create time and its strides are reported truthfully by
          * t12CheckSubresourceInfo. */
-        pOut->Layout = p->core.CpuVisibleTextures &&
+        pOut->Layout = p->CpuVisibleTextures &&
                                t12RowMajorCapable(pRes)
                            ? D3D12DDI_TL_ROW_MAJOR
                            : D3D12DDI_TL_64KB_TILE_UNDEFINED_SWIZZLE;
@@ -312,12 +312,12 @@ t12CheckExistingResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
                                        D3D12DDI_HRESOURCE hResource,
                                        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 *pOut)
 {
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
+    TRITON12_RESOURCE_CORE *r = (TRITON12_RESOURCE_CORE *)hResource.pDrvPrivate;
     if (!pOut)
         return;
     memset(pOut, 0, sizeof(*pOut));
     if (r)
-        t12CheckResourceAllocationInfo(hDevice, &r->core.Desc,
+        t12CheckResourceAllocationInfo(hDevice, &r->Desc,
                                        D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE,
                                        0, 0, pOut);
 }
@@ -326,8 +326,8 @@ VOID APIENTRY
 t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
                         UINT Subresource, D3D12DDI_SUBRESOURCE_INFO *pOut)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
+    TRITON12_RESOURCE_CORE *r = (TRITON12_RESOURCE_CORE *)hResource.pDrvPrivate;
     if (!pOut)
         return;
     memset(pOut, 0, sizeof(*pOut));
@@ -335,7 +335,7 @@ t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
         return;
 
     D3D12_RESOURCE_DESC desc;
-    t12ResourceDesc(&r->core.Desc, &desc);
+    t12ResourceDesc(&r->Desc, &desc);
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
     UINT numRows = 0;
     UINT64 rowSize = 0, total = 0;
@@ -354,7 +354,7 @@ t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
     }
     ReleaseSRWLockShared(&t12InfoCacheLock);
     if (!hit) {
-        p->core.pDev->lpVtbl->GetCopyableFootprints(p->core.pDev, &desc, Subresource,
+        p->pDev->lpVtbl->GetCopyableFootprints(p->pDev, &desc, Subresource,
                                                1, 0, &placed, &numRows,
                                                &rowSize, &total);
         /* A failed round trip leaves the outputs zeroed; a real

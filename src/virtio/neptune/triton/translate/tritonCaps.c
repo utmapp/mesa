@@ -7,7 +7,7 @@
  * with the reason the host's is not passed on.
  */
 
-#include "triton.h"
+#include "tritonCore.h"
 #include "triton_log.h"
 #include "tritonHostCaps.h"
 #include "tritonNeptune.h"
@@ -110,7 +110,7 @@ tritonGetCapsFromHost(const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE T
         /* 11.1 requires target-independent rasterization.  The host either
          * does it (the capset's D3D11_TIR) or asks for the coverage patch
          * which stands in for it (a workaround flag); a host which says
-         * neither, as every host before the two bits, gets 11.0. */
+         * neither gets 11.0. */
         const BOOL tir =
             (triton_npt_capset_flags() & TRITON_HOSTCAP_D3D11_TIR) ||
             (triton_npt_workaround_flags() &

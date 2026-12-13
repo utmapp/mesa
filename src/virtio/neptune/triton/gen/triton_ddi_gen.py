@@ -8,7 +8,8 @@ take, and the unwrapping of the handles.
     triton_ddi_gen.py --outdir DIR
 
 writes, for the D3D10/11 DDI, tritonUnwrap.h, tritonConvert.h, tritonDdiGen.h and
-tritonDdiGen.c, and for the D3D12 DDI the same four with a "12" suffix.  The entry
+the entry points of each layer as tritonDdiGen_translate.c, _workaround.c and
+_winsys.c (LAYER), and for the D3D12 DDI the same with a "12" suffix.  The entry
 points are written in the macros of tritonDdiMacros.h.  What cannot be described here
 (creating and opening resources, shaders, queries, presentation, anything which keeps
 state of its own) stays hand-written, and may still use the generated conversions.
@@ -67,11 +68,12 @@ STRUCTS = {
 #
 #   ("unused", arg)
 #   ("skip_if", condition, comment)         leave when the condition holds
-#   ("convert_many", SUFFIX, in, out, count, max)
+#   ("convert_many", SUFFIX, in, out, count, max)   count is first clamped to max
 #   ("convert_opt", SUFFIX, in, out)        in may be NULL; out is a pointer or NULL
 #   ("unwrap", HANDLE_TYPE, OUT_TYPE, in, out)
-#   ("unwrap_many", HANDLE_TYPE, OUT_TYPE, in, out, count, max)   in may be NULL (unbinds)
-#   ("copy_many_or_zero", TYPE, in, out, count, max)   in may be NULL
+#   ("unwrap_many", HANDLE_TYPE, OUT_TYPE, in, out, count, max)   in may be NULL (unbinds);
+#                                           count is first clamped to max
+#   ("copy_many_or_zero", TYPE, in, out, count, max)   in may be NULL; count clamped
 #   ("range", start, count, max)            slots [start, start + count) of max, start < max
 #   ("invoke", OUT_TYPE, handle, method, [args])
 #   ("return_invoke", OUT_TYPE, handle, method, [args])   the call's value is the entry point's
@@ -618,11 +620,11 @@ VIEWS = {
 # view's own range when there is none (a null view): triton12.h.
 DIMS12 = {"1D": "D3D12DDI_RD_TEXTURE1D", "2D": "D3D12DDI_RD_TEXTURE2D",
           "3D": "D3D12DDI_RD_TEXTURE3D", "CUBE": "D3D12DDI_RD_TEXTURECUBE"}
-VIEW_PARAMS12 = "PTRITON12_RESOURCE r"
+VIEW_PARAMS12 = "const TRITON12_RESOURCE_CORE *r"
 ARRAY12_1 = "triton12ArrayView(r, in->Tex1D.ArraySize, in->Tex1D.FirstArraySlice)"
 ARRAY12_2 = "triton12ArrayView(r, in->Tex2D.ArraySize, in->Tex2D.FirstArraySlice)"
 CUBES12 = "triton12CubeArrayView(r, in->TexCube.NumCubes, in->TexCube.First2DArrayFace)"
-MS12 = "r && r->core.Desc.SampleDesc.Count > 1"
+MS12 = "r && r->Desc.SampleDesc.Count > 1"
 
 VIEWS12 = {
     "RENDER_TARGET_VIEW_DESC": {
@@ -1499,8 +1501,32 @@ for name_, slot_ in (
         ("CreateGsWithSo0026", "CreateGeometryShaderWithStreamOutput")):
     SLOTS12[name_] = (TABLE12_DEVICE, "pfn" + slot_)
 
+# ---------------------------------------------------------------------------
+# The layer each generated entry point is of: translation unless it is here.
+# The kernel side owns the size of an object which has a kernel part, and an
+# entry point which only hands on to one of its own; the workaround code owns
+# the shaders.
+# ---------------------------------------------------------------------------
+LAYERS = ("translate", "workaround", "winsys")
+LAYER = {
+    "": {"CalcPrivateResourceSize": "winsys", "CalcPrivateOpenedResourceSize": "winsys",
+         "CalcPrivateShaderSize": "workaround",
+         "CalcPrivateTessellationShaderSize": "workaround",
+         "CalcPrivateGSWithSOSize": "workaround", "DsSetShader": "workaround"},
+    "12": {"CalcPrivateOpenedHeapAndResourceSizes0043": "winsys",
+           "OpenHeapAndResource0043": "winsys",
+           "CalcPrivateHeapAndResourceSizes0075": "winsys",
+           "CreateHeapAndResource0075": "winsys"},
+}
+# What a layer's generated code includes.
+LAYER_INCLUDE = {
+    "": {"translate": "tritonCore.h", "workaround": "tritonWa.h", "winsys": "tritonDevice.h"},
+    "12": {"translate": "tritonCore12.h", "workaround": "tritonWa12.h",
+           "winsys": "tritonDevice12.h"},
+}
+
 FAMILIES = [
-    ("", "triton", "triton.h", UNWRAPS, STRUCTS, FUNCS, TABLE),
+    ("", "triton", "tritonWa.h", UNWRAPS, STRUCTS, FUNCS, TABLE),
     ("12", "t12", "triton12.h", UNWRAPS12, STRUCTS12, FUNCS12, TABLE12),
 ]
 
@@ -2611,6 +2637,16 @@ def gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs):
            ""]
     for name, args, body, ret in funcs:
         out.append(decl_of(prefix, name, args, ret) + "\n{")
+        clamped = set()
+
+        def clamp(count, mx):
+            # The arrays the steps fill are on the stack, `max` long, and the
+            # invoke passes the count on: a count over it is clamped rather
+            # than trusted, once per entry point.
+            if count not in clamped:
+                clamped.add(count)
+                out.append("    if (%s > %s)\n        %s = %s;" % (count, mx, count, mx))
+
         for step in body:
             kind = step[0]
             if kind == "unused":
@@ -2621,6 +2657,7 @@ def gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs):
             elif kind == "convert_many":
                 _, suffix, inn, outn, count, mx = step
                 inp, outp, _ = structs[suffix]
+                clamp(count, mx)
                 out.append("    CONVERT_MANY(%s, %s, %s, %s, %s, %s,\n                 %s);"
                            % (suffix, inp, outp, inn, outn, count, mx))
             elif kind == "convert_opt":
@@ -2649,11 +2686,12 @@ def gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs):
             elif kind == "unwrap_many":
                 _, handle, typ, inn, outn, count, mx = step
                 assert (handle, typ) in unwrap_handles, (handle, typ)
+                clamp(count, mx)
                 out.append("    UNWRAP_MANY(%s, %s, %s, %s, %s,\n                %s);"
                            % (handle, typ, inn, outn, count, mx))
             elif kind == "copy_many_or_zero":
                 _, typ, inn, outn, count, mx = step
-                out.append("    assert(%s <= %s);" % (count, mx))
+                clamp(count, mx)
                 out.append("    %s %s[%s] = { 0 };" % (typ, outn, mx))
                 out.append("    for (UINT i_ = 0; %s && i_ < %s; i_++)\n        %s[i_] = %s[i_];"
                            % (inn, count, outn, inn))
@@ -2759,11 +2797,19 @@ def main():
         f.write(gen_coverage([classes11, classes12]))
     for sfx, prefix, include, unwraps, structs, funcs in families:
         head, body = tables[sfx]
-        for fname, text in (("tritonUnwrap%s.h" % sfx, gen_unwrap(sfx, unwraps)),
-                            ("tritonConvert%s.h" % sfx, gen_convert(ddi, sfx, structs)),
-                            ("tritonDdiGen%s.h" % sfx, gen_protos(sfx, prefix, funcs) + head),
-                            ("tritonDdiGen%s.c" % sfx,
-                             gen_funcs(ddi, sfx, prefix, include, unwraps, structs, funcs) + body)):
+        outputs = [("tritonUnwrap%s.h" % sfx, gen_unwrap(sfx, unwraps)),
+                   ("tritonConvert%s.h" % sfx, gen_convert(ddi, sfx, structs)),
+                   ("tritonDdiGen%s.h" % sfx, gen_protos(sfx, prefix, funcs) + head)]
+        unknown = set(LAYER[sfx]) - {name for name, _, _, _ in funcs}
+        if unknown:
+            raise SystemExit("triton_ddi_gen: LAYER names no entry point: %s" % sorted(unknown))
+        for layer in LAYERS:
+            mine = [f for f in funcs if LAYER[sfx].get(f[0], "translate") == layer]
+            # The table fills name every entry point; they go with the translation.
+            text = gen_funcs(ddi, sfx, prefix, LAYER_INCLUDE[sfx][layer], unwraps, structs,
+                             mine) + (body if layer == "translate" else "")
+            outputs.append(("tritonDdiGen%s_%s.c" % (sfx, layer), text))
+        for fname, text in outputs:
             with open(os.path.join(a.outdir, fname), "w") as f:
                 f.write(text)
 

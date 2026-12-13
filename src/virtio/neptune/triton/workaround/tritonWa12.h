@@ -9,7 +9,7 @@
 #ifndef TRITON_WA12_H
 #define TRITON_WA12_H
 
-#include "triton12.h"
+#include "tritonCore12.h"
 
 #ifdef __cplusplus
 extern "C" {

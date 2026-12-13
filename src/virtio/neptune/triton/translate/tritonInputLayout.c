@@ -6,7 +6,8 @@
  * input layout is made of the two, so each bind resolves it.
  */
 
-#include "triton.h"
+#include "tritonCore.h"
+#include "tritonWa.h"
 #include "triton_log.h"
 #include "tritonNeptune.h"
 #include "tritonDxbc.h"

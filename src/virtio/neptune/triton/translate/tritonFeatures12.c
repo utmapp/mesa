@@ -6,13 +6,9 @@
  * adapter, and the extended features, of which none is offered.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "triton_log.h"
-#include "tritonCallbacks.h"
-#include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
-#include "tritonNeptuneKm.h"
-#include "npt_env.h"
 
 VOID APIENTRY
 triton12QueryNodeMap(D3D12DDI_HDEVICE hDevice, UINT NumPhysicalAdapters,

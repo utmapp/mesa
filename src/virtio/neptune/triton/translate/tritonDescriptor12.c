@@ -16,7 +16,7 @@
  * npt_overrides_d3d12_device.c implements them.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"
@@ -65,9 +65,9 @@ t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
                           const D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002 *pArgs,
                           D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_RESOURCE r =
-        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
+    TRITON12_RESOURCE_CORE *r =
+        (TRITON12_RESOURCE_CORE *)pArgs->hDrvResource.pDrvPrivate;
 
     /* DestDescriptor.ptr is the HOST cpu-descriptor value the runtime
      * computed from our heap-start + host increment: pass verbatim. */
@@ -79,7 +79,7 @@ t12CreateRenderTargetView(D3D12DDI_HDEVICE hDevice,
     /* A NULL resource is a null view, which is how an app clears a heap
      * slot.  It must still be written: skipping it leaves the slot naming
      * whatever it named before, which may since have been destroyed. */
-    ID3D12Device14_CreateRenderTargetView(p->core.pDev, r ? r->core.pResource : NULL,
+    ID3D12Device14_CreateRenderTargetView(p->pDev, r ? r->pResource : NULL,
                                         &vd, dst);
 }
 
@@ -91,16 +91,16 @@ t12CreateShaderResourceView(D3D12DDI_HDEVICE hDevice,
                             const D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002 *pArgs,
                             D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_RESOURCE r =
-        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
+    TRITON12_RESOURCE_CORE *r =
+        (TRITON12_RESOURCE_CORE *)pArgs->hDrvResource.pDrvPrivate;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
     D3D12_SHADER_RESOURCE_VIEW_DESC vd;
     convert_SHADER_RESOURCE_VIEW_DESC(pArgs, r, &vd);
     ID3D12Device14_CreateShaderResourceView(
-        p->core.pDev, r ? r->core.pResource : NULL, &vd, dst);
+        p->pDev, r ? r->pResource : NULL, &vd, dst);
 }
 
 VOID APIENTRY
@@ -108,7 +108,7 @@ t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
                             const D3D12DDI_CONSTANT_BUFFER_VIEW_DESC *pDesc,
                             D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
     if (!pDesc)
         return;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
@@ -116,7 +116,7 @@ t12CreateConstantBufferView(D3D12DDI_HDEVICE hDevice,
     D3D12_CONSTANT_BUFFER_VIEW_DESC vd;
     vd.BufferLocation = pDesc->BufferLocation; /* host VA, verbatim */
     vd.SizeInBytes = pDesc->SizeInBytes;
-    ID3D12Device14_CreateConstantBufferView(p->core.pDev, &vd, dst);
+    ID3D12Device14_CreateConstantBufferView(p->pDev, &vd, dst);
 }
 
 VOID APIENTRY
@@ -124,9 +124,9 @@ t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002 *pArgs,
                              D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_RESOURCE r =
-        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
+    TRITON12_RESOURCE_CORE *r =
+        (TRITON12_RESOURCE_CORE *)pArgs->hDrvResource.pDrvPrivate;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
@@ -134,12 +134,12 @@ t12CreateUnorderedAccessView(D3D12DDI_HDEVICE hDevice,
     D3D12_UNORDERED_ACCESS_VIEW_DESC vd;
     convert_UNORDERED_ACCESS_VIEW_DESC(pArgs, r, &vd);
     if (pArgs->ResourceDimension == D3D12DDI_RD_BUFFER) {
-        PTRITON12_RESOURCE c =
-            (PTRITON12_RESOURCE)pArgs->Buffer.hDrvCounterResource.pDrvPrivate;
-        counter = (c && c->core.pResource) ? c->core.pResource : NULL;
+        TRITON12_RESOURCE_CORE *c =
+            (TRITON12_RESOURCE_CORE *)pArgs->Buffer.hDrvCounterResource.pDrvPrivate;
+        counter = (c && c->pResource) ? c->pResource : NULL;
     }
     ID3D12Device14_CreateUnorderedAccessView(
-        p->core.pDev, r ? r->core.pResource : NULL, counter, &vd, dst);
+        p->pDev, r ? r->pResource : NULL, counter, &vd, dst);
 }
 
 VOID APIENTRY
@@ -147,16 +147,16 @@ t12CreateDepthStencilView(D3D12DDI_HDEVICE hDevice,
                           const D3D12DDIARG_CREATE_DEPTH_STENCIL_VIEW *pArgs,
                           D3D12DDI_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    PTRITON12_DEVICE p = triton12Device(hDevice);
-    PTRITON12_RESOURCE r =
-        (PTRITON12_RESOURCE)pArgs->hDrvResource.pDrvPrivate;
+    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
+    TRITON12_RESOURCE_CORE *r =
+        (TRITON12_RESOURCE_CORE *)pArgs->hDrvResource.pDrvPrivate;
     D3D12_CPU_DESCRIPTOR_HANDLE dst;
     dst.ptr = (SIZE_T)DestDescriptor.ptr;
 
     D3D12_DEPTH_STENCIL_VIEW_DESC vd;
     convert_DEPTH_STENCIL_VIEW_DESC(pArgs, r, &vd);
     /* NULL resource is a null view, as for render targets above. */
-    ID3D12Device14_CreateDepthStencilView(p->core.pDev, r ? r->core.pResource : NULL,
+    ID3D12Device14_CreateDepthStencilView(p->pDev, r ? r->pResource : NULL,
                                         &vd, dst);
 }
 
@@ -164,14 +164,14 @@ D3D12DDI_GPU_VIRTUAL_ADDRESS APIENTRY
 t12CheckResourceVirtualAddress(D3D12DDI_HDEVICE hDevice,
                                D3D12DDI_HRESOURCE hResource)
 {
-    PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
+    TRITON12_RESOURCE_CORE *r = (TRITON12_RESOURCE_CORE *)hResource.pDrvPrivate;
     (void)hDevice;
-    if (!r || !r->core.pResource)
+    if (!r || !r->pResource)
         return 0;
     /* Host VAs pass through verbatim.  Cached because the wrapper call
      * is a wire round trip. */
-    if (!r->core.GpuVa)
-        r->core.GpuVa = ID3D12Resource_GetGPUVirtualAddress(r->core.pResource);
-    return r->core.GpuVa;
+    if (!r->GpuVa)
+        r->GpuVa = ID3D12Resource_GetGPUVirtualAddress(r->pResource);
+    return r->GpuVa;
 }
 

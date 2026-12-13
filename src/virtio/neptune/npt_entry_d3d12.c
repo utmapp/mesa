@@ -92,7 +92,7 @@ npt_d3d12_host_takes_row_major_texture(void *device_wrapper)
 }
 
 /* Shared factory: the standalone d3d12.dll export and Triton's
- * OpenAdapter12 DDI (tritonDDI12.c) both create the inner Neptune
+ * OpenAdapter12 DDI (tritonAdapter12.c) both create the inner Neptune
  * device through here — same pattern as npt_d3d11_create_device_internal.
  * The capset gate lives inside so both entries share it. */
 HRESULT

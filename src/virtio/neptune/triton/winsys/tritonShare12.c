@@ -22,7 +22,7 @@
 #define _CRT_RAND_S
 #include <stdlib.h>
 
-#include "triton12.h"
+#include "tritonDevice12.h"
 #include "triton_log.h"
 
 #define TRITON12_SHARE_MAGIC 0x53323154u /* "T12S" */

@@ -12,11 +12,10 @@
  * SO_OVERFLOW_PREDICATE=7.
  */
 
-#include "triton.h"
+#include "tritonCore.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert.h"
 #include "triton_log.h"
-#include "tritonSharedBridge.h"
 
 /* The runtime reaches CreateQuery for ID3D11Device::CreatePredicate too; the
  * query type, not the PREDICATEHINT misc flag, says which the app called.
@@ -134,9 +133,9 @@ tritonDiscard(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
     ID3D11View *pView = NULL;
     switch (HandleType) {
     case D3D10DDI_HT_RESOURCE: {
-        PTRITON_RESOURCE r = (PTRITON_RESOURCE)(hResourceOrView);
-        if (r->core.pResource)
-            ID3D11DeviceContext4_DiscardResource(pD->pCtx, r->core.pResource);
+        TRITON_RESOURCE_CORE *r = (TRITON_RESOURCE_CORE *)(hResourceOrView);
+        if (r->pResource)
+            ID3D11DeviceContext4_DiscardResource(pD->pCtx, r->pResource);
         return;
     }
     case D3D10DDI_HT_SHADERRESOURCEVIEW:
@@ -224,18 +223,10 @@ tritonSetMarkerMode(D3D10DDI_HDEVICE hDev, D3DWDDM1_3DDI_MARKER_TYPE type, UINT 
     TR_STUB("SetMarkerMode (driver-internal; no D3D11 equivalent)");
 }
 
-/* WDDM 2.0 Query / Flush with ContextType.
- *
- * The DDI's D3DWDDM2_0DDI_CONTEXTTYPE_FLAG is a BIT flag (ALL=0, 3D=1,
- * COMPUTE=2, COPY=4, VIDEO=8); D3D11_CONTEXT_TYPE is a SEQUENTIAL enum
- * (ALL=0, 3D=1, COMPUTE=2, COPY=3, VIDEO=4). They diverge at COPY/VIDEO,
- * so a raw cast mis-maps them — convert explicitly. ID3D11Query1 derives
- * from ID3D11Query so the result fits the existing TRITON_QUERY slot.
- * Non-static: shared with tritonFlush_WDDM2_0 in tritonView.c. */
-
-
 /* Queries go through ID3D11Device3::CreateQuery1, so ContextType reaches the
- * host.  There is no CreatePredicate1, so predicates take the 11.0 call with
+ * host (converted from the DDI's bit flag by convert_CONTEXT_TYPE: the two
+ * diverge at COPY and VIDEO).  ID3D11Query1 derives from ID3D11Query, so the
+ * result fits the TRITON_QUERY slot.  There is no CreatePredicate1, so predicates take the 11.0 call with
  * ContextType dropped. */
 static void
 tritonCreateQueryCommon(TRITON_DEVICE_CORE *pD, PTRITON_QUERY q,

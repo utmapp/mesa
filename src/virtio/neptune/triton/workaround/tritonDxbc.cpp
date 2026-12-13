@@ -919,14 +919,16 @@ bool rebuildContainer(const std::vector<dxbc::RawChunk>& chunks,
 }
 
 /* The size the container itself states, when it is one and fits the
- * buffer */
+ * buffer.  Only the header is read: each caller parses the container
+ * once, over this size, and fails on a chunk table which does not fit. */
 size_t containerSize(const void *pDxbc, SIZE_T cbDxbc)
 {
-    if (!pDxbc)
+    dxbc::FileHeader header = { };
+    if (!pDxbc || cbDxbc < sizeof(header) ||
+        !dxbc::Container::readFileHeader(util::ByteReader(pDxbc, sizeof(header)), header) ||
+        header.fileSize < sizeof(header) || header.fileSize > cbDxbc)
         return 0;
-    LibraryLog log;
-    dxbc::Container container(pDxbc, cbDxbc);
-    return container ? container.getFileSize() : 0;
+    return header.fileSize;
 }
 
 } /* namespace */
@@ -1142,12 +1144,14 @@ BOOL tritonDxbcSign(void *pContainer, SIZE_T cbContainer)
 
 /* The size a container states in its header, for a caller the DDI hands a
  * pointer and no length: 0 when what is there is no container header.
- * Reads the header's 32 bytes and nothing behind them; the size is the
- * shader's own word and is checked by whoever reads the rest. */
+ * The magic goes first: a bare token stream can be as short as 12 bytes,
+ * and only a DXBC magic says the header's 32 bytes are there to read.  The
+ * size is the shader's own word and is checked by whoever reads the rest. */
 SIZE_T tritonDxbcContainerSizeFromHeader(const void *pContainer)
 {
     dxbc::FileHeader header = { };
     if (!pContainer ||
+        *(const uint32_t *)pContainer != 0x43425844u /* 'DXBC' */ ||
         !dxbc::Container::readFileHeader(
             util::ByteReader(pContainer, sizeof(dxbc::FileHeader)), header))
         return 0;

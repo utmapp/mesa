@@ -8,14 +8,16 @@
  *
  *   CONVERT       a DDI structure into the API's, by a generated or
  *                 hand-written convert_<TYPE>()
- *   CONVERT_MANY  the same for an array of at most `max`
+ *   CONVERT_MANY  the same for an array of `count`, at most `max`
  *   UNWRAP        a DDI handle into the object behind it, by a generated
  *                 unwrap_<type>()
- *   UNWRAP_MANY   the same for an array of at most `max`
+ *   UNWRAP_MANY   the same for an array of `count`, at most `max`
  *   INVOKE        the call, on the object a handle unwraps to
  *
- * A count over its `max` is a broken runtime, not an input to handle: an
- * assert says so in a debug build and a release build does not test it.
+ * The arrays are on the stack, `max` long: the generated code clamps a count
+ * to its `max` before either macro, and passes the clamped count on.  A call
+ * whose start slot and count run past the slot range is asserted and dropped
+ * (in release builds too); the host checks slot ranges as well.
  */
 #ifndef TRITON_DDI_MACROS_H
 #define TRITON_DDI_MACROS_H
@@ -35,7 +37,6 @@
     CONVERT_DISPATCH(type, in_prefix, out_prefix, in_name, &out_name)
 
 #define CONVERT_MANY(type, in_prefix, out_prefix, in_name, out_name, count, max) \
-    assert((count) <= (max));                                                \
     out_prefix##_##type out_name[max] = { 0 };                               \
     for (UINT i_ = 0; i_ < (count); i_++)                                    \
         CONVERT_DISPATCH(type, in_prefix, out_prefix, &(in_name)[i_],        \
@@ -45,7 +46,6 @@
 
 /* A NULL array with a count unbinds that many slots. */
 #define UNWRAP_MANY(in_type, out_type, in_name, out_name, count, max)        \
-    assert((count) <= (max));                                                \
     out_type *out_name[max] = { 0 };                                         \
     for (UINT i_ = 0; (in_name) && i_ < (count); i_++)                       \
         out_name[i_] = UNWRAP(out_type, (in_name)[i_])

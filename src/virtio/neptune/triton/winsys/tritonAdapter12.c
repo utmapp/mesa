@@ -11,7 +11,7 @@
  * of its own.
  */
 
-#include "triton12.h"
+#include "tritonDevice12.h"
 #include "triton_log.h"
 #include "tritonCallbacks.h"
 #include "tritonSharedBridge.h"
@@ -121,7 +121,7 @@ static const struct triton_required_callback kTriton12UMCallbacks[] = {
 };
 #undef UM
 
-/* A command queue is a hardware queue from DDI 0050 on (tritonQueue12.c). */
+/* A command queue is a hardware queue from DDI 0050 on (tritonQueueKm12.c). */
 static const struct triton_required_callback kTriton12UMCallbacks50[] = {
     TRITON_REQUIRED_CALLBACK(D3D12DDI_CORELAYER_DEVICECALLBACKS_0050,
                              pfnCreateHwQueueCb),
@@ -215,9 +215,10 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
 
     /* The driver holds a command list as ID3D12GraphicsCommandList10.  A
      * list is created without waiting for the host's answer, so whether the
-     * host has that interface is asked here, once, of a list made for the
-     * question. */
-    {
+     * host has that interface is asked here, of a list made for the
+     * question, until one device has had a yes: the host is the adapter's.
+     * A no is not kept, so a failed round trip refuses one device only. */
+    if (!ReadAcquire(&pAdapter->HostHasList10)) {
         ID3D12CommandAllocator *alloc = NULL;
         ID3D12GraphicsCommandList *base = NULL;
         ID3D12GraphicsCommandList10 *list = NULL;
@@ -246,6 +247,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
             tritonKmDestroy(&p->km.Km);
             return hr;
         }
+        WriteRelease(&pAdapter->HostHasList10, TRUE);
     }
     p->core.pDev = dev;
     p->km.pNptDevice = npt_device_ref_of_wrapper(dev);
@@ -254,9 +256,10 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     p->km.GateRings = npt_d3d12_reserve_gate_rings(dev);
 
     p->core.CpuVisibleTextures = triton12CpuVisibleTextures(pAdapter);
+    p->core.phRTTableCmdList = pAdapter->hRTTableCmdList;
 
     /* Host tiled-resource support, which picks the reserved-resource
-     * path in tritonResource12.c: a nonzero tier means the host honours
+     * path in tritonResourceKm12.c: a nonzero tier means the host honours
      * CreateReservedResource + UpdateTileMappings with real sparse
      * backing. */
     {

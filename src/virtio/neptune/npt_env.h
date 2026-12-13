@@ -51,7 +51,7 @@ enum npt_debug {
    /* Keep D3D12 command queues off the scheduler's hardware queues, as with
     * a runtime older than DDI 0050: a virtual context, the gate on a queue
     * beside it, and the submission-order ties between queues.  For telling
-    * the two apart (tritonQueue12.c). */
+    * the two apart (tritonQueueKm12.c). */
    NPT_DEBUG_NO_D3D12_HWQUEUE        = 1ull << 8,
 };
 

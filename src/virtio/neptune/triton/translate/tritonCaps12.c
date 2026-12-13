@@ -7,7 +7,7 @@
  * with the reason the host's is not passed on.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "triton_log.h"
 #include "tritonHostCaps.h"
 #include "tritonNeptune.h"
@@ -130,7 +130,7 @@ triton12GetCapsFromHost(const struct triton_host_caps12 *hc, UINT32 hostCaps,
                     "single node");
         /* Tiled tier 2 is an FL 12_0 requirement.  It is backed either
          * by the host's sparse tier (forwarded reserved resources,
-         * tritonResource12.c) or by the committed-backing shim
+         * tritonResourceKm12.c) or by the committed-backing shim
          * (reserved resources fully backed at create, UpdateTileMappings
          * a no-op, unmapped-reads-zero trivially true), so the claim
          * holds whatever the host reports.  D3D12DDI_TILED_RESOURCES_TIER

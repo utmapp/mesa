@@ -11,7 +11,7 @@
  * tritonBuildDxbc before forwarding.
  */
 
-#include "triton.h"
+#include "tritonWa.h"
 #include "triton_log.h"
 #include "tritonNeptune.h"
 #include "tritonDxbc.h"
@@ -335,28 +335,18 @@ tritonPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 }
 
 /* The entry points after which the form of the PS a draw needs may have
- * changed, for a device whose host asks for the coverage patch: each is
- * the plain entry point and then the rebind.  A device whose host does not
- * ask has the plain ones in its table and runs none of this. */
-static void
-tritonWaTirAfterPsBind(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
-{
-    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    pD->pWa->pSentPS = s ? s->core.u.pPS : NULL;
-    tritonUpdateTirPixelShader(pD);
-}
-
+ * changed, for a device whose host asks for the coverage patch.  A device
+ * whose host does not ask has the plain ones in its table and runs none of
+ * this. */
 static void APIENTRY
 tritonWaTirPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
-    tritonPsSetShader(hDevice, hShader);
-    tritonWaTirAfterPsBind(hDevice, hShader);
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
+    pD->pWa->pCurrentPS = (PTRITON_SHADER)(hShader.pDrvPrivate);
+    /* The form the draw needs, in one send; always sent, as
+     * tritonPsSetShader does, for the DXGI blit's replay of this DDI. */
+    tritonSendPixelShader(pD, tritonWantedPixelShader(pD));
 }
-
-void APIENTRY tritonPsSetShaderWithIfaces(D3D10DDI_HDEVICE, D3D10DDI_HSHADER,
-                                          UINT, const UINT *,
-                                          const D3D11DDIARG_POINTERDATA *);
 
 static void APIENTRY
 tritonWaTirPsSetShaderWithIfaces(D3D10DDI_HDEVICE hDevice,
@@ -364,9 +354,10 @@ tritonWaTirPsSetShaderWithIfaces(D3D10DDI_HDEVICE hDevice,
                                  UINT NumClassInstances, const UINT *pIfaces,
                                  const D3D11DDIARG_POINTERDATA *pPtrs)
 {
-    tritonPsSetShaderWithIfaces(hDevice, hShader, NumClassInstances, pIfaces,
-                                pPtrs);
-    tritonWaTirAfterPsBind(hDevice, hShader);
+    (void)pIfaces; (void)pPtrs;
+    if (NumClassInstances)
+        TR_STUB("PsSetShaderWithIfaces: class instances ignored");
+    tritonWaTirPsSetShader(hDevice, hShader);
 }
 
 static void APIENTRY

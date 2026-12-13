@@ -7,7 +7,7 @@
  * runtime's row-major description says.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"

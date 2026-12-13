@@ -7,13 +7,9 @@
  * each other the way the runtime checks them when it finalizes a device.
  */
 
-#include "triton12.h"
+#include "tritonCore12.h"
 #include "triton_log.h"
-#include "tritonCallbacks.h"
-#include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
-#include "tritonNeptuneKm.h"
-#include "npt_env.h"
 
 /* ---------- device core (table type 0) ----------
  *
@@ -27,18 +23,23 @@
 /* Cap-query results are constant per host device but re-queried at
  * arbitrary frequency, and each query is a synchronous host round trip;
  * answer re-queries from a local cache (same rationale as the D3D11
- * caches in tritonQuery.c).
+ * caches in tritonFormat.c).
  *
  * Validity lives in bit 32 of a single 64-bit entry so a reader
- * observes value and validity through one aligned load.  Split
- * valid/value arrays would need the publish's two stores ordered
- * against the read's two loads: on ARM64 the validity store may become
- * visible first and hand back a zero mask, which the runtime then
- * latches.  The D3D11 caches keep validity in bit 31 of a 32-bit entry
- * instead, but the D3D12 value half must carry
- * D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED (0x80000000), so bit 31 is not
- * free here. */
+ * observes value and validity through one load.  Split valid/value
+ * arrays would need the publish's two stores ordered against the
+ * read's two loads: on ARM64 the validity store may become visible
+ * first and hand back a zero mask, which the runtime then latches.  Bit
+ * 31 is not free: it is D3D12DDI_FORMAT_SUPPORT_NOT_SUPPORTED.  The load
+ * is interlocked because a plain 64-bit load can tear in the 32-bit
+ * UMD. */
 #define T12_QCACHE_VALID (1ll << 32)
+
+static LONG64
+t12CacheLoad(volatile LONG64 *slot)
+{
+    return InterlockedCompareExchange64(slot, 0, 0);
+}
 
 /* Whether a host query's result is the host's answer.  E_FAIL and
  * E_INVALIDARG are how the API reports an unsupported format or sample
@@ -74,10 +75,10 @@ static const UINT8 s_msaa12Never[192] = {
 };
 
 static UINT
-t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
+t12MsaaQuality(TRITON12_DEVICE_CORE *p, DXGI_FORMAT Format, UINT SampleCount)
 {
     if ((UINT)Format < 256u && SampleCount <= 32u) {
-        const LONG64 e = s_msaa12Cache[Format][SampleCount];
+        const LONG64 e = t12CacheLoad(&s_msaa12Cache[Format][SampleCount]);
         if (e & T12_QCACHE_VALID)
             return (UINT)e;
     }
@@ -123,7 +124,7 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
     q.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
     q.NumQualityLevels = 0;
     HRESULT hr = ID3D12Device14_CheckFeatureSupport(
-        p->core.pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q));
+        p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q));
     if (SUCCEEDED(hr))
         n = q.NumQualityLevels;
     fromHost = t12HostAnswered(hr);
@@ -145,7 +146,7 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
         qd.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
         qd.NumQualityLevels = 0;
         hr = ID3D12Device14_CheckFeatureSupport(
-            p->core.pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &qd, sizeof(qd));
+            p->pDev, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &qd, sizeof(qd));
         if (SUCCEEDED(hr) && qd.NumQualityLevels > n)
             n = qd.NumQualityLevels;
         if (!t12HostAnswered(hr))
@@ -161,18 +162,18 @@ t12MsaaQuality(PTRITON12_DEVICE p, DXGI_FORMAT Format, UINT SampleCount)
 }
 
 VOID APIENTRY triton12GetMipPacking(D3D12DDI_HDEVICE, D3D12DDI_HRESOURCE,
-                                    UINT *, UINT *); /* tritonResource12.c */
+                                    UINT *, UINT *); /* tritonResourceKm12.c */
 
 VOID APIENTRY
 triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
                            UINT *pOut)
 {
-    PTRITON12_DEVICE p = (PTRITON12_DEVICE)hDevice.pDrvPrivate;
+    TRITON12_DEVICE_CORE *p = (TRITON12_DEVICE_CORE *)hDevice.pDrvPrivate;
     if (!pOut)
         return;
     *pOut = 0;
     if ((UINT)Format < 256u) {
-        const LONG64 e = s_fmt12Cache[Format];
+        const LONG64 e = t12CacheLoad(&s_fmt12Cache[Format]);
         if (e & T12_QCACHE_VALID) {
             *pOut = (UINT)e;
             return;
@@ -184,7 +185,7 @@ triton12CheckFormatSupport(D3D12DDI_HDEVICE hDevice, DXGI_FORMAT Format,
     fs.Support1 = 0;
     fs.Support2 = 0;
     HRESULT hr = ID3D12Device14_CheckFeatureSupport(
-        p->core.pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof(fs));
+        p->pDev, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof(fs));
 
     UINT caps = 0;
     if (SUCCEEDED(hr)) {
@@ -263,7 +264,7 @@ triton12CheckMultisampleQualityLevels(D3D12DDI_HDEVICE hDevice,
                                       D3D12DDI_MULTISAMPLE_QUALITY_LEVEL_FLAGS Flags,
                                       UINT *pNumQualityLevels)
 {
-    PTRITON12_DEVICE p = (PTRITON12_DEVICE)hDevice.pDrvPrivate;
+    TRITON12_DEVICE_CORE *p = (TRITON12_DEVICE_CORE *)hDevice.pDrvPrivate;
     if (!pNumQualityLevels)
         return;
     *pNumQualityLevels = 0;

@@ -4,14 +4,14 @@
  *
  * Device-level kernel context for the present path.  Presentable resources themselves are ordinary
  * exportable textures bound to virtio-gpu blob resources
- * (tritonResource.c); the KMD scans them out directly, so there is no
+ * (tritonResourceKm.c); the KMD scans them out directly, so there is no
  * host swapchain or per-present host command.
  */
 
 #ifndef TRITON_PRESENT_H_INCLUDED
 #define TRITON_PRESENT_H_INCLUDED
 
-#include "triton.h"
+#include "tritonDevice.h"
 
 #ifdef __cplusplus
 extern "C" {

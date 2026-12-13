@@ -13,7 +13,7 @@
 #include "neptune-protocol/npt_protocol_guest_toplevel.h"
 #include "neptune-protocol/npt_protocol_defs.h"
 
-/* Cross-TU entry helpers: Triton's tritonDDI.c declares matching
+/* Cross-TU entry helpers: Triton's tritonAdapter.c declares matching
  * externs, and the D3D11* exports below wrap them. */
 HRESULT
 npt_d3d11_create_device_internal(IDXGIAdapter *pAdapter,

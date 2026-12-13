@@ -29,8 +29,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FOURCC_DXIL 0x4C495844u
-
 enum {
     BLOCK_BLOCKINFO = 0,
     BLOCK_MODULE    = 8,
