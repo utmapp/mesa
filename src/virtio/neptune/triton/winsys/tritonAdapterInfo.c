@@ -36,6 +36,7 @@ tritonAdapterInfoQuery(HANDLE hRTAdapter,
         return FALSE;
     }
     out->viogpu = TRUE;
+    out->hw_node = info.graphics.start;
 
     if (!(info.capset_mask & (1ull << TRITON_CAPSET_ID))) {
         TR_LOG("adapter info: the host has no Neptune capset (mask 0x%llx)",

@@ -29,26 +29,26 @@ extern "C" {
 typedef struct TRITON_KM {
     /* Handed to the Neptune transport as well; lives as long as the device. */
     struct npt_wddm_runtime        Runtime;
-    /* The runtime's device, opened from Runtime.callbacks, and its paging
-     * queue (made the first time an allocation is to be made resident). */
+    /* The transport's kernel connection on the runtime device and the
+     * device's paging queue (npt_device_wddm, npt_device_paging_queue): the
+     * device has one, as upstream's drivers do.  Set by tritonKmAttach once
+     * the transport's device exists, cleared by tritonKmDestroy, which comes
+     * before the transport's device is let go. */
     struct wddm_device            *pWddm;
-    struct wddm_paging_queue       Paging;
-    /* The node of the hardware queues: the kernel driver's first graphics
-     * engine (its adapter info's engine ranges). */
-    UINT32                         HwNode;
+    struct wddm_paging_queue      *pPaging;
     /* Runtime.callbacks.pAdapterCallbacks points here, for the device's
      * lifetime. */
     D3DDDI_ADAPTERCALLBACKS        AdapterCallbacks;
-
-    /* Serialises the lazy paging-queue create.  NULL until the owning device
-     * has initialised it, when no second thread can reach the device yet. */
-    CRITICAL_SECTION              *pLock;
-    BOOL                           PagingQueueTried;
 } TRITON_KM;
 
 void    tritonKmInit(TRITON_KM *km, HANDLE hRTAdapter, HANDLE hRTDevice,
                      const D3DDDI_ADAPTERCALLBACKS *pAdapterCallbacks,
                      const D3DDDI_DEVICECALLBACKS *pCallbacks);
+/* The transport's device is up: take its connection.  FALSE when it has
+ * none, which is no device the driver can run on. */
+BOOL    tritonKmAttach(TRITON_KM *km, struct npt_device *dev);
+/* The paging queue goes, with the residency it granted, and the connection
+ * is let go of. */
 void    tritonKmDestroy(TRITON_KM *km);
 
 /* Make an allocation the driver created resident (a blt-model present of an

@@ -20,55 +20,42 @@ tritonKmInit(TRITON_KM *km, HANDLE hRTAdapter, HANDLE hRTDevice,
     km->AdapterCallbacks                    = *pAdapterCallbacks;
     km->Runtime.callbacks.pAdapterCallbacks = &km->AdapterCallbacks;
     km->Runtime.callbacks.pKTCallbacks      = pCallbacks;
-    km->pWddm = wddm_open_device_d3dddi(&km->Runtime.callbacks);
-    if (!km->pWddm) {
-        TR_LOG("km: opening the runtime's device failed");
-        return;
-    }
-    VIRTIO_WDDM_AdapterInfo info;
-    if (wddm_virtgpu_adapter_info(km->pWddm, &info))
-        km->HwNode = info.graphics.start;
+}
+
+BOOL
+tritonKmAttach(TRITON_KM *km, struct npt_device *dev)
+{
+    km->pWddm = npt_device_wddm(dev);
+    km->pPaging = npt_device_paging_queue(dev);
+    if (!km->pWddm || !km->pPaging)
+        TR_LOG("km: the transport has no kernel connection");
+    return km->pWddm && km->pPaging;
 }
 
 void
 tritonKmDestroy(TRITON_KM *km)
 {
-    /* The paging queue and what it made resident go with the runtime's
-     * device. */
-    wddm_close_device(km->pWddm);
+    /* The device's paging queue is the transport's connection's, and goes
+     * with the device. */
+    if (km->pWddm && km->pPaging && km->pPaging->handle)
+        wddm_destroy_paging_queue(km->pWddm, km->pPaging);
     km->pWddm = NULL;
-    km->Paging = (struct wddm_paging_queue){0};
+    km->pPaging = NULL;
 }
 
 void
 tritonKmRequestResidency(TRITON_KM *km, D3DKMT_HANDLE hAllocation)
 {
-    if (!hAllocation || !km->pWddm)
+    if (!hAllocation || !km->pWddm || !km->pPaging || !km->pPaging->handle)
         return;
-
-    if (km->pLock)
-        EnterCriticalSection(km->pLock);
-    if (!km->PagingQueueTried) {
-        km->PagingQueueTried = TRUE;
-        NTSTATUS status = wddm_create_paging_queue(km->pWddm, &km->Paging);
-        if (!NT_SUCCESS(status))
-            TR_LOG("km: creating the paging queue failed 0x%08lx",
-                   (unsigned long)status);
-    }
-    const BOOL havePagingQueue = km->Paging.handle != 0;
-    if (km->pLock)
-        LeaveCriticalSection(km->pLock);
-    if (!havePagingQueue)
-        return;
-
     /* Without MustSucceed: one that cannot be made resident fails alone. */
     const struct wddm_bo bo = { .allocation = hAllocation };
     UINT64 value = 0;
     NTSTATUS status =
-        wddm_make_resident(km->pWddm, &km->Paging, &bo, false, &value);
+        wddm_make_resident(km->pWddm, km->pPaging, &bo, false, &value);
     if (status == STATUS_PENDING)
         status = wddm_wait_syncs_from_cpu(km->pWddm, 1,
-                                          &km->Paging.paging_fence.handle,
+                                          &km->pPaging->paging_fence.handle,
                                           &value, false, 0);
     if (!NT_SUCCESS(status))
         TR_LOG("km: MakeResident(alloc=0x%x) FAILED 0x%08lx -- a blt-model "

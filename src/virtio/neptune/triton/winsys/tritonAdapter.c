@@ -125,8 +125,8 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
             LeaveCriticalSection(&p->km.kmCtxLock);
     }
 
-    /* The residency requests the paging queue granted die with this
-     * device's allocations. */
+    /* The device's paging queue goes, and with it the residency it granted
+     * (the device's allocations are gone). */
     tritonKmDestroy(&p->km.Km);
 
     /* Release the present fence and the blit objects under presentLock: a
@@ -175,6 +175,7 @@ static const struct triton_required_callback kTritonKTCallbacks[] = {
     KT(pfnDestroyContextCb),
     KT(pfnCreateContextVirtualCb),                    /* WDDM 2.0 */
     KT(pfnCreatePagingQueueCb),
+    KT(pfnDestroyPagingQueueCb),
     KT(pfnMakeResidentCb),
     KT(pfnWaitForSynchronizationObjectFromGpuCb),
     KT(pfnWaitForSynchronizationObjectFromCpuCb),
@@ -374,6 +375,14 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         return FAILED(hr) ? hr : E_NOINTERFACE;
     }
     p->km.pNptDevice = npt_device_ref_of_wrapper(p->core.pDev);
+    /* The device's one kernel connection is the transport's. */
+    if (!tritonKmAttach(&p->km.Km, p->km.pNptDevice)) {
+        ID3D11DeviceContext4_Release(p->core.pCtx); p->core.pCtx = NULL;
+        ID3D11Device5_Release(p->core.pDev); p->core.pDev = NULL;
+        npt_device_unref_runtime_destroyed(p->km.pNptDevice);
+        p->km.pNptDevice = NULL;
+        return E_FAIL;
+    }
 
     /* The fence whose values end the device's frames, and the gate rings
      * its gates go out on, before anything on the device arms an event.
@@ -393,6 +402,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
                    rings, (unsigned long)hr);
             ID3D11DeviceContext4_Release(p->core.pCtx); p->core.pCtx = NULL;
             ID3D11Device5_Release(p->core.pDev); p->core.pDev = NULL;
+            tritonKmDestroy(&p->km.Km);
             npt_device_unref_runtime_destroyed(p->km.pNptDevice);
             p->km.pNptDevice = NULL;
             return FAILED(hr) ? hr : E_FAIL;
@@ -455,7 +465,6 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     InitializeCriticalSection(&p->km.presentLock);
     InitializeCriticalSection(&p->km.kmCtxLock);
     p->km.presentLockInit = TRUE;
-    p->km.Km.pLock = &p->km.kmCtxLock;
 
     /* The kernel context must exist before the runtime's first
      * dxgkrnl-side operation on it, and those are not all DDI-visible:
@@ -473,7 +482,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         DeleteCriticalSection(&p->km.presentLock);
         DeleteCriticalSection(&p->km.kmCtxLock);
         p->km.presentLockInit = FALSE;
-        p->km.Km.pLock = NULL;
+        tritonKmDestroy(&p->km.Km);
         if (p->km.pBltExt) { npt_d3d11_ext_release(p->km.pBltExt); p->km.pBltExt = NULL; }
         ID3D11Fence_Release(p->km.pPresentFence); p->km.pPresentFence = NULL;
         ID3D11DeviceContext4_Release(p->core.pCtx); p->core.pCtx = NULL;

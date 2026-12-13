@@ -65,7 +65,8 @@ struct npt_virtgpu {
 
    struct wddm_device *wddm;
    bool opened;
-   /* The device's paging queue: residency of its allocations. */
+   /* The device's paging queue: residency of its allocations and of the
+    * driver's on the same runtime device. */
    struct wddm_paging_queue paging;
    /* The node of the hardware queues: the kernel driver's first graphics
     * engine (its adapter info's engine ranges). */
@@ -774,6 +775,22 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
 fail:
    npt_vgw32_destroy(&gpu->base);
    return NULL;
+}
+
+struct wddm_device *
+npt_renderer_virtgpu_wddm(struct npt_renderer *renderer)
+{
+   if (!renderer || renderer->ops.destroy != npt_vgw32_destroy)
+      return NULL;
+   return ((struct npt_virtgpu *)renderer)->wddm;
+}
+
+struct wddm_paging_queue *
+npt_renderer_virtgpu_paging_queue(struct npt_renderer *renderer)
+{
+   if (!renderer || renderer->ops.destroy != npt_vgw32_destroy)
+      return NULL;
+   return &((struct npt_virtgpu *)renderer)->paging;
 }
 
 struct npt_renderer *

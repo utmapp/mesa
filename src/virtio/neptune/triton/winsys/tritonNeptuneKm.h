@@ -24,6 +24,8 @@ extern "C" {
 
 struct npt_device;
 struct npt_wddm_runtime;
+struct wddm_device;
+struct wddm_paging_queue;
 
 /* ---- device creation (npt_entry_d3d11.c, npt_entry_d3d12.c) ---- */
 
@@ -53,6 +55,11 @@ bool               npt_device_lost(struct npt_device *dev);
 /* The workaround flags (NPT_WA_*) the host wrote in the device's ring. */
 uint32_t           npt_device_workaround_flags(struct npt_device *dev);
 void               npt_device_set_lost(struct npt_device *dev);
+/* The transport's kernel connection on the runtime device and the device's
+ * paging queue: the driver's kernel calls are made on them, so the device
+ * has one.  Valid while the reference is held. */
+struct wddm_device *npt_device_wddm(struct npt_device *dev);
+struct wddm_paging_queue *npt_device_paging_queue(struct npt_device *dev);
 
 /* ---- the frame gate of a D3D11 device (npt_overrides_d3d11_fence.c) ---- */
 

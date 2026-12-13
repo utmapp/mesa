@@ -166,6 +166,18 @@ npt_device_set_lost(struct npt_device *dev);
 void
 npt_device_unref_runtime_destroyed(struct npt_device *dev);
 
+#if defined(_WIN32) && !defined(__WINE__)
+struct wddm_device;
+struct wddm_paging_queue;
+/* The kernel connection of the device's renderer and its paging queue
+ * (npt_renderer_virtgpu_wddm, npt_renderer_virtgpu_paging_queue), valid
+ * while the caller holds its reference. */
+struct wddm_device *
+npt_device_wddm(struct npt_device *dev);
+struct wddm_paging_queue *
+npt_device_paging_queue(struct npt_device *dev);
+#endif
+
 /* The host back end's workaround flags (NPT_WA_*, without
  * NPT_WA_FLAGS_PRESENT) as the host wrote them in dev's primary ring; 0
  * when it wrote none. */

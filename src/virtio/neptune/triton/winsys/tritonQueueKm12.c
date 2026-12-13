@@ -106,7 +106,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
     struct wddm_exec_context_virtual ctx;
     NTSTATUS status = wddm_create_context_virtual_on(
         p->km.Km.pWddm, (uintptr_t)pArgs->hRTCommandQueue.handle,
-        p->km.Km.HwNode, true, &ctx);
+        p->km.pAdapter->Info.hw_node, true, &ctx);
     TR_LOG("12.CreateCommandQueue: context -> 0x%08lx hCtx=%p",
            (unsigned long)status, (HANDLE)ctx.d3d);
     if (NT_SUCCESS(status)) {

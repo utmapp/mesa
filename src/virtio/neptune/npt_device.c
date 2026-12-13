@@ -593,6 +593,20 @@ npt_device_ref_of_wrapper(void *wrapper)
    return dev;
 }
 
+#if defined(_WIN32) && !defined(__WINE__)
+struct wddm_device *
+npt_device_wddm(struct npt_device *dev)
+{
+   return dev ? npt_renderer_virtgpu_wddm(dev->renderer) : NULL;
+}
+
+struct wddm_paging_queue *
+npt_device_paging_queue(struct npt_device *dev)
+{
+   return dev ? npt_renderer_virtgpu_paging_queue(dev->renderer) : NULL;
+}
+#endif
+
 void
 npt_device_unref_runtime_destroyed(struct npt_device *dev)
 {

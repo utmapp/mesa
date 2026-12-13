@@ -345,6 +345,17 @@ struct npt_wddm_runtime;
 struct npt_renderer *
 npt_renderer_create_virtgpu_ddi(const struct npt_wddm_runtime *rt,
                                 bool frames);
+
+struct wddm_device;
+struct wddm_paging_queue;
+/* The kernel connection of a Windows kernel driver renderer and the
+ * device's paging queue: the ones a driver on the same runtime device makes
+ * its kernel calls on, so that the device has one, as upstream's drivers
+ * do.  They live as long as the renderer; NULL for another renderer. */
+struct wddm_device *
+npt_renderer_virtgpu_wddm(struct npt_renderer *renderer);
+struct wddm_paging_queue *
+npt_renderer_virtgpu_paging_queue(struct npt_renderer *renderer);
 #endif
 
 #ifdef _WIN32

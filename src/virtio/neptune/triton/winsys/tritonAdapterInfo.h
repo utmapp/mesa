@@ -22,6 +22,9 @@
 struct triton_adapter_info {
     /* The adapter is a virtio GPU with our kernel driver. */
     BOOL   viogpu;
+    /* The node on which D3D12 command queues create their hardware queues.
+     * It is the first graphics engine that the kernel driver reports. */
+    UINT32 hw_node;
     /* The host has a Neptune capset, and it uses the same wire format as this
      * driver. */
     BOOL   host_ok;

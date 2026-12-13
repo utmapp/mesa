@@ -163,6 +163,7 @@ static const struct triton_required_callback kTriton12KTCallbacks[] = {
     KT(pfnDestroyContextCb),
     KT(pfnCreateContextVirtualCb),                    /* WDDM 2.0 */
     KT(pfnCreatePagingQueueCb),
+    KT(pfnDestroyPagingQueueCb),
     KT(pfnMakeResidentCb),
     KT(pfnWaitForSynchronizationObjectFromGpuCb),
     KT(pfnWaitForSynchronizationObjectFromCpuCb),
@@ -323,6 +324,14 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     }
     p->core.pDev = dev;
     p->km.pNptDevice = npt_device_ref_of_wrapper(dev);
+    /* The device's one kernel connection is the transport's. */
+    if (!tritonKmAttach(&p->km.Km, p->km.pNptDevice)) {
+        ID3D12Device14_Release(dev);
+        p->core.pDev = NULL;
+        npt_device_unref_runtime_destroyed(p->km.pNptDevice);
+        p->km.pNptDevice = NULL;
+        return E_FAIL;
+    }
     p->core.pfnSerializeVersionedRootSignature =
         npt_D3D12SerializeVersionedRootSignature;
     /* A Neptune host runs a list later than it was recorded: the views a
@@ -367,7 +376,6 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     InitializeSRWLock(&p->km.KmAllocLock);
     triton12ShareInit(p);
     p->km.QueueLockInit = TRUE;
-    p->km.Km.pLock = &p->km.QueueLock;
 
     /* Device-funcs tables are not filled here: the runtime requests each
      * one separately through pfnFillDDITable. */
@@ -395,15 +403,16 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
     triton12ShareFini(p);
     /* Likewise the descriptor heaps lists recorded through. */
     t12ShadowDeviceFini(&p->core);
+    /* The device's paging queue goes, and with it the residency it granted
+     * (the device's allocations are gone), before the transport's device
+     * whose connection it is. */
+    tritonKmDestroy(&p->km.Km);
     if (p->core.pDev) {
         ID3D12Device14_Release(p->core.pDev);
         p->core.pDev = NULL;
     }
     npt_device_unref_runtime_destroyed(p->km.pNptDevice);
     p->km.pNptDevice = NULL;
-    /* The residency requests the paging queue granted die with this
-     * device's allocations. */
-    tritonKmDestroy(&p->km.Km);
     if (p->km.QueueLockInit) {
         p->km.QueueLockInit = FALSE;
         DeleteCriticalSection(&p->km.QueueLock);
