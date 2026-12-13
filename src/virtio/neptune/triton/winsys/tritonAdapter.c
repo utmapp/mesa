@@ -110,9 +110,24 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
 
     if (p->core.pCtx)
         ID3D11DeviceContext4_Flush(p->core.pCtx);
+    /* What was recorded is raised past while the order context is there to
+     * take its order point; nothing waits from now on. */
+    if (p->km.pOrderFence)
+        npt_device_order_fini(p->km.pNptDevice);
     /* Tear down the present kernel context before the device goes away, under
      * the HCONTEXT-domain lock (see kmCtxLock in winsys/tritonDevice.h) so it cannot run
      * against a pfnPresentCb on the same handle. */
+    if (p->km.hKMOrderContext) {
+        struct wddm_exec_context_virtual ctx = {
+            .d3d = (uintptr_t)p->km.hKMOrderContext,
+        };
+        /* Nothing is ordered behind the context once it is gone. */
+        npt_device_set_order_context(p->km.pNptDevice, NULL, NULL);
+        EnterCriticalSection(&p->km.kmCtxLock);
+        wddm_destroy_context_virtual(p->km.Km.pWddm, &ctx);
+        p->km.hKMOrderContext = NULL;
+        LeaveCriticalSection(&p->km.kmCtxLock);
+    }
     if (p->km.hKMContext) {
         struct wddm_exec_context_virtual ctx = {
             .d3d = (uintptr_t)p->km.hKMContext,
@@ -135,6 +150,7 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     if (p->km.presentLockInit) {
         EnterCriticalSection(&p->km.presentLock);
         if (p->km.pPresentFence) { ID3D11Fence_Release(p->km.pPresentFence);  p->km.pPresentFence = NULL; }
+        if (p->km.pOrderFence)   { ID3D11Fence_Release(p->km.pOrderFence);    p->km.pOrderFence = NULL; }
         if (p->km.pBltExt)      { npt_d3d11_ext_release(p->km.pBltExt);           p->km.pBltExt = NULL; }
         if (p->core.pBlitVS)      { ID3D11VertexShader_Release(p->core.pBlitVS);      p->core.pBlitVS = NULL; }
         if (p->core.pBlitPS)      { ID3D11PixelShader_Release(p->core.pBlitPS);       p->core.pBlitPS = NULL; }
@@ -173,15 +189,19 @@ static const struct triton_required_callback kTritonKTCallbacks[] = {
     KT(pfnSetDisplayModeCb),
     KT(pfnCreateContextCb),
     KT(pfnDestroyContextCb),
+    KT(pfnDestroySynchronizationObjectCb),
+    KT(pfnCreateSynchronizationObject2Cb),            /* Windows 8 */
     KT(pfnCreateContextVirtualCb),                    /* WDDM 2.0 */
     KT(pfnCreatePagingQueueCb),
     KT(pfnDestroyPagingQueueCb),
     KT(pfnMakeResidentCb),
     KT(pfnWaitForSynchronizationObjectFromGpuCb),
     KT(pfnWaitForSynchronizationObjectFromCpuCb),
+    KT(pfnSignalSynchronizationObjectFromGpu2Cb),
     KT(pfnCreateHwQueueCb),                           /* WDDM 2.2 */
     KT(pfnDestroyHwQueueCb),
     KT(pfnSubmitCommandToHwQueueCb),
+    KT(pfnSubmitWaitForSyncObjectsToHwQueueCb),
 };
 #undef KT
 
@@ -414,6 +434,23 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         TR_LOG("CreateDevice: blits %s", p->km.pBltExt ? "through the host's back end"
                                                        : "drawn by the driver");
         p->km.presentFenceValue = 0;
+
+        /* The fence the device's GPU work waits on behind the runtime's
+         * waits, which the host raises when the kernel lets the raise
+         * through (npt_d3d11_order_init).  A host which cannot raise it
+         * holds nothing, and the device goes on without. */
+        ID3D11Fence *pOrderFence = NULL;
+        p->km.pOrderFence = NULL;
+        if (SUCCEEDED(ID3D11Device5_CreateFence(p->core.pDev, 0, D3D11_FENCE_FLAG_NONE,
+                                                &IID_ID3D11Fence,
+                                                (void **)&pOrderFence)) &&
+            pOrderFence) {
+            npt_d3d11_fence_roundtrip(pOrderFence);
+            if (npt_d3d11_order_init(p->core.pCtx, pOrderFence))
+                p->km.pOrderFence = pOrderFence;
+            else
+                ID3D11Fence_Release(pOrderFence);
+        }
     }
 
     /* The device-funcs table of the requested interface (one of those the
@@ -474,6 +511,15 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * no primary; the EOS overlay's in-game D3D11 device is one) fails
      * that with E_INVALIDARG when the context is still missing. */
     tritonPresentCreateKernelContext(p);
+    /* What is recorded after a wait of the runtime's runs on the GPU
+     * behind it (hKMOrderContext). */
+    if (p->km.hKMContext && !tritonPresentCreateOrderContext(p)) {
+        struct wddm_exec_context_virtual ctx = {
+            .d3d = (uintptr_t)p->km.hKMContext,
+        };
+        wddm_destroy_context_virtual(p->km.Km.pWddm, &ctx);
+        p->km.hKMContext = NULL;
+    }
     if (!p->km.hKMContext) {
         /* The gate orders this context (tritonPresentSync): without it the
          * device could neither present nor hand a surface on, so it is not
@@ -484,6 +530,10 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         p->km.presentLockInit = FALSE;
         tritonKmDestroy(&p->km.Km);
         if (p->km.pBltExt) { npt_d3d11_ext_release(p->km.pBltExt); p->km.pBltExt = NULL; }
+        if (p->km.pOrderFence) {
+            npt_device_order_fini(p->km.pNptDevice);
+            ID3D11Fence_Release(p->km.pOrderFence); p->km.pOrderFence = NULL;
+        }
         ID3D11Fence_Release(p->km.pPresentFence); p->km.pPresentFence = NULL;
         ID3D11DeviceContext4_Release(p->core.pCtx); p->core.pCtx = NULL;
         ID3D11Device5_Release(p->core.pDev); p->core.pDev = NULL;

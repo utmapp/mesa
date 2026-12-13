@@ -152,7 +152,8 @@ tritonNptFillSharedAlloc(TRITON_ALLOC_PRIVATE *ap, void *pResourceWrapper,
     ap->CpuAccessFlags = d->CpuAccessFlags;
     ap->MiscFlags      = d->MiscFlags;
     ap->TextureLayout  = exp.texture_layout;
-    ap->Primary        = primary ? 1u : 0u;
+    ap->Flags          = (primary ? TRITON_ALLOC_PRIMARY : 0u) |
+                         (d->AppShared ? TRITON_ALLOC_APP_SHARED : 0u);
     ap->ExportSize     = exp.allocation_size;
     return TRUE;
 }

@@ -14,6 +14,7 @@
 #include "tritonPresent.h"
 #include "tritonSharedBridge.h"
 #include "tritonResourceNpt.h"
+#include "tritonNeptuneKm.h"
 
 
 /* tritonQuery.c; the DDI table in tritonAdapter.c carries the same prototype. */
@@ -32,7 +33,7 @@ static BOOL
 tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
                          ID3D11Resource *pTex,
                          UINT d3d11Usage, UINT d3d11Bind, UINT d3d11Cpu,
-                         UINT d3d11Misc, DXGI_FORMAT hostFmt,
+                         UINT d3d11Misc, BOOL appShared, DXGI_FORMAT hostFmt,
                          const DXGI_DDI_PRIMARY_DESC *pPrimary)
 {
     const BOOL primary = pPrimary != NULL;
@@ -51,6 +52,7 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     d.BindFlags      = d3d11Bind;
     d.CpuAccessFlags = d3d11Cpu;
     d.MiscFlags      = d3d11Misc;
+    d.AppShared      = appShared;
 
     TRITON_ALLOC_PRIVATE ap;
     if (!tritonNptFillSharedAlloc(&ap, pTex, &d, primary))
@@ -145,6 +147,16 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
     BOOL isShared = is2D &&
                     ((pArgs->MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED) != 0 ||
                      (presentOnly && exportableShape));
+    /* Shared with another device, whose keyed mutex, if it has one, the
+     * runtime acquires by holding this device's kernel queues, which the
+     * driver does not see: once it is made, every segment of the device's
+     * stream waits for those queues (npt_device_order_shared), and so does
+     * every one of a device which opens it (TRITON_ALLOC_APP_SHARED).  Not
+     * a buffer made to be presented: the kernel's present orders those, and
+     * no keyed mutex goes with one. */
+    const BOOL appShared =
+        (pArgs->MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED) &&
+        !(pArgs->BindFlags & D3D10_DDI_BIND_PRESENT);
     const BOOL needCompanion = presentOnly && !exportableShape;
 
 
@@ -185,7 +197,7 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         if (!tritonRegisterSharedBlob(pD, r, r->core.pResource, D3D11_USAGE_DEFAULT,
                                       D3D11_BIND_RENDER_TARGET |
                                       D3D11_BIND_SHADER_RESOURCE,
-                                      0, D3D11_RESOURCE_MISC_SHARED,
+                                      0, D3D11_RESOURCE_MISC_SHARED, FALSE,
                                       scFmt, pArgs->pPrimaryDesc)) {
             ID3D11Resource_Release(r->core.pResource);
             r->core.pResource = NULL;
@@ -212,6 +224,8 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         tritonSetCreateError(&pD->core, hr);
         return;
     }
+    if (appShared)
+        npt_device_order_shared(pD->km.pNptDevice);
 
     D3D11_TEXTURE2D_DESC tex2d = {};
     if (isShared) {
@@ -222,7 +236,8 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
     if (isShared) {
         if (!tritonRegisterSharedBlob(pD, r, r->core.pResource, (UINT)tex2d.Usage,
                                       tex2d.BindFlags, tex2d.CPUAccessFlags,
-                                      tex2d.MiscFlags, r->core.Format, NULL))
+                                      tex2d.MiscFlags, appShared,
+                                      r->core.Format, NULL))
             TR_LOG("shared: registration failed; texture stays process-local");
     } else if (needCompanion) {
         D3D11_TEXTURE2D_DESC cd = {};
@@ -241,7 +256,8 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
             r->km.pPresentCompanion = (ID3D11Resource *)comp;
             if (!tritonRegisterSharedBlob(pD, r, r->km.pPresentCompanion,
                                           D3D11_USAGE_DEFAULT, cd.BindFlags, 0,
-                                          cd.MiscFlags, r->core.Format, NULL)) {
+                                          cd.MiscFlags, FALSE, r->core.Format,
+                                          NULL)) {
                 ID3D11Resource_Release(r->km.pPresentCompanion);
                 r->km.pPresentCompanion = NULL;
             }
@@ -381,6 +397,11 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
 
     struct triton_shared_texture_desc desc;
     memset(&desc, 0, sizeof(desc));
+    /* A texture an app made to be shared: its keyed mutex, if it has one,
+     * holds this device's kernel queues (as in tritonCreateResource).  Not
+     * a buffer made to be presented -- DWM opens every swap chain's --
+     * nor a standard allocation of the kernel driver. */
+    BOOL appShared = FALSE;
     /* The virtio resource id: the kernel driver minted it when the
      * exporter's allocation bound the blob, and attached the resource to
      * this device's virtio context when the runtime opened the allocation
@@ -391,6 +412,7 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
     if (priv && privSize >= sizeof(*ap) &&
         k->base.tag == VIRTIO_WDDM_ALLOCATE_BLOB_TAG &&
         ap->Magic == TRITON_ALLOC_MAGIC && ap->Size == sizeof(*ap)) {
+        appShared = (ap->Flags & TRITON_ALLOC_APP_SHARED) != 0;
         desc.blob_id          = k->base.blob.id;
         desc.plane_count      = k->num_planes;
         desc.texture_layout   = ap->TextureLayout;
@@ -496,6 +518,8 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
     }
     r->core.pResource = (ID3D11Resource *)imported;
     r->km.IsOpened  = TRUE;
+    if (appShared)
+        npt_device_order_shared(pD->km.pNptDevice);
     /* Residency is per device under WDDM 2.0: the creator's does not cover
      * this one. */
     tritonKmRequestResidency(&pD->km.Km, pArgs->pOpenAllocationInfo[0].hAllocation);
@@ -529,32 +553,40 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
  *
  * Release gates the device's work (tritonPresentSync) and releases the
  * runtime's sync token on the present context; Acquire acquires it on the
- * contexts this device submits on, so the kernel holds them behind the
- * other devices' releases. */
+ * contexts this device's work follows, so the kernel holds them behind the
+ * other devices' releases.  The runtime also makes a Wait on a shared fence
+ * (ID3D11DeviceContext4::Wait) one of these acquires. */
 
 void APIENTRY
 tritonAcquireResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
 {
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
     (void)hRes;
-    /* The runtime's sync token for the surface, on the context this device
-     * presents, flushes and hands surfaces on with: the kernel then holds
-     * what is queued there behind what the other devices rendered before
-     * they released the surface.  This orders the kernel's packets on that
-     * context only.  The host reads the stream from the ring as soon as it
-     * is published; ordering the rendering itself behind the other
-     * device's is left to the host.  The transport's queues are not named:
-     * nothing on them is what another device waits for, and holding them
-     * would hold this device's waits for the host behind the other
-     * device's frame. */
-    if (pD && h && pD->km.hKMContext) {
-        const struct wddm_exec_context_virtual ctx = {
-            .d3d = (uintptr_t)pD->km.hKMContext,
+    /* The runtime's sync token, on the context this device presents,
+     * flushes and hands surfaces on with, and on its order context: the
+     * kernel then holds what is queued on either behind what the other
+     * devices did before they released.  On the present context that is the
+     * kernel's own packets; a signal on the order context is what the raise
+     * which lets the GPU run what the device records from now on waits for
+     * (hKMOrderContext), so that runs behind the other devices' work too.
+     * The transport's queues are not named: holding them would hold the
+     * device's waits for the host behind the other devices as well.
+     *
+     * What was recorded before the acquire is raised past it first: it did
+     * not wait for the other devices, and held behind the token it could
+     * be what they wait for (the release of a frame recorded before the
+     * acquire of the next). */
+    if (pD && h && pD->km.hKMContext && pD->km.hKMOrderContext) {
+        npt_device_order_acquire(pD->km.pNptDevice);
+        const struct wddm_exec_context_virtual ctx[2] = {
+            { .d3d = (uintptr_t)pD->km.hKMContext },
+            { .d3d = (uintptr_t)pD->km.hKMOrderContext },
         };
         EnterCriticalSection(&pD->km.kmCtxLock);
         const NTSTATUS status =
-            wddm_acquire_sync_token(pD->km.Km.pWddm, (uintptr_t)h, 1, &ctx);
+            wddm_acquire_sync_token(pD->km.Km.pWddm, (uintptr_t)h, 2, ctx);
         LeaveCriticalSection(&pD->km.kmCtxLock);
+        npt_device_order_acquired(pD->km.pNptDevice);
         if (!NT_SUCCESS(status) && status != STATUS_NOT_SUPPORTED)
             TR_LOG("AcquireResource: sync token 0x%08lx", (unsigned long)status);
     }

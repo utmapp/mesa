@@ -55,6 +55,14 @@ typedef struct TRITON_KMD_DEVICE {
      * DxgkDdiPresent / DxgkDdiSetVidPnSourceAddress.  Made with the device,
      * which is not created without it. */
     HANDLE                                           hKMContext;
+    /* A context that runs nothing of its own: the runtime's waits for the
+     * device -- a fence's Wait is a sync token (tritonAcquireResource) --
+     * are put on it as well, and the raise which lets the GPU run what the
+     * device records after one waits for a signal there
+     * (npt_device_set_order_context).  Apart from hKMContext, whose frame
+     * gates would hold that signal behind the GPU.  Its kernel calls take
+     * kmCtxLock too. */
+    HANDLE                                           hKMOrderContext;
     PFNDDXGIDDI_PRESENTCB                            pfnPresentCb;
 
     /* Escapes, runtime virtio context and residency requests on the
@@ -71,6 +79,9 @@ typedef struct TRITON_KMD_DEVICE {
      * the same way (tritonSubmitGate). */
     ID3D11Fence                    *pPresentFence;
     UINT64                          presentFenceValue;
+    /* The fence the device's GPU work waits on behind the runtime's waits
+     * (npt_d3d11_order_init); NULL on a host which cannot raise it. */
+    ID3D11Fence                    *pOrderFence;
     /* The stream's position (npt_d3d11_context_position) when the last
      * flush ordered the kernel context behind it: a flush the runtime
      * asks for only if there are commands is not made while the stream
@@ -86,8 +97,8 @@ typedef struct TRITON_KMD_DEVICE {
      * the order of the values; the blit objects): DWM composites several
      * flip swapchains through one device, so the DXGI present DDI runs
      * concurrently on multiple present threads, and the internal npt
-     * immediate context has no locking of its own.  Nothing waits under
-     * it. */
+     * immediate context has no locking of its own.  Nothing waits for the
+     * GPU or the host under it. */
     CRITICAL_SECTION                presentLock;
     /* Serialises pfnPresentCb and every other call on the device's kernel
      * contexts.
@@ -96,7 +107,12 @@ typedef struct TRITON_KMD_DEVICE {
      * pfnPresentCb with the same HCONTEXT "the driver must synchronize the
      * calls to the callback functions".  Separate from presentLock so a
      * kernel present blocked in dxgkrnl doesn't stall other presents' fence
-     * signalling; never held together with presentLock. */
+     * signalling, except a gate or flush which takes an order point: that
+     * takes kmCtxLock inside presentLock (presentLock, then the ring order's
+     * raise_mutex, the renderer's order_cs, kmCtxLock;
+     * npt_vgw32_order_point) and can wait behind a kernel present.  It is
+     * the innermost lock: nothing is taken, and no driver code runs, under
+     * it, so the wait cannot go the other way round. */
     CRITICAL_SECTION                kmCtxLock;
     /* TRUE once both critical sections above are initialised. */
     BOOL                            presentLockInit;

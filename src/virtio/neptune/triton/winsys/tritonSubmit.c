@@ -115,8 +115,9 @@ tritonSubmitGate(PTRITON_DEVICE pD)
             const UINT cWritten = tritonSubmitTakePrimaries(pD, written);
             /* All of the context, whatever type a Flush asked for: the
              * Signal the gate waits on must reach the GPU, and a flush of
-             * one context type need not carry it. */
-            ID3D11DeviceContext4_Flush(pD->core.pCtx);
+             * one context type need not carry it.  The gate raises the
+             * segment the device's order holds open. */
+            npt_d3d11_flush_for_gate(pD->core.pCtx);
             /* Under the lock: the gates of a device go out in the order of
              * their values, on one ring. */
             gated = npt_d3d11_fence_gate(pD->km.pPresentFence, v, written,

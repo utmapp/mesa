@@ -68,9 +68,23 @@ typedef struct TRITON_KM_SHARED_DESC {
     UINT         BindFlags;      /* D3D11_BIND_* */
     UINT         CpuAccessFlags;
     UINT         MiscFlags;      /* D3D11_RESOURCE_MISC_* */
+    /* The app made it to be shared (MISC_SHARED), not to be presented:
+     * a keyed mutex may go with it (TRITON_ALLOC_APP_SHARED). */
+    BOOL         AppShared;
 } TRITON_KM_SHARED_DESC;
 
 #define TRITON_ALLOC_MAGIC 0x4e525454u /* "TTRN" */
+
+/* TRITON_ALLOC_PRIVATE.Flags.  PRIMARY: a flippable scanout primary.
+ * APP_SHARED: the app made the texture to be shared (D3D10_DDI_RESOURCE_
+ * MISC_SHARED without D3D10_DDI_BIND_PRESENT), so a keyed mutex may go
+ * with it, which the runtime acquires by holding the kernel queues of
+ * whichever device opens it (npt_device_order_shared).  MiscFlags cannot
+ * say so: the driver shares every buffer made to be presented, and its
+ * companion, with D3D11_RESOURCE_MISC_SHARED too; D3D12 has no keyed
+ * mutex, and sets only PRIMARY. */
+#define TRITON_ALLOC_PRIMARY    0x1u
+#define TRITON_ALLOC_APP_SHARED 0x2u
 
 /* Private data of an allocation Triton creates for a shared or presentable
  * texture.  The kernel driver reads its own part, which comes first, and
@@ -93,7 +107,7 @@ typedef struct TRITON_ALLOC_PRIVATE {
     UINT32 CpuAccessFlags;
     UINT32 MiscFlags;
     UINT32 TextureLayout;    /* D3D11_TEXTURE_LAYOUT */
-    UINT32 Primary;
+    UINT32 Flags;            /* TRITON_ALLOC_* */
     UINT64 ExportSize;       /* the host's size of the texture; Kmd's blob size is page-rounded */
 } TRITON_ALLOC_PRIVATE;
 #pragma pack(pop)

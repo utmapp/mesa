@@ -60,14 +60,37 @@ void               npt_device_set_lost(struct npt_device *dev);
  * has one.  Valid while the reference is held. */
 struct wddm_device *npt_device_wddm(struct npt_device *dev);
 struct wddm_paging_queue *npt_device_paging_queue(struct npt_device *dev);
+/* The kernel context the runtime queues its own waits for the driver on,
+ * and the lock of that context's kernel calls: the raise which lets the
+ * GPU run what the device records after an acquire goes to the host
+ * behind a signal there (npt_renderer_order_point).  NULL before the
+ * context goes.  False: the device cannot be ordered so. */
+bool               npt_device_set_order_context(struct npt_device *dev,
+                                                HANDLE ctx,
+                                                CRITICAL_SECTION *lock);
+/* The device's GPU work runs behind the runtime's waits (npt_ring.h,
+ * struct npt_ring_order).  _fini before the order fence goes; _shared once
+ * the device shares a resource (a keyed mutex holds its kernel queues);
+ * _acquire before and _acquired after the runtime's sync token. */
+void               npt_device_order_fini(struct npt_device *dev);
+void               npt_device_order_shared(struct npt_device *dev);
+void               npt_device_order_acquire(struct npt_device *dev);
+void               npt_device_order_acquired(struct npt_device *dev);
 
 /* ---- the frame gate of a D3D11 device (npt_overrides_d3d11_fence.c) ---- */
 
 UINT npt_d3d11_reserve_gate_rings(void *device_wrapper);
 void npt_d3d11_fence_roundtrip(void *fence_wrapper);
+/* The context's Flush before its frame gate, which raises what the order
+ * holds (npt_d3d11_flush_for_gate). */
+void npt_d3d11_flush_for_gate(void *context_wrapper);
 BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
                           const UINT *primaries, UINT primary_count,
                           UINT *out_sync, UINT64 *out_sync_value);
+/* Put the device's GPU work behind the runtime's waits, with
+ * `fence_wrapper` (a fence of the device the host can raise) as its order
+ * fence: npt_device_order_init.  FALSE when the host cannot. */
+BOOL npt_d3d11_order_init(void *context_wrapper, void *fence_wrapper);
 
 /* ---- the flush of a D3D11 device (npt_overrides_event_handles.c) ---- */
 

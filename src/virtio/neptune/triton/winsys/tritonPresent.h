@@ -20,6 +20,10 @@ extern "C" {
 /* Create the device's kernel context.  Called once, by tritonCreateDevice
  * after the present locks exist. */
 void tritonPresentCreateKernelContext(PTRITON_DEVICE pD);
+/* The device's order context (hKMOrderContext), made the device's
+ * transport's order context.  FALSE when it cannot be: the device would run
+ * work which follows a wait of the runtime's before the wait ends. */
+BOOL tritonPresentCreateOrderContext(PTRITON_DEVICE pD);
 
 /* Flush what the device has recorded and order its kernel context behind
  * the GPU's completion of it (tritonDxgi.c): what the caller then has the
