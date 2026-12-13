@@ -113,6 +113,27 @@ tritonPresentAmortize(TRITON_DEVICE_CORE *pD)
    pD->pUMCallbacks->pfnPerformAmortizedProcessingCb(pD->hRTCoreLayer);
 }
 
+/* The end of a blt the device was pinned for (presentInFlight): a
+ * presentation blt is the present, so it is gated as one
+ * (tritonPresentSync) and is followed by the amortized processing a
+ * present gets.  Any other blt goes to the host with the stream recorded
+ * before it, as upstream's drivers flush one: what the runtime blts for
+ * itself (into a redirection or shared surface) another device reads next. */
+static HRESULT
+tritonDxgiBltDone(PTRITON_DEVICE pD, DXGI_DDI_ARG_BLT_FLAGS Flags)
+{
+   HRESULT hr = S_OK;
+   if (Flags.Present) {
+      hr = tritonPresentSync(pD);
+      if (SUCCEEDED(hr))
+         tritonPresentAmortize(&pD->core);
+   } else {
+      tritonSubmitFlush(pD, D3D11_CONTEXT_TYPE_ALL, NULL, NULL);
+   }
+   InterlockedDecrement(&pD->km.presentInFlight);
+   return hr;
+}
+
 static HRESULT APIENTRY
 tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
 {
@@ -173,6 +194,7 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
    cb.pDXGIContext   = pArgs->pDXGIContext;
    cb.hContext       = pD->km.hKMContext;
    HRESULT hr = tritonPresentSubmitCb(pD, &cb);
+   tritonPresentAmortize(&pD->core);
    InterlockedDecrement(&pD->km.presentInFlight);
    return hr;
 }
@@ -220,6 +242,8 @@ tritonDxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *pArgs)
       memset(&cb, 0, sizeof(cb));
       cb.hPrimaryAllocation = r->km.hKMAllocation;
       hr = pD->km.KTCallbacks.pfnSetDisplayModeCb(pD->core.hRTDevice.handle, &cb);
+      if (SUCCEEDED(hr))
+         tritonPresentAmortize(&pD->core);
    }
    InterlockedDecrement(&pD->km.presentInFlight);
    return hr;
@@ -426,11 +450,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                               (DXGI_FORMAT)dst->core.Format);
       tritonPresentUnlock(pD);
       tritonMarkWritten(&pD->core, &dst->core);
-      {
-         const HRESULT shr = Flags.Present ? tritonPresentSync(pD) : S_OK;
-         InterlockedDecrement(&pD->km.presentInFlight);
-         return shr;
-      }
+      return tritonDxgiBltDone(pD, Flags);
    }
 
    /* A blt with no destination rectangle which has to be drawn -- a rotated
@@ -512,11 +532,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
          }
          if (SUCCEEDED(shr)) {
             tritonMarkWritten(&pD->core, &dst->core);
-            {
-               const HRESULT phr = Flags.Present ? tritonPresentSync(pD) : S_OK;
-               InterlockedDecrement(&pD->km.presentInFlight);
-               return phr;
-            }
+            return tritonDxgiBltDone(pD, Flags);
          }
          /* Fall through to the clamped copy as a last resort. */
       }
@@ -555,19 +571,8 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    tritonMarkWritten(&pD->core, &dst->core);
    /* A presentation blt is the present: no pfnPresentCb follows it, so the
     * wait orders whatever dxgkrnl queues next on the present context.  A blt
-    * which is not one goes to the host with the stream recorded before it,
-    * as upstream's drivers flush one: what the runtime blts for itself (into
-    * a redirection or shared surface) another device reads next.  No gate:
-    * nothing is queued behind it on the present context. */
-   {
-      HRESULT shr = S_OK;
-      if (Flags.Present)
-         shr = tritonPresentSync(pD);
-      else
-         tritonSubmitFlush(pD, D3D11_CONTEXT_TYPE_ALL, NULL, NULL);
-      InterlockedDecrement(&pD->km.presentInFlight);
-      return shr;
-   }
+    * which is not one is flushed (tritonDxgiBltDone). */
+   return tritonDxgiBltDone(pD, Flags);
 }
 
 static HRESULT APIENTRY
