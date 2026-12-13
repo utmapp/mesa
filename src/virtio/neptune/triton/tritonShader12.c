@@ -10,6 +10,7 @@
  */
 
 #include "triton12.h"
+#include "tritonWa12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"
@@ -264,7 +265,7 @@ t12OutputSig(const TRITON12_SHADER *s, TritonDxbcSig *out, UINT max)
  * FALSE when an entry names a register the signature lacks: the host's
  * stream output cannot take an entry without a name (D3DMetal dereferences
  * it, see tritonFillSoDecl), so no pipeline state is made from it. */
-BOOL
+static BOOL
 t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
                     D3D12_SO_DECLARATION_ENTRY *entries, TritonDxbcSig *sigs,
                     UINT maxSigs, D3D12_STREAM_OUTPUT_DESC *out)
@@ -295,4 +296,65 @@ t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src,
     out->NumStrides       = gs->cSoStrides;
     out->RasterizedStream = gs->SoRasterizedStream;
     return TRUE;
+}
+
+/* The stream output description of a pipeline whose geometry shader was
+ * made with one.  *ppFree is what the description points into, the
+ * caller's to free once the pipeline is created; S_OK with nothing set
+ * when the pipeline has no stream output.
+ *
+ * Only for a geometry shader with bytecode.  One without (stream output
+ * of the vertex or domain shader) would make a pipeline state with stream
+ * output and no geometry shader, and on D3DMetal those draw wrong, with
+ * a declaration that resolves correctly (one entry, the shader's output
+ * register 0, 16-byte stride, stream 0 rasterized). */
+HRESULT
+triton12_pso_stream_output(const TRITON12_SHADER *gs,
+                              D3D12_STREAM_OUTPUT_DESC *pOut, void **ppFree)
+{
+    enum { SO_SIGS_MAX = 128 };
+    *ppFree = NULL;
+    if (!gs || !gs->HasSo || !gs->cSoDecl || !gs->pDxbc)
+        return S_OK;
+    /* The entries, which the description keeps a pointer to, and after
+     * them the signature entries they are named from. */
+    const SIZE_T cbEntries = gs->cSoDecl * sizeof(D3D12_SO_DECLARATION_ENTRY);
+    void *mem = HeapAlloc(GetProcessHeap(), 0,
+                          cbEntries + SO_SIGS_MAX * sizeof(TritonDxbcSig));
+    if (!mem)
+        return E_OUTOFMEMORY;
+    D3D12_SO_DECLARATION_ENTRY *entries = (D3D12_SO_DECLARATION_ENTRY *)mem;
+    TritonDxbcSig *sigs = (TritonDxbcSig *)((BYTE *)mem + cbEntries);
+    if (!t12StreamOutputDesc(gs, gs, entries, sigs, SO_SIGS_MAX, pOut)) {
+        HeapFree(GetProcessHeap(), 0, mem);
+        return E_INVALIDARG;
+    }
+    *ppFree = mem;
+    return S_OK;
+}
+
+/* The vertex shader of a pipeline with its integer inputs typed from the
+ * layout's vertex formats, for a host which asks for that (as the D3D11
+ * input-layout path does).  Returns the bytecode *pVS now points to, the
+ * caller's to free once the pipeline is created, or NULL when the shader
+ * is used as it is. */
+void *
+triton12_wa_pso_vertex_shader(const TRITON12_SHADER *vs, const TRITON12_ELAYOUT *el,
+                              D3D12_SHADER_BYTECODE *pVS)
+{
+    if (!el || !vs || !vs->pDxbc || vs->IsDxil ||
+        !(triton_npt_workaround_flags() & TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT))
+        return NULL;
+    unsigned char compReg[32] = { 0 };
+    for (UINT i = 0; i < el->NumElements; i++)
+        if (el->Elements[i].InputRegister < 32)
+            compReg[el->Elements[i].InputRegister] =
+                tritonDxbcFormatCompType((UINT)el->Elements[i].Format);
+    SIZE_T cbRecon = 0;
+    void *pRecon = tritonReconcileVsInputSig(vs->pDxbc, vs->cbDxbc, compReg, &cbRecon);
+    if (pRecon) {
+        pVS->pShaderBytecode = pRecon;
+        pVS->BytecodeLength  = cbRecon;
+    }
+    return pRecon;
 }

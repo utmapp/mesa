@@ -88,6 +88,9 @@ typedef struct TRITON12_DEVICE_CORE {
      * t12CreateHeapAndResource forwards CreateReservedResource; 0 takes
      * the committed backing instead. */
     UINT                         HostTiledTier;
+    /* The host maps a texture's memory in rows and takes that layout
+     * (the adapter's probe, read when the device is created). */
+    BOOL                         CpuVisibleTextures;
     /* R4 (_0040+) creates command lists with no allocator; the host API
      * needs one at create, so each list type gets a device-level scratch
      * allocator that only ever backs the empty create-then-close.
@@ -747,8 +750,20 @@ void t12HeapProps(const D3D12DDIARG_CREATEHEAP_0001 *pH, D3D12_HEAP_PROPERTIES *
 BOOL t12IsSimpleTexture2D(const D3D12DDIARG_CREATERESOURCE_0003 *pRes);
 void convert_D3D12DDI_HEAP_FLAGS_D3D12_HEAP_FLAGS(const D3D12DDI_HEAP_FLAGS *in, D3D12_HEAP_FLAGS *out);
 BOOL t12RowMajorCapable(const D3D12DDIARG_CREATERESOURCE_0003 *pRes);
+/* The layout of a texture being created (tritonResourceLayout12.c): on a host
+ * which maps a texture in rows, one on a CPU-visible heap is asked for with
+ * that layout, and the resource remembers it for its own description.  r is
+ * NULL when only the description is wanted. */
+void t12ResourceLayout(TRITON12_DEVICE_CORE *p, TRITON12_RESOURCE_CORE *r,
+                       const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
+                       const D3D12_HEAP_PROPERTIES *pProps,
+                       D3D12_RESOURCE_DESC *pDesc);
 void t12ResourceDesc(const D3D12DDIARG_CREATERESOURCE_0003 *pR, D3D12_RESOURCE_DESC *pDesc);
-void t12UseCpuLayout(PTRITON12_DEVICE p, PTRITON12_RESOURCE r, const D3D12DDIARG_CREATERESOURCE_0003 *pRes, const D3D12_HEAP_PROPERTIES *pProps, D3D12_RESOURCE_DESC *pDesc);
 VOID t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs, D3D12DDI_HSHADER hShader, const char *tag, int tessellation);
-BOOL t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src, D3D12_SO_DECLARATION_ENTRY *entries, TritonDxbcSig *sigs, UINT maxSigs, D3D12_STREAM_OUTPUT_DESC *out);
+
+/* A capability of the adapter which is the host's to answer
+ * (tritonCaps12.c); hostCaps is the capset's TRITON_HOSTCAP_* word. */
+struct triton_host_caps12;
+HRESULT triton12GetCapsFromHost(const struct triton_host_caps12 *hc, UINT32 hostCaps,
+                                const D3D12DDIARG_GETCAPS *pArgs);
 #endif /* TRITON12_H */

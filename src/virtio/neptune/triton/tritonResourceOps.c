@@ -18,7 +18,7 @@
  * CreateBuffer/CreateTexture* initial-data forms. The caller owns the
  * returned heap buffer. NULL when there is no initial data, and also when
  * the allocation failed, which *pOom reports. */
-D3D11_SUBRESOURCE_DATA *
+static D3D11_SUBRESOURCE_DATA *
 tritonBuildInitData(const D3D11DDIARG_CREATERESOURCE *a, BOOL *pOom)
 {
     *pOom = FALSE;
@@ -41,6 +41,129 @@ tritonBuildInitData(const D3D11DDIARG_CREATERESOURCE *a, BOOL *pOom)
         p[i].SysMemSlicePitch = a->pInitialDataUP[i].SysMemSlicePitch;
     }
     return p;
+}
+
+/* The fields of a new resource which its description gives.  The size is
+ * that of the first mip. */
+void
+tritonResourceCoreInit(TRITON_RESOURCE_CORE *r,
+                       const D3D11DDIARG_CREATERESOURCE *pArgs,
+                       D3D10DDI_HRTRESOURCE hRTResource)
+{
+    r->hRTResource = hRTResource;
+    r->Format      = pArgs->Format;
+    r->MipLevels   = pArgs->MipLevels;
+    r->ArraySize   = pArgs->ArraySize;
+    r->BindFlags   = pArgs->BindFlags;
+    r->MiscFlags   = pArgs->MiscFlags;
+    r->MapFlags    = pArgs->MapFlags;
+    r->Usage       = pArgs->Usage;
+    r->SampleDesc  = pArgs->SampleDesc;
+    r->ByteStride  = pArgs->ByteStride;
+    r->pResource   = NULL;
+    r->pViewList   = NULL;
+    if (pArgs->pMipInfoList) {
+        r->Width  = pArgs->pMipInfoList[0].TexelWidth;
+        r->Height = pArgs->pMipInfoList[0].TexelHeight;
+        r->Depth  = pArgs->pMipInfoList[0].TexelDepth;
+    } else {
+        r->Width = r->Height = r->Depth = 0;
+    }
+}
+
+/* The fields of an opened 2D texture which its description gives: the
+ * open's counterpart of tritonResourceCoreInit, for a winsys which opens
+ * the object itself (a texture another device or process shared) and sets
+ * pResource to it. */
+void
+tritonResourceCoreInitOpened(TRITON_RESOURCE_CORE *r,
+                             const D3D11_TEXTURE2D_DESC *desc,
+                             D3D10DDI_HRTRESOURCE hRTResource)
+{
+    r->hRTResource = hRTResource;
+    r->Format      = desc->Format;
+    r->Width       = desc->Width;
+    r->Height      = desc->Height;
+    r->Depth       = 1;
+    r->MipLevels   = desc->MipLevels ? desc->MipLevels : 1;
+    r->ArraySize   = desc->ArraySize ? desc->ArraySize : 1;
+    r->BindFlags   = desc->BindFlags;
+    r->MiscFlags   = desc->MiscFlags;
+    r->MapFlags    = 0;
+    r->Usage       = (UINT)desc->Usage; /* the DDI and API values agree */
+    r->SampleDesc.Count   = desc->SampleDesc.Count ? desc->SampleDesc.Count : 1;
+    r->SampleDesc.Quality = desc->SampleDesc.Quality;
+    r->ByteStride  = 0;
+    r->pResource   = NULL;
+    r->pViewList   = NULL;
+}
+
+/* Create the host object of a resource as its description says, a 2D
+ * texture with the bind and misc flags the caller adds to it. */
+HRESULT
+tritonResourceCreateHost(TRITON_DEVICE_CORE *pD, TRITON_RESOURCE_CORE *r,
+                         const D3D11DDIARG_CREATERESOURCE *pArgs,
+                         UINT extraBind, UINT extraMisc)
+{
+    BOOL initOom;
+    D3D11_SUBRESOURCE_DATA *initData = tritonBuildInitData(pArgs, &initOom);
+    if (initOom)
+        return E_OUTOFMEMORY;
+    HRESULT hr = E_NOTIMPL;
+
+    switch (pArgs->ResourceDimension) {
+    case D3D10DDIRESOURCE_TEXTURE2D: {
+        CONVERT(TEXTURE2D_DESC, D3D11DDIARG, D3D11, pArgs, tex2d);
+        tex2d.BindFlags |= extraBind;
+        tex2d.MiscFlags |= extraMisc;
+        ID3D11Texture2D *tex = NULL;
+        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &tex2d, initData, &tex);
+        if (SUCCEEDED(hr) && tex)
+            r->pResource = (ID3D11Resource *)tex;
+        break;
+    }
+    case D3D10DDIRESOURCE_BUFFER:
+    case D3D11DDIRESOURCE_BUFFEREX: {
+        CONVERT(BUFFER_DESC, D3D11DDIARG, D3D11, pArgs, d);
+        ID3D11Buffer *buf = NULL;
+        hr = ID3D11Device5_CreateBuffer(pD->pDev, &d, initData, &buf);
+        if (SUCCEEDED(hr) && buf)
+            r->pResource = (ID3D11Resource *)buf;
+        break;
+    }
+    case D3D10DDIRESOURCE_TEXTURE1D: {
+        CONVERT(TEXTURE1D_DESC, D3D11DDIARG, D3D11, pArgs, d);
+        ID3D11Texture1D *tex = NULL;
+        hr = ID3D11Device5_CreateTexture1D(pD->pDev, &d, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        break;
+    }
+    case D3D10DDIRESOURCE_TEXTURE3D: {
+        CONVERT(TEXTURE3D_DESC, D3D11DDIARG, D3D11, pArgs, d);
+        ID3D11Texture3D *tex = NULL;
+        hr = ID3D11Device5_CreateTexture3D(pD->pDev, &d, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        break;
+    }
+    case D3D10DDIRESOURCE_TEXTURECUBE: {
+        D3D11_TEXTURE2D_DESC d = {};
+        CONVERT_DISPATCH(TEXTURECUBE_DESC, D3D11DDIARG, D3D11, pArgs, &d);
+        ID3D11Texture2D *tex = NULL;
+        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        break;
+    }
+    default:
+        TR_LOG("CreateResource: unsupported resource dimension");
+        hr = E_INVALIDARG;
+        break;
+    }
+
+    if (initData) HeapFree(GetProcessHeap(), 0, initData);
+
+    if (SUCCEEDED(hr) && !r->pResource)
+        hr = E_OUTOFMEMORY;
+    return hr;
 }
 
 void APIENTRY

@@ -500,7 +500,7 @@ tritonCheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format, UINT *pOu
                               TRITON_CACHE_VALID | (LONG64)*pOut);
 }
 
-void APIENTRY
+static void APIENTRY
 tritonCheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format,
                                     UINT SampleCount, UINT *pNumQualityLevels)
 {

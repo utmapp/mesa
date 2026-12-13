@@ -390,9 +390,9 @@ tritonWaTirSetRenderTargets(D3D10DDI_HDEVICE hDevice,
                             UINT NumUAVs, UINT UAVRangeStart,
                             UINT UAVRangeSize)
 {
-    tritonSetRenderTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV, phUAVs,
-                           pUAVInitialCounts, UAVStartSlot, NumUAVs,
-                           UAVRangeStart, UAVRangeSize);
+    tritonWaOmSetRenderTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV, phUAVs,
+                               pUAVInitialCounts, UAVStartSlot, NumUAVs,
+                               UAVRangeStart, UAVRangeSize);
     tritonUpdateTirPixelShader((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate);
 }
 

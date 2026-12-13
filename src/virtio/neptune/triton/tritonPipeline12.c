@@ -17,6 +17,7 @@
  */
 
 #include "triton12.h"
+#include "tritonWa12.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"
@@ -548,51 +549,17 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
         return hr;
     }
 
-    /* Stream output, declared with the geometry shader. */
-    D3D12_SO_DECLARATION_ENTRY *soEntries = NULL;
-    TritonDxbcSig *soSigs = NULL;
-    const PTRITON12_SHADER gs = (PTRITON12_SHADER)pArgs->hGeometryShader.pDrvPrivate;
-    /* Only for a geometry shader with bytecode.  One without (stream output
-     * of the vertex or domain shader) would make a pipeline state with stream
-     * output and no geometry shader, and on D3DMetal those draw wrong, with
-     * a declaration that resolves correctly (one entry, the shader's output
-     * register 0, 16-byte stride, stream 0 rasterized). */
-    if (gs && gs->HasSo && gs->cSoDecl && gs->pDxbc) {
-        const PTRITON12_SHADER src = gs;
-        enum { SO_SIGS_MAX = 128 };
-        soEntries = (D3D12_SO_DECLARATION_ENTRY *)
-            HeapAlloc(GetProcessHeap(), 0, gs->cSoDecl * sizeof(*soEntries));
-        soSigs = (TritonDxbcSig *)
-            HeapAlloc(GetProcessHeap(), 0, SO_SIGS_MAX * sizeof(*soSigs));
-        hr = !soEntries || !soSigs ? E_OUTOFMEMORY
-           : !t12StreamOutputDesc(gs, src, soEntries, soSigs, SO_SIGS_MAX,
-                                  &gd.StreamOutput) ? E_INVALIDARG : S_OK;
-        if (FAILED(hr)) {
-            if (soEntries) HeapFree(GetProcessHeap(), 0, soEntries);
-            if (soSigs) HeapFree(GetProcessHeap(), 0, soSigs);
-            if (vsSigs) HeapFree(GetProcessHeap(), 0, vsSigs);
-            return hr;
-        }
+    /* Stream output, declared with the geometry shader, and the vertex
+     * shader as the host needs it for this layout: tritonShader12.c. */
+    void *pSoFree = NULL;
+    hr = triton12_pso_stream_output(
+        (const TRITON12_SHADER *)pArgs->hGeometryShader.pDrvPrivate,
+        &gd.StreamOutput, &pSoFree);
+    if (FAILED(hr)) {
+        if (vsSigs) HeapFree(GetProcessHeap(), 0, vsSigs);
+        return hr;
     }
-
-    /* The host-backend vertex-fetch workaround the D3D11 input-layout path
-     * applies: type the VS's integer inputs from the bound vertex formats. */
-    void *pReconVs = NULL;
-    if (el && vsForIsgn && vsForIsgn->pDxbc && !vsForIsgn->IsDxil &&
-        (triton_npt_workaround_flags() & TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT)) {
-        unsigned char compReg[32] = { 0 };
-        for (UINT i = 0; i < el->NumElements; i++)
-            if (el->Elements[i].InputRegister < 32)
-                compReg[el->Elements[i].InputRegister] =
-                    tritonDxbcFormatCompType((UINT)el->Elements[i].Format);
-        SIZE_T cbRecon = 0;
-        pReconVs = tritonReconcileVsInputSig(vsForIsgn->pDxbc, vsForIsgn->cbDxbc,
-                                             compReg, &cbRecon);
-        if (pReconVs) {
-            gd.VS.pShaderBytecode = pReconVs;
-            gd.VS.BytecodeLength  = cbRecon;
-        }
-    }
+    void *pReconVs = triton12_wa_pso_vertex_shader(vsForIsgn, el, &gd.VS);
 
     if (depthBounds) {
         hr = t12CreateStreamPipelineState(p, &gd, NULL, NULL, TRUE, pso);
@@ -607,10 +574,8 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     }
     if (pReconVs)
         HeapFree(GetProcessHeap(), 0, pReconVs);
-    if (soEntries)
-        HeapFree(GetProcessHeap(), 0, soEntries);
-    if (soSigs)
-        HeapFree(GetProcessHeap(), 0, soSigs);
+    if (pSoFree)
+        HeapFree(GetProcessHeap(), 0, pSoFree);
     if (vsSigs)
         HeapFree(GetProcessHeap(), 0, vsSigs);
     return hr;

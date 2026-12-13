@@ -130,7 +130,8 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         D3D12_RESOURCE_DESC desc;
         t12HeapProps(pHeapDesc, &props);
         t12ResourceDesc(pResDesc, &desc);
-        t12UseCpuLayout(p, r, pResDesc, &props, &desc);
+        t12ResourceLayout(&p->core, r ? &r->core : NULL, pResDesc, &props,
+                          &desc);
         const BOOL primary = !!(pHeapDesc->Flags & D3D12DDI_HEAP_FLAG_PRIMARY);
         /* PRIMARY or RT texture.  COHERENT_SYSTEMWIDE (0x8) is NOT a
          * sharing flag: it marks CPU-coherent (UPLOAD/READBACK) memory
@@ -407,7 +408,8 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
             return hr;
         }
         if (base && base->core.pPlaceHeap) {
-            t12UseCpuLayout(p, r, pResDesc, &base->core.PlaceProps, &desc);
+            t12ResourceLayout(&p->core, r ? &r->core : NULL, pResDesc,
+                              &base->core.PlaceProps, &desc);
             hr = ID3D12Device14_CreatePlacedResource(
                 p->core.pDev, base->core.pPlaceHeap, off, &desc,
                 (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,

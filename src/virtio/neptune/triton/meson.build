@@ -6,6 +6,7 @@ triton_src = files(
   'tritonDDI.c',
   'tritonDDI12.c',
   'tritonFormat12.c',
+  'tritonCaps12.c',
   'tritonFeatures12.c',
   'tritonDescriptor12.c',
   'tritonResource12.c',
@@ -30,6 +31,7 @@ triton_src = files(
   'tritonFormat.c',
   'tritonDxgi.c',
   'tritonBlt.c',
+  'tritonCaps.c',
   'tritonPresent.c',
   'tritonKm.c',
   'tritonSharedBridge.c',
@@ -97,10 +99,7 @@ libneptune_umd = shared_library(
          '../npt_entry_d3d12.c')],
   include_directories : triton_incs,
   dependencies : [npt_deps, dep_dxbc_spv_bytecode],
-  # The imported translation declares its entry points in the files which
-  # fill the DDI tables (tritonDDI.c, tritonDDI12.c), not in headers.
-  c_args : npt_c_args + ['/guard:cf'] +
-           cc.get_supported_arguments('-Wno-missing-prototypes'),
+  c_args : npt_c_args + ['/guard:cf'],
   cpp_args : ['/guard:cf'],
   # d3d10umddi.h redeclares many D3D10_* numeric constants as file-scope
   # `const UINT` variables on top of the #define forms in d3d10.h.  In C

@@ -214,6 +214,24 @@ void tritonHostCapsNoteUnreachable(const char *api, const char *name,
                                           _k ? (UINT64)(hostval) : 0, reason); \
     } while (0)
 
+/* The same for a D3D11 capability, of the snapshot `hc`. */
+#define HC11(bit) ((hc->have & TRITON_HC11_##bit) != 0)
+#define CAP11_HOST(name, lv, bit, hv) \
+    TRITON_CAP_HOST("d3d11", name, lv, HC11(bit), hv)
+#define CAP11_FIXED(name, lv, bit, hv, v, why) \
+    TRITON_CAP_FIXED("d3d11", name, lv, HC11(bit), hv, v, why)
+#define CAP11_TODO(name, lv, bit, hv, v, why) \
+    TRITON_CAP_TODO("d3d11", name, lv, HC11(bit), hv, v, why)
+
+/* The same for a D3D12 capability. */
+#define HC12(bit) ((hc->have & TRITON_HC12_##bit) != 0)
+#define CAP12_HOST(name, lv, bit, hv) \
+    TRITON_CAP_HOST("d3d12", name, lv, HC12(bit), hv)
+#define CAP12_FIXED(name, lv, bit, hv, v, why) \
+    TRITON_CAP_FIXED("d3d12", name, lv, HC12(bit), hv, v, why)
+#define CAP12_TODO(name, lv, bit, hv, v, why) \
+    TRITON_CAP_TODO("d3d12", name, lv, HC12(bit), hv, v, why)
+
 #ifdef __cplusplus
 }
 #endif

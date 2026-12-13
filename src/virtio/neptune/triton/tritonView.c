@@ -154,18 +154,22 @@ tritonDestroyRenderTargetView(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRENDERTARGETVI
     v->pResource = NULL;
 }
 
-void APIENTRY
-tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
-                       const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
-                       UINT NumRTVs,
-                       UINT ClearSlots,
-                       D3D10DDI_HDEPTHSTENCILVIEW hDSV,
-                       const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
-                       const UINT *pUAVInitialCounts,
-                       UINT UAVStartSlot,
-                       UINT NumUAVs,
-                       UINT UAVRangeStart,
-                       UINT UAVRangeSize)
+/* Bind the output merger's targets and unordered access views.  FALSE when
+ * the arguments name more slots than there are, and nothing was bound;
+ * *pHasTargets is whether a render target or the depth stencil view is. */
+BOOL
+tritonOmBindTargets(D3D10DDI_HDEVICE hDevice,
+                    const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+                    UINT NumRTVs,
+                    UINT ClearSlots,
+                    D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+                    const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
+                    const UINT *pUAVInitialCounts,
+                    UINT UAVStartSlot,
+                    UINT NumUAVs,
+                    UINT UAVRangeStart,
+                    UINT UAVRangeSize,
+                    BOOL *pHasTargets)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     /* `ClearSlots` (DDI) signals additional slots beyond NumRTVs that
@@ -177,7 +181,7 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
     if (NumRTVs > D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT) {
         TR_LOG("SetRenderTargets: NumRTVs %u exceeds max %u",
                NumRTVs, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT);
-        return;
+        return FALSE;
     }
     (void)ClearSlots;
     ID3D11RenderTargetView *aRTV[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
@@ -201,7 +205,7 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
         UAVStartSlot = NumRTVs;
     if (UAVStartSlot > D3D11_1_UAV_SLOT_COUNT ||
         NumUAVs > D3D11_1_UAV_SLOT_COUNT - UAVStartSlot)
-        return;
+        return FALSE;
     ID3D11UnorderedAccessView *aUAV[D3D11_1_UAV_SLOT_COUNT] = {};
     for (UINT i = 0; i < NumUAVs; ++i) {
         PTRITON_UAVIEW u = phUAVs
@@ -212,15 +216,10 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
     ID3D11DeviceContext4_OMSetRenderTargetsAndUnorderedAccessViews(
         pD->pCtx, NumRTVs, aRTV, pDSV,
         UAVStartSlot, NumUAVs, aUAV, NumUAVs ? pUAVInitialCounts : NULL);
-
-    BOOL hasTargets = pDSV != NULL;
-    for (UINT i = 0; i < NumRTVs && !hasTargets; ++i)
-        hasTargets = aRTV[i] != NULL;
-    if (hasTargets != pD->pWa->omHasTargets) {
-        pD->pWa->omHasTargets = hasTargets;
-        if (pD->pWa->omBlendSet && pD->pWa->omSampleMask != 0xFFFFFFFFu)
-            tritonApplyBlendState(pD);
-    }
+    *pHasTargets = pDSV != NULL;
+    for (UINT i = 0; i < NumRTVs && !*pHasTargets; ++i)
+        *pHasTargets = aRTV[i] != NULL;
+    return TRUE;
 }
 
 /* ---------- ShaderResourceView ---------- */

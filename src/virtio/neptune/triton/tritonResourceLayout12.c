@@ -95,13 +95,13 @@ t12ForceRowMajorOnCpuHeap(BOOL cpuVisibleTextures,
  * DDIs answer from it, and the runtime refuses CPU access to a resource it
  * believes is swizzled. */
 void
-t12UseCpuLayout(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
-                const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
-                const D3D12_HEAP_PROPERTIES *pProps, D3D12_RESOURCE_DESC *pDesc)
+t12ResourceLayout(TRITON12_DEVICE_CORE *p, TRITON12_RESOURCE_CORE *r,
+                  const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
+                  const D3D12_HEAP_PROPERTIES *pProps,
+                  D3D12_RESOURCE_DESC *pDesc)
 {
-    t12ForceRowMajorOnCpuHeap(triton12CpuVisibleTextures(p->km.pAdapter), pRes,
-                              pProps, pDesc);
+    t12ForceRowMajorOnCpuHeap(p->CpuVisibleTextures, pRes, pProps, pDesc);
     if (r && pDesc->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR &&
         pRes->ResourceType != D3D12DDI_RT_BUFFER)
-        r->core.Desc.Layout = D3D12DDI_TL_ROW_MAJOR;
+        r->Desc.Layout = D3D12DDI_TL_ROW_MAJOR;
 }

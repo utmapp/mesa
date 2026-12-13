@@ -18,7 +18,6 @@
 
 /* tritonQuery.c; the DDI table in tritonDDI.c carries the same prototype. */
 void APIENTRY tritonCheckFormatSupport(D3D10DDI_HDEVICE, DXGI_FORMAT, UINT *);
-BOOL tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format);
 
 
 /* Exporter side of the shared/presentable texture plumbing.  The host
@@ -106,19 +105,8 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
         return;
     }
 
-    r->core.hRTResource = hRTResource;
-    r->core.Format      = pArgs->Format;
-    r->core.MipLevels   = pArgs->MipLevels;
-    r->core.ArraySize   = pArgs->ArraySize;
-    r->core.BindFlags   = pArgs->BindFlags;
-    r->core.MiscFlags   = pArgs->MiscFlags;
-    r->core.MapFlags    = pArgs->MapFlags;
-    r->core.Usage       = pArgs->Usage;
-    r->core.SampleDesc  = pArgs->SampleDesc;
-    r->core.ByteStride  = pArgs->ByteStride;
-    r->core.pResource        = NULL;
+    tritonResourceCoreInit(&r->core, pArgs, hRTResource);
     r->km.pPresentCompanion = NULL;
-    r->core.pViewList        = NULL;
     /* A resource is a display primary only when the runtime supplies
      * pPrimaryDesc (d3d10umddi.h: "If pPrimaryDesc absent, blt/copy style
      * is implied when used with Present").  BIND_PRESENT alone marks any
@@ -160,15 +148,6 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
                      (presentOnly && exportableShape));
     const BOOL needCompanion = presentOnly && !exportableShape;
 
-
-    /* Top-level dimensions come from the mip-0 entry of pMipInfoList. */
-    if (pArgs->pMipInfoList) {
-        r->core.Width  = pArgs->pMipInfoList[0].TexelWidth;
-        r->core.Height = pArgs->pMipInfoList[0].TexelHeight;
-        r->core.Depth  = pArgs->pMipInfoList[0].TexelDepth;
-    } else {
-        r->core.Width = r->core.Height = r->core.Depth = 0;
-    }
 
     /* A host create is asynchronous and reports nothing back, so a texture
      * whose format the host cannot make must be refused here: forwarded, the
@@ -244,75 +223,23 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
      * A back buffer that reaches here only for BIND_PRESENT never asked for
      * MISC_SHARED, so its host storage would not be exportable and the
      * export below would fail; force it on as the primary path above does. */
-    D3D11_TEXTURE2D_DESC tex2d = {};
-
-    BOOL initOom;
-    D3D11_SUBRESOURCE_DATA *initData = tritonBuildInitData(pArgs, &initOom);
-    if (initOom) {
-        tritonSetCreateError(&pD->core, E_OUTOFMEMORY);
-        return;
-    }
-    HRESULT hr = E_NOTIMPL;
-
-    switch (pArgs->ResourceDimension) {
-    case D3D10DDIRESOURCE_TEXTURE2D: {
-        CONVERT_DISPATCH(TEXTURE2D_DESC, D3D11DDIARG, D3D11, pArgs, &tex2d);
-        if (isShared) {
-            if (tex2d.Usage != D3D11_USAGE_STAGING)
-                tex2d.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
-            tex2d.MiscFlags |= D3D11_RESOURCE_MISC_SHARED;
-        }
-        ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture2D(pD->core.pDev, &tex2d, initData, &tex);
-        if (SUCCEEDED(hr) && tex)
-            r->core.pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    case D3D10DDIRESOURCE_BUFFER:
-    case D3D11DDIRESOURCE_BUFFEREX: {
-        CONVERT(BUFFER_DESC, D3D11DDIARG, D3D11, pArgs, d);
-        ID3D11Buffer *buf = NULL;
-        hr = ID3D11Device5_CreateBuffer(pD->core.pDev, &d, initData, &buf);
-        if (SUCCEEDED(hr) && buf)
-            r->core.pResource = (ID3D11Resource *)buf;
-        break;
-    }
-    case D3D10DDIRESOURCE_TEXTURE1D: {
-        CONVERT(TEXTURE1D_DESC, D3D11DDIARG, D3D11, pArgs, d);
-        ID3D11Texture1D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture1D(pD->core.pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->core.pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    case D3D10DDIRESOURCE_TEXTURE3D: {
-        CONVERT(TEXTURE3D_DESC, D3D11DDIARG, D3D11, pArgs, d);
-        ID3D11Texture3D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture3D(pD->core.pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->core.pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    case D3D10DDIRESOURCE_TEXTURECUBE: {
-        D3D11_TEXTURE2D_DESC d = {};
-        CONVERT_DISPATCH(TEXTURECUBE_DESC, D3D11DDIARG, D3D11, pArgs, &d);
-        ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture2D(pD->core.pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->core.pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    default:
-        TR_LOG("CreateResource: unsupported resource dimension");
-        hr = E_INVALIDARG;
-        break;
-    }
-
-    if (initData) HeapFree(GetProcessHeap(), 0, initData);
-
-    if (FAILED(hr) || !r->core.pResource) {
+    const UINT extraBind = isShared && pArgs->Usage != D3D10_DDI_USAGE_STAGING
+                               ? D3D11_BIND_SHADER_RESOURCE : 0;
+    const UINT extraMisc = isShared ? D3D11_RESOURCE_MISC_SHARED : 0;
+    const HRESULT hr = tritonResourceCreateHost(&pD->core, &r->core, pArgs,
+                                                extraBind, extraMisc);
+    if (FAILED(hr)) {
         TR_LOG("CreateResource: failed dim=%d hr=0x%08lx", pArgs->ResourceDimension, hr);
-        tritonSetCreateError(&pD->core, FAILED(hr) ? hr : E_OUTOFMEMORY);
+        tritonSetCreateError(&pD->core, hr);
         return;
     }
 
+    D3D11_TEXTURE2D_DESC tex2d = {};
+    if (isShared) {
+        CONVERT_DISPATCH(TEXTURE2D_DESC, D3D11DDIARG, D3D11, pArgs, &tex2d);
+        tex2d.BindFlags |= extraBind;
+        tex2d.MiscFlags |= extraMisc;
+    }
     if (isShared) {
         if (!tritonRegisterSharedBlob(pD, r, r->core.pResource, (UINT)tex2d.Usage,
                                       tex2d.BindFlags, tex2d.CPUAccessFlags,
@@ -449,10 +376,11 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
         tritonSetCreateError(&pD->core, E_INVALIDARG);
         return;
     }
-    /* Set before any failure return: DestroyResource keys the close of the
-     * opened allocation on it, and the fields below are only cleared once
-     * the open has got further. */
-    r->km.IsOpened = FALSE;
+    /* Cleared before any failure return: DestroyResource follows a failed
+     * open too, and the runtime's memory for the resource holds whatever
+     * was there before (a host texture, an allocation of another
+     * resource's). */
+    memset(r, 0, sizeof(*r));
 
     if (pArgs->NumAllocations < 1 || !pArgs->pOpenAllocationInfo) {
         TR_STUB("OpenResource: no allocation info");
@@ -550,18 +478,21 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
         return;
     }
 
-    memset(r, 0, sizeof(*r));
-    r->core.hRTResource        = hRTResource;
-    r->core.Format             = (DXGI_FORMAT)desc.format;
-    r->core.Width              = desc.width;
-    r->core.Height             = desc.height;
-    r->core.Depth              = 1;
-    r->core.MipLevels          = desc.mip_levels ? desc.mip_levels : 1;
-    r->core.ArraySize          = desc.array_size ? desc.array_size : 1;
-    r->core.BindFlags          = desc.bind_flags;
-    r->core.MiscFlags          = desc.misc_flags;
-    r->core.SampleDesc.Count   = desc.sample_count ? desc.sample_count : 1;
-    r->core.SampleDesc.Quality = 0;
+    {
+        D3D11_TEXTURE2D_DESC td;
+        memset(&td, 0, sizeof(td));
+        td.Width            = desc.width;
+        td.Height           = desc.height;
+        td.MipLevels        = desc.mip_levels;
+        td.ArraySize        = desc.array_size;
+        td.Format           = (DXGI_FORMAT)desc.format;
+        td.SampleDesc.Count = desc.sample_count;
+        td.Usage            = (D3D11_USAGE)desc.usage;
+        td.BindFlags        = desc.bind_flags;
+        td.CPUAccessFlags   = desc.cpu_access_flags;
+        td.MiscFlags        = desc.misc_flags;
+        tritonResourceCoreInitOpened(&r->core, &td, hRTResource);
+    }
     r->km.IsShared           = TRUE;
     /* Consumer: hKMAllocation stays 0 (the exporter frees the blob's
      * allocation); this device's open of it is closed by resource at

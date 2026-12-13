@@ -92,6 +92,11 @@ typedef struct TRITON_DEVICE_CORE {
     const D3D11DDI_CORELAYER_DEVICECALLBACKS        *pUMCallbacks;
     /* The workaround state below, for the code which is given the core. */
     struct TRITON_WA_DEVICE        *pWa;
+    /* The immediate context is not free-threaded, and presentation uses it
+     * from threads of its own: a use of pCtx off the runtime's thread is
+     * between these two. */
+    void (*pfnContextLock)(struct TRITON_DEVICE_CORE *pD);
+    void (*pfnContextUnlock)(struct TRITON_DEVICE_CORE *pD);
 } TRITON_DEVICE_CORE;
 
 /* What working around the host's back end keeps. */
@@ -196,7 +201,7 @@ typedef struct TRITON_KMD_DEVICE {
     HANDLE                          presentEventPool[TRITON_PRESENT_EVENT_POOL];
     UINT                            presentEventPoolCount;
     BOOL                            presentEventPoolArmed[TRITON_PRESENT_EVENT_POOL];
-    /* Stretch/convert blit rig for the DXGI Blt DDI (tritonDxgiBltStretch):
+    /* Stretch/convert blit rig for the DXGI Blt DDI (triton_blt_stretch):
      * a plain CopySubresourceRegion cannot stretch and the host silently
      * copies ZEROS across formats, so Convert/Stretch blts draw a
      * fullscreen triangle instead.  Lazily created under presentLock;
@@ -541,11 +546,6 @@ void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs);
 /* The plain entry points the patch's own follow (tritonState.c,
  * tritonView.c). */
 void APIENTRY tritonSetRasterizerState(D3D10DDI_HDEVICE, D3D10DDI_HRASTERIZERSTATE);
-void APIENTRY tritonSetRenderTargets(D3D10DDI_HDEVICE,
-                                     const D3D10DDI_HRENDERTARGETVIEW *,
-                                     UINT, UINT, D3D10DDI_HDEPTHSTENCILVIEW,
-                                     const D3D11DDI_HUNORDEREDACCESSVIEW *,
-                                     const UINT *, UINT, UINT, UINT, UINT);
 
 /* Fill r's present companion, if any (tritonResource.c). */
 void tritonResourceSyncPresentCompanion(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE r);
@@ -554,9 +554,42 @@ void tritonResourceSyncPresentCompanion(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE
  * and the table fills (generated, gen/triton_ddi_gen.py). */
 #include "tritonDdiGen.h"
 
-D3D11_SUBRESOURCE_DATA * tritonBuildInitData(const D3D11DDIARG_CREATERESOURCE *a, BOOL *pOom);
 BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD);
 void tritonUnbindReconVs(TRITON_DEVICE_CORE *pD);
+/* The output merger's targets (tritonView.c), bound for the entry point
+ * which then follows the binding (tritonWaOm.c). */
+BOOL tritonOmBindTargets(D3D10DDI_HDEVICE hDevice,
+                         const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+                         UINT NumRTVs, UINT ClearSlots,
+                         D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+                         const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
+                         const UINT *pUAVInitialCounts, UINT UAVStartSlot,
+                         UINT NumUAVs, UINT UAVRangeStart, UINT UAVRangeSize,
+                         BOOL *pHasTargets);
+
+/* What creating a resource takes of the translation (tritonResourceOps.c). */
+void tritonResourceCoreInit(TRITON_RESOURCE_CORE *r,
+                            const D3D11DDIARG_CREATERESOURCE *pArgs,
+                            D3D10DDI_HRTRESOURCE hRTResource);
+HRESULT tritonResourceCreateHost(TRITON_DEVICE_CORE *pD, TRITON_RESOURCE_CORE *r,
+                                 const D3D11DDIARG_CREATERESOURCE *pArgs,
+                                 UINT extraBind, UINT extraMisc);
+/* What opening one takes: the fields of a 2D texture the winsys opens
+ * itself, from its description; the winsys then sets pResource. */
+void tritonResourceCoreInitOpened(TRITON_RESOURCE_CORE *r,
+                                  const D3D11_TEXTURE2D_DESC *desc,
+                                  D3D10DDI_HRTRESOURCE hRTResource);
+
+/* Whether the host can make a texture of a format at all.  A host create
+ * reports nothing back, so one it cannot make has to be refused before it
+ * is asked (tritonFormat.c). */
+BOOL tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format);
+
+/* A capability of the adapter which is the host's to answer
+ * (tritonCaps.c); pData is zeroed, DataSize bytes of it. */
+struct triton_host_caps11;
+void tritonGetCapsFromHost(const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE Type,
+                           void *pData, UINT DataSize);
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

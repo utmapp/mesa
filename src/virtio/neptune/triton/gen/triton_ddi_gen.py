@@ -1603,7 +1603,7 @@ HAND = {
     "pfnGsSetShader": "tritonGsSetShader",
     "pfnStagingResourceMap": "tritonResourceMap",
     "pfnStagingResourceUnmap": "tritonResourceUnmap",
-    "pfnSetRenderTargets": "tritonSetRenderTargets",
+    "pfnSetRenderTargets": "tritonWaOmSetRenderTargets",
     "pfnShaderResourceViewReadAfterWriteHazard": "tritonShaderResourceViewReadAfterWriteHazard",
     "pfnResourceReadAfterWriteHazard": "tritonResourceReadAfterWriteHazard",
     "pfnSetBlendState": "tritonSetBlendState",

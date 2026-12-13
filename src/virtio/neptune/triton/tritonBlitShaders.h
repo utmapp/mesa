@@ -1,4 +1,4 @@
-/* Precompiled shaders for the DXGI stretch/convert blit (tritonDxgiBltStretch).
+/* Precompiled shaders for the DXGI stretch/convert blit (triton_blt_stretch).
  * Source: tritonBlit.hlsl (in-tree); compiled with fxc /T vs_5_0|ps_5_0.
  * Regenerate: fxc /T vs_5_0 /E VSBlit /Vn g_tritonBlitVS /Fh ... tritonBlit.hlsl
  *             fxc /T ps_5_0 /E PSBlit /Vn g_tritonBlitPS /Fh ... tritonBlit.hlsl */

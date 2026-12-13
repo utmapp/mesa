@@ -43,3 +43,27 @@ tritonApplyBlendState(TRITON_DEVICE_CORE *pD)
         pD->pCtx, pD->pWa->pOmBlend, pD->pWa->omBlendFactor,
         pD->pWa->omHasTargets ? pD->pWa->omSampleMask : 0xFFFFFFFFu);
 }
+
+/* The targets, bound, and then the sample mask for whether there is one. */
+void APIENTRY
+tritonWaOmSetRenderTargets(D3D10DDI_HDEVICE hDevice,
+                           const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+                           UINT NumRTVs, UINT ClearSlots,
+                           D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+                           const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
+                           const UINT *pUAVInitialCounts, UINT UAVStartSlot,
+                           UINT NumUAVs, UINT UAVRangeStart,
+                           UINT UAVRangeSize)
+{
+    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
+    BOOL hasTargets;
+    if (!tritonOmBindTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV, phUAVs,
+                             pUAVInitialCounts, UAVStartSlot, NumUAVs,
+                             UAVRangeStart, UAVRangeSize, &hasTargets))
+        return;
+    if (hasTargets != pD->pWa->omHasTargets) {
+        pD->pWa->omHasTargets = hasTargets;
+        if (pD->pWa->omBlendSet && pD->pWa->omSampleMask != 0xFFFFFFFFu)
+            tritonApplyBlendState(pD);
+    }
+}

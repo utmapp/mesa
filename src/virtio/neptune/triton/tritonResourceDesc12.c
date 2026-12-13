@@ -279,13 +279,13 @@ t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
          * access to a resource it believes is swizzled -- Map fails
          * E_OUTOFMEMORY inside the runtime, without ever reaching this
          * driver, which breaks upload by Map + WriteToSubresource, the
-         * documented UMA path.  It is what t12UseCpuLayout builds, so the
+         * documented UMA path.  It is what t12ResourceLayout builds, so the
          * two agree.  Where the host gives a texture no CPU address every
          * texture is opaque, and the refusal is the right answer.  The
          * GPU-side layout of a DEFAULT-heap texture is unaffected: it is
          * chosen at create time and its strides are reported truthfully by
          * t12CheckSubresourceInfo. */
-        pOut->Layout = triton12CpuVisibleTextures(p->km.pAdapter) &&
+        pOut->Layout = p->core.CpuVisibleTextures &&
                                t12RowMajorCapable(pRes)
                            ? D3D12DDI_TL_ROW_MAJOR
                            : D3D12DDI_TL_64KB_TILE_UNDEFINED_SWIZZLE;

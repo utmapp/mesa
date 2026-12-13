@@ -521,7 +521,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    /* Stretching and cross-format blts cannot ride CopySubresourceRegion:
     * it has no stretch semantics, and the host silently copies ZEROS
     * between different format families (the blt-model exclusive-fullscreen
-    * present is exactly such a blt -- see tritonDxgiBltStretch).  Route
+    * present is exactly such a blt -- see triton_blt_stretch).  Route
     * them through the draw-based blit; same-format 1:1 blts (DWM's
     * redirection copies) keep the plain copy below. */
    {
@@ -533,10 +533,17 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                                src->core.Format != dst->core.Format;
       if (needStretch && dstW && dstH && bw && bh &&
           src->core.SampleDesc.Count <= 1 && dst->core.SampleDesc.Count <= 1) {
-         HRESULT shr = tritonDxgiBltStretch(pD, dst, DstSubresource,
-                                            DstLeft, DstTop,
-                                            DstRight, DstBottom,
-                                            src, SrcSubresource, &box);
+         const RECT dstRect = { (LONG)DstLeft, (LONG)DstTop,
+                                (LONG)DstRight, (LONG)DstBottom };
+         const RECT srcRect = { (LONG)box.left, (LONG)box.top,
+                                (LONG)box.right, (LONG)box.bottom };
+         const UINT how =
+            (src->km.IsPresentable ? TRITON_BLT_SRC_SHARED_FORMAT : 0) |
+            (dst->km.IsPresentable ? TRITON_BLT_DST_SHARED_FORMAT : 0) |
+            (dst->km.IsShared || dst->km.IsPresentable ? TRITON_BLT_DST_MUTABLE : 0);
+         HRESULT shr = triton_blt_stretch(pD, &dst->core, DstSubresource,
+                                          &dstRect, &src->core, SrcSubresource,
+                                          &srcRect, how);
          if (SUCCEEDED(shr)) {
             if (Flags.Present)
                tritonPresentFlushAndGate(pD, FALSE /* arm */);
