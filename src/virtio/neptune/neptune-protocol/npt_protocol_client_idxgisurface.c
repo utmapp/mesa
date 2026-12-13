@@ -137,11 +137,21 @@ npt_idxgisurface_client_create(struct npt_device *dev, uint64_t host_id)
 /* IDXGISurface1 (tier 1)                                  */
 /* ================================================================== */
 
+/* IDXGISurface1::GetDC has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_idxgisurface1_default_GetDC(void *self, BOOL Discard, HDC * phdc)
 {
-    HRESULT _ret = npt_call_IDXGISurface1_GetDC(npt_com_self_ring(self),npt_com_self_id(self),Discard,phdc);
-    return _ret;
+    (void)self;
+    (void)Discard;
+    if (phdc)
+        memset(phdc, 0, sizeof(*phdc));
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("IDXGISurface1::GetDC is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 HRESULT NPT_STDMETHODCALLTYPE

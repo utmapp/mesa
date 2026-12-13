@@ -79,7 +79,10 @@ npt_sizeof_ID3D11VideoDecoder_GetCreationParameters_reply(const D3D11_VIDEO_DECO
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoDecoder_GetCreationParameters_reply(struct npt_cs_decoder *dec,
                                                           D3D11_VIDEO_DECODER_DESC * pVideoDesc,
                                                           D3D11_VIDEO_DECODER_CONFIG * pConfig,
@@ -101,7 +104,23 @@ npt_decode_ID3D11VideoDecoder_GetCreationParameters_reply(struct npt_cs_decoder 
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoDecoder,
                                        NPT_METHOD_ID3D11VideoDecoder_GetCreationParameters));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoDecoder_GetCreationParameters: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
@@ -112,6 +131,7 @@ npt_decode_ID3D11VideoDecoder_GetCreationParameters_reply(struct npt_cs_decoder 
         if (pConfig)
             npt_decode_D3D11_VIDEO_DECODER_CONFIG(dec, (D3D11_VIDEO_DECODER_CONFIG *)pConfig);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -164,7 +184,14 @@ npt_call_ID3D11VideoDecoder_GetCreationParameters(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoDecoder_GetCreationParameters_reply(dec, pVideoDesc, pConfig, &_ret);
+        if (!npt_decode_ID3D11VideoDecoder_GetCreationParameters_reply(dec, pVideoDesc, pConfig, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pVideoDesc) memset(pVideoDesc, 0, sizeof(*pVideoDesc));
+            if (pConfig) memset(pConfig, 0, sizeof(*pConfig));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -225,7 +252,10 @@ npt_sizeof_ID3D11VideoDecoder_GetDriverHandle_reply(const HANDLE * pDriverHandle
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoDecoder_GetDriverHandle_reply(struct npt_cs_decoder *dec,
                                                     HANDLE * pDriverHandle,
                                                     HRESULT *ret)
@@ -246,7 +276,23 @@ npt_decode_ID3D11VideoDecoder_GetDriverHandle_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoDecoder,
                                        NPT_METHOD_ID3D11VideoDecoder_GetDriverHandle));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoDecoder_GetDriverHandle: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     {
@@ -255,6 +301,7 @@ npt_decode_ID3D11VideoDecoder_GetDriverHandle_reply(struct npt_cs_decoder *dec,
         if (pDriverHandle)
             *pDriverHandle = (HANDLE)(uintptr_t)npt_win32_handle_from_id(_id);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -304,7 +351,13 @@ npt_call_ID3D11VideoDecoder_GetDriverHandle(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoDecoder_GetDriverHandle_reply(dec, pDriverHandle, &_ret);
+        if (!npt_decode_ID3D11VideoDecoder_GetDriverHandle_reply(dec, pDriverHandle, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pDriverHandle) memset(pDriverHandle, 0, sizeof(*pDriverHandle));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

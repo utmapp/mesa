@@ -72,7 +72,10 @@ npt_sizeof_IDXGIOutputDuplication_GetDesc_reply(const DXGI_OUTDUPL_DESC * pDesc)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIOutputDuplication_GetDesc_reply(struct npt_cs_decoder *dec,
                                                 DXGI_OUTDUPL_DESC * pDesc)
 {
@@ -91,12 +94,28 @@ npt_decode_IDXGIOutputDuplication_GetDesc_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIOutputDuplication,
                                        NPT_METHOD_IDXGIOutputDuplication_GetDesc));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIOutputDuplication_GetDesc: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pDesc)
             npt_decode_DXGI_OUTDUPL_DESC(dec, (DXGI_OUTDUPL_DESC *)pDesc);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -145,7 +164,11 @@ npt_call_IDXGIOutputDuplication_GetDesc(struct npt_ring *ring,
     npt_submit_IDXGIOutputDuplication_GetDesc(ring, NPT_CMD_FLAG_REPLY, object_id, pDesc, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_IDXGIOutputDuplication_GetDesc_reply(dec, pDesc);
+        if (!npt_decode_IDXGIOutputDuplication_GetDesc_reply(dec, pDesc)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pDesc) memset(pDesc, 0, sizeof(*pDesc));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -227,7 +250,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppDesktopResource: registered 
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIOutputDuplication_AcquireNextFrame_reply(struct npt_cs_decoder *dec,
                                                          DXGI_OUTDUPL_FRAME_INFO * pFrameInfo,
                                                          IDXGIResource ** ppDesktopResource,
@@ -255,7 +281,23 @@ npt_decode_IDXGIOutputDuplication_AcquireNextFrame_reply(struct npt_cs_decoder *
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIOutputDuplication,
                                        NPT_METHOD_IDXGIOutputDuplication_AcquireNextFrame));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIOutputDuplication_AcquireNextFrame: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
@@ -264,9 +306,10 @@ npt_decode_IDXGIOutputDuplication_AcquireNextFrame_reply(struct npt_cs_decoder *
     }
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -313,7 +356,14 @@ npt_call_IDXGIOutputDuplication_AcquireNextFrame(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIOutputDuplication_AcquireNextFrame_reply(dec, pFrameInfo, ppDesktopResource, &_ret, _refs, _ref_cap);
+        if (!npt_decode_IDXGIOutputDuplication_AcquireNextFrame_reply(dec, pFrameInfo, ppDesktopResource, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pFrameInfo) memset(pFrameInfo, 0, sizeof(*pFrameInfo));
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -330,6 +380,9 @@ struct npt_command_IDXGIOutputDuplication_GetFrameDirtyRects {
     UINT DirtyRectsBufferSize;
     void * pDirtyRectsBuffer;
     UINT * pDirtyRectsBufferSizeRequired;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -341,6 +394,7 @@ npt_sizeof_IDXGIOutputDuplication_GetFrameDirtyRects(const UINT DirtyRectsBuffer
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
     cmd_size += npt_sizeof_UINT(&DirtyRectsBufferSize, max_mode);
 /* skip pDirtyRectsBuffer (output only) */
 /* skip pDirtyRectsBufferSizeRequired (output only) */
@@ -364,6 +418,13 @@ npt_encode_IDXGIOutputDuplication_GetFrameDirtyRects(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pDirtyRectsBuffer ? (1u << 0) : 0u) |
+            (pDirtyRectsBufferSizeRequired ? (1u << 1) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
     npt_encode_UINT(enc, &DirtyRectsBufferSize);
 /* skip pDirtyRectsBuffer (output only) */
 /* skip pDirtyRectsBufferSizeRequired (output only) */
@@ -380,21 +441,31 @@ npt_sizeof_IDXGIOutputDuplication_GetFrameDirtyRects_reply(const UINT DirtyRects
     size_t cmd_size = sizeof(struct npt_reply_header);
 /* skip DirtyRectsBufferSize (input only) */
     if (pDirtyRectsBuffer) {
-        cmd_size += npt_sizeof_array_count(DirtyRectsBufferSize);
-        cmd_size += npt_sizeof_blob_array(pDirtyRectsBuffer, DirtyRectsBufferSize);
-    } else {
-        cmd_size += npt_sizeof_array_count(0);
+        if (pDirtyRectsBuffer) {
+            cmd_size += npt_sizeof_array_count(DirtyRectsBufferSize);
+            cmd_size += npt_sizeof_blob_array(pDirtyRectsBuffer, DirtyRectsBufferSize);
+        } else {
+            cmd_size += npt_sizeof_array_count(0);
+        }
     }
-    cmd_size += npt_sizeof_simple_pointer((const void *)1);
-    cmd_size += npt_sizeof_UINT(&(const UINT){0}, 1);
+    if (pDirtyRectsBufferSizeRequired) {
+        cmd_size += npt_sizeof_simple_pointer((const void *)1);
+        cmd_size += npt_sizeof_UINT(&(const UINT){0}, 1);
+    }
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_IDXGIOutputDuplication_GetFrameDirtyRects_reply(struct npt_cs_decoder *dec,
                                                            void * pDirtyRectsBuffer,
                                                            UINT * pDirtyRectsBufferSizeRequired,
-                                                           HRESULT *ret)
+                                                           HRESULT *ret,
+                                                           uint64_t _cap_pDirtyRectsBuffer)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -412,20 +483,43 @@ npt_decode_IDXGIOutputDuplication_GetFrameDirtyRects_reply(struct npt_cs_decoder
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIOutputDuplication,
                                        NPT_METHOD_IDXGIOutputDuplication_GetFrameDirtyRects));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIOutputDuplication_GetFrameDirtyRects: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    {
-        const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
-        if (_blob_size && pDirtyRectsBuffer)
-            npt_decode_blob_array(dec, (void *)pDirtyRectsBuffer, _blob_size);
-        else if (_blob_size)
-            npt_cs_decoder_read(dec, ((_blob_size + 3) & ~3), NULL, 0);
+    if (pDirtyRectsBuffer) {
+        {
+            const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
+            if (_blob_size > _cap_pDirtyRectsBuffer) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_blob_size)
+                npt_decode_blob_array(dec, (void *)pDirtyRectsBuffer, _blob_size);
+        }
     }
-    if (npt_decode_simple_pointer(dec)) {
-        if (pDirtyRectsBufferSizeRequired)
-            npt_decode_UINT(dec, (UINT *)pDirtyRectsBufferSizeRequired);
+    if (pDirtyRectsBufferSizeRequired) {
+        if (npt_decode_simple_pointer(dec)) {
+            if (pDirtyRectsBufferSizeRequired)
+                npt_decode_UINT(dec, (UINT *)pDirtyRectsBufferSizeRequired);
+        }
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -477,11 +571,21 @@ npt_call_IDXGIOutputDuplication_GetFrameDirtyRects(struct npt_ring *ring,
                                                    UINT * pDirtyRectsBufferSizeRequired)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pDirtyRectsBuffer = pDirtyRectsBuffer ? (uint64_t)(DirtyRectsBufferSize) : 0;
     npt_submit_IDXGIOutputDuplication_GetFrameDirtyRects(ring, NPT_CMD_FLAG_REPLY, object_id, DirtyRectsBufferSize, pDirtyRectsBuffer, pDirtyRectsBufferSizeRequired, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIOutputDuplication_GetFrameDirtyRects_reply(dec, pDirtyRectsBuffer, pDirtyRectsBufferSizeRequired, &_ret);
+        if (!npt_decode_IDXGIOutputDuplication_GetFrameDirtyRects_reply(dec, pDirtyRectsBuffer, pDirtyRectsBufferSizeRequired, &_ret, _cap_pDirtyRectsBuffer)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pDirtyRectsBuffer) memset(pDirtyRectsBuffer, 0, (size_t)(DirtyRectsBufferSize));
+            if (pDirtyRectsBufferSizeRequired) memset(pDirtyRectsBufferSizeRequired, 0, sizeof(*pDirtyRectsBufferSizeRequired));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -498,6 +602,9 @@ struct npt_command_IDXGIOutputDuplication_GetFrameMoveRects {
     UINT MoveRectsBufferSize;
     void * pMoveRectBuffer;
     UINT * pMoveRectsBufferSizeRequired;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -509,6 +616,7 @@ npt_sizeof_IDXGIOutputDuplication_GetFrameMoveRects(const UINT MoveRectsBufferSi
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
     cmd_size += npt_sizeof_UINT(&MoveRectsBufferSize, max_mode);
 /* skip pMoveRectBuffer (output only) */
 /* skip pMoveRectsBufferSizeRequired (output only) */
@@ -532,6 +640,13 @@ npt_encode_IDXGIOutputDuplication_GetFrameMoveRects(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pMoveRectBuffer ? (1u << 0) : 0u) |
+            (pMoveRectsBufferSizeRequired ? (1u << 1) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
     npt_encode_UINT(enc, &MoveRectsBufferSize);
 /* skip pMoveRectBuffer (output only) */
 /* skip pMoveRectsBufferSizeRequired (output only) */
@@ -548,21 +663,31 @@ npt_sizeof_IDXGIOutputDuplication_GetFrameMoveRects_reply(const UINT MoveRectsBu
     size_t cmd_size = sizeof(struct npt_reply_header);
 /* skip MoveRectsBufferSize (input only) */
     if (pMoveRectBuffer) {
-        cmd_size += npt_sizeof_array_count(MoveRectsBufferSize);
-        cmd_size += npt_sizeof_blob_array(pMoveRectBuffer, MoveRectsBufferSize);
-    } else {
-        cmd_size += npt_sizeof_array_count(0);
+        if (pMoveRectBuffer) {
+            cmd_size += npt_sizeof_array_count(MoveRectsBufferSize);
+            cmd_size += npt_sizeof_blob_array(pMoveRectBuffer, MoveRectsBufferSize);
+        } else {
+            cmd_size += npt_sizeof_array_count(0);
+        }
     }
-    cmd_size += npt_sizeof_simple_pointer((const void *)1);
-    cmd_size += npt_sizeof_UINT(&(const UINT){0}, 1);
+    if (pMoveRectsBufferSizeRequired) {
+        cmd_size += npt_sizeof_simple_pointer((const void *)1);
+        cmd_size += npt_sizeof_UINT(&(const UINT){0}, 1);
+    }
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_IDXGIOutputDuplication_GetFrameMoveRects_reply(struct npt_cs_decoder *dec,
                                                           void * pMoveRectBuffer,
                                                           UINT * pMoveRectsBufferSizeRequired,
-                                                          HRESULT *ret)
+                                                          HRESULT *ret,
+                                                          uint64_t _cap_pMoveRectBuffer)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -580,20 +705,43 @@ npt_decode_IDXGIOutputDuplication_GetFrameMoveRects_reply(struct npt_cs_decoder 
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIOutputDuplication,
                                        NPT_METHOD_IDXGIOutputDuplication_GetFrameMoveRects));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIOutputDuplication_GetFrameMoveRects: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    {
-        const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
-        if (_blob_size && pMoveRectBuffer)
-            npt_decode_blob_array(dec, (void *)pMoveRectBuffer, _blob_size);
-        else if (_blob_size)
-            npt_cs_decoder_read(dec, ((_blob_size + 3) & ~3), NULL, 0);
+    if (pMoveRectBuffer) {
+        {
+            const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
+            if (_blob_size > _cap_pMoveRectBuffer) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_blob_size)
+                npt_decode_blob_array(dec, (void *)pMoveRectBuffer, _blob_size);
+        }
     }
-    if (npt_decode_simple_pointer(dec)) {
-        if (pMoveRectsBufferSizeRequired)
-            npt_decode_UINT(dec, (UINT *)pMoveRectsBufferSizeRequired);
+    if (pMoveRectsBufferSizeRequired) {
+        if (npt_decode_simple_pointer(dec)) {
+            if (pMoveRectsBufferSizeRequired)
+                npt_decode_UINT(dec, (UINT *)pMoveRectsBufferSizeRequired);
+        }
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -645,11 +793,21 @@ npt_call_IDXGIOutputDuplication_GetFrameMoveRects(struct npt_ring *ring,
                                                   UINT * pMoveRectsBufferSizeRequired)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pMoveRectBuffer = pMoveRectBuffer ? (uint64_t)(MoveRectsBufferSize) : 0;
     npt_submit_IDXGIOutputDuplication_GetFrameMoveRects(ring, NPT_CMD_FLAG_REPLY, object_id, MoveRectsBufferSize, pMoveRectBuffer, pMoveRectsBufferSizeRequired, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIOutputDuplication_GetFrameMoveRects_reply(dec, pMoveRectBuffer, pMoveRectsBufferSizeRequired, &_ret);
+        if (!npt_decode_IDXGIOutputDuplication_GetFrameMoveRects_reply(dec, pMoveRectBuffer, pMoveRectsBufferSizeRequired, &_ret, _cap_pMoveRectBuffer)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pMoveRectBuffer) memset(pMoveRectBuffer, 0, (size_t)(MoveRectsBufferSize));
+            if (pMoveRectsBufferSizeRequired) memset(pMoveRectsBufferSizeRequired, 0, sizeof(*pMoveRectsBufferSizeRequired));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -667,6 +825,9 @@ struct npt_command_IDXGIOutputDuplication_GetFramePointerShape {
     void * pPointerShapeBuffer;
     UINT * pPointerShapeBufferSizeRequired;
     DXGI_OUTDUPL_POINTER_SHAPE_INFO * pPointerShapeInfo;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -678,6 +839,7 @@ npt_sizeof_IDXGIOutputDuplication_GetFramePointerShape(const UINT PointerShapeBu
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
     cmd_size += npt_sizeof_UINT(&PointerShapeBufferSize, max_mode);
 /* skip pPointerShapeBuffer (output only) */
 /* skip pPointerShapeBufferSizeRequired (output only) */
@@ -703,6 +865,14 @@ npt_encode_IDXGIOutputDuplication_GetFramePointerShape(struct npt_cs_encoder *en
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pPointerShapeBuffer ? (1u << 0) : 0u) |
+            (pPointerShapeBufferSizeRequired ? (1u << 1) : 0u) |
+            (pPointerShapeInfo ? (1u << 2) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
     npt_encode_UINT(enc, &PointerShapeBufferSize);
 /* skip pPointerShapeBuffer (output only) */
 /* skip pPointerShapeBufferSizeRequired (output only) */
@@ -720,24 +890,36 @@ npt_sizeof_IDXGIOutputDuplication_GetFramePointerShape_reply(const UINT PointerS
     size_t cmd_size = sizeof(struct npt_reply_header);
 /* skip PointerShapeBufferSize (input only) */
     if (pPointerShapeBuffer) {
-        cmd_size += npt_sizeof_array_count(PointerShapeBufferSize);
-        cmd_size += npt_sizeof_blob_array(pPointerShapeBuffer, PointerShapeBufferSize);
-    } else {
-        cmd_size += npt_sizeof_array_count(0);
+        if (pPointerShapeBuffer) {
+            cmd_size += npt_sizeof_array_count(PointerShapeBufferSize);
+            cmd_size += npt_sizeof_blob_array(pPointerShapeBuffer, PointerShapeBufferSize);
+        } else {
+            cmd_size += npt_sizeof_array_count(0);
+        }
     }
-    cmd_size += npt_sizeof_simple_pointer((const void *)1);
-    cmd_size += npt_sizeof_UINT(&(const UINT){0}, 1);
-    cmd_size += npt_sizeof_simple_pointer((const void *)1);
-    cmd_size += npt_sizeof_DXGI_OUTDUPL_POINTER_SHAPE_INFO(&(const DXGI_OUTDUPL_POINTER_SHAPE_INFO){0}, 1);
+    if (pPointerShapeBufferSizeRequired) {
+        cmd_size += npt_sizeof_simple_pointer((const void *)1);
+        cmd_size += npt_sizeof_UINT(&(const UINT){0}, 1);
+    }
+    if (pPointerShapeInfo) {
+        cmd_size += npt_sizeof_simple_pointer((const void *)1);
+        cmd_size += npt_sizeof_DXGI_OUTDUPL_POINTER_SHAPE_INFO(&(const DXGI_OUTDUPL_POINTER_SHAPE_INFO){0}, 1);
+    }
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_IDXGIOutputDuplication_GetFramePointerShape_reply(struct npt_cs_decoder *dec,
                                                              void * pPointerShapeBuffer,
                                                              UINT * pPointerShapeBufferSizeRequired,
                                                              DXGI_OUTDUPL_POINTER_SHAPE_INFO * pPointerShapeInfo,
-                                                             HRESULT *ret)
+                                                             HRESULT *ret,
+                                                             uint64_t _cap_pPointerShapeBuffer)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -755,24 +937,49 @@ npt_decode_IDXGIOutputDuplication_GetFramePointerShape_reply(struct npt_cs_decod
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIOutputDuplication,
                                        NPT_METHOD_IDXGIOutputDuplication_GetFramePointerShape));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIOutputDuplication_GetFramePointerShape: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    {
-        const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
-        if (_blob_size && pPointerShapeBuffer)
-            npt_decode_blob_array(dec, (void *)pPointerShapeBuffer, _blob_size);
-        else if (_blob_size)
-            npt_cs_decoder_read(dec, ((_blob_size + 3) & ~3), NULL, 0);
+    if (pPointerShapeBuffer) {
+        {
+            const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
+            if (_blob_size > _cap_pPointerShapeBuffer) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_blob_size)
+                npt_decode_blob_array(dec, (void *)pPointerShapeBuffer, _blob_size);
+        }
     }
-    if (npt_decode_simple_pointer(dec)) {
-        if (pPointerShapeBufferSizeRequired)
-            npt_decode_UINT(dec, (UINT *)pPointerShapeBufferSizeRequired);
+    if (pPointerShapeBufferSizeRequired) {
+        if (npt_decode_simple_pointer(dec)) {
+            if (pPointerShapeBufferSizeRequired)
+                npt_decode_UINT(dec, (UINT *)pPointerShapeBufferSizeRequired);
+        }
     }
-    if (npt_decode_simple_pointer(dec)) {
-        if (pPointerShapeInfo)
-            npt_decode_DXGI_OUTDUPL_POINTER_SHAPE_INFO(dec, (DXGI_OUTDUPL_POINTER_SHAPE_INFO *)pPointerShapeInfo);
+    if (pPointerShapeInfo) {
+        if (npt_decode_simple_pointer(dec)) {
+            if (pPointerShapeInfo)
+                npt_decode_DXGI_OUTDUPL_POINTER_SHAPE_INFO(dec, (DXGI_OUTDUPL_POINTER_SHAPE_INFO *)pPointerShapeInfo);
+        }
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -827,11 +1034,22 @@ npt_call_IDXGIOutputDuplication_GetFramePointerShape(struct npt_ring *ring,
                                                      DXGI_OUTDUPL_POINTER_SHAPE_INFO * pPointerShapeInfo)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pPointerShapeBuffer = pPointerShapeBuffer ? (uint64_t)(PointerShapeBufferSize) : 0;
     npt_submit_IDXGIOutputDuplication_GetFramePointerShape(ring, NPT_CMD_FLAG_REPLY, object_id, PointerShapeBufferSize, pPointerShapeBuffer, pPointerShapeBufferSizeRequired, pPointerShapeInfo, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIOutputDuplication_GetFramePointerShape_reply(dec, pPointerShapeBuffer, pPointerShapeBufferSizeRequired, pPointerShapeInfo, &_ret);
+        if (!npt_decode_IDXGIOutputDuplication_GetFramePointerShape_reply(dec, pPointerShapeBuffer, pPointerShapeBufferSizeRequired, pPointerShapeInfo, &_ret, _cap_pPointerShapeBuffer)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pPointerShapeBuffer) memset(pPointerShapeBuffer, 0, (size_t)(PointerShapeBufferSize));
+            if (pPointerShapeBufferSizeRequired) memset(pPointerShapeBufferSizeRequired, 0, sizeof(*pPointerShapeBufferSizeRequired));
+            if (pPointerShapeInfo) memset(pPointerShapeInfo, 0, sizeof(*pPointerShapeInfo));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -887,7 +1105,10 @@ npt_sizeof_IDXGIOutputDuplication_UnMapDesktopSurface_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIOutputDuplication_UnMapDesktopSurface_reply(struct npt_cs_decoder *dec,
                                                             HRESULT *ret)
 {
@@ -907,9 +1128,26 @@ npt_decode_IDXGIOutputDuplication_UnMapDesktopSurface_reply(struct npt_cs_decode
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIOutputDuplication,
                                        NPT_METHOD_IDXGIOutputDuplication_UnMapDesktopSurface));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIOutputDuplication_UnMapDesktopSurface: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -956,7 +1194,12 @@ npt_call_IDXGIOutputDuplication_UnMapDesktopSurface(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIOutputDuplication_UnMapDesktopSurface_reply(dec, &_ret);
+        if (!npt_decode_IDXGIOutputDuplication_UnMapDesktopSurface_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1012,7 +1255,10 @@ npt_sizeof_IDXGIOutputDuplication_ReleaseFrame_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIOutputDuplication_ReleaseFrame_reply(struct npt_cs_decoder *dec,
                                                      HRESULT *ret)
 {
@@ -1032,9 +1278,26 @@ npt_decode_IDXGIOutputDuplication_ReleaseFrame_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIOutputDuplication,
                                        NPT_METHOD_IDXGIOutputDuplication_ReleaseFrame));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIOutputDuplication_ReleaseFrame: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1081,7 +1344,12 @@ npt_call_IDXGIOutputDuplication_ReleaseFrame(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIOutputDuplication_ReleaseFrame_reply(dec, &_ret);
+        if (!npt_decode_IDXGIOutputDuplication_ReleaseFrame_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

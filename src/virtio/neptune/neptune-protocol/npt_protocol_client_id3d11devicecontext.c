@@ -127,9 +127,8 @@ npt_id3d11devicecontext_default_Draw(void *self, UINT VertexCount, UINT StartVer
     npt_async_ID3D11DeviceContext_Draw(npt_com_self_ring(self),npt_com_self_id(self),VertexCount,StartVertexLocation);
 }
 
-/* skip_default: ID3D11DeviceContext::Map -- override required.
- * The default body aborts loudly so a missing override is a runtime
- * failure rather than a silent data drop. */
+/* ID3D11DeviceContext::Map has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d11devicecontext_default_Map(void *self, ID3D11Resource * pResource, UINT Subresource, D3D11_MAP MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE * pMappedResource)
 {
@@ -138,9 +137,14 @@ npt_id3d11devicecontext_default_Map(void *self, ID3D11Resource * pResource, UINT
     (void)Subresource;
     (void)MapType;
     (void)MapFlags;
-    (void)pMappedResource;
-    npt_com_assert_overridden("ID3D11DeviceContext", "Map");
-    return (HRESULT)0x80004005 /* E_FAIL */;
+    if (pMappedResource)
+        memset(pMappedResource, 0, sizeof(*pMappedResource));
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D11DeviceContext::Map is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 /* skip_default: ID3D11DeviceContext::Unmap -- override required.

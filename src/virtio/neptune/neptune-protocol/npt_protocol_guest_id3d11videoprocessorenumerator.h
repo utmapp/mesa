@@ -73,7 +73,10 @@ npt_sizeof_ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc_reply(con
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc_reply(struct npt_cs_decoder *dec,
                                                                              D3D11_VIDEO_PROCESSOR_CONTENT_DESC * pContentDesc,
                                                                              HRESULT *ret)
@@ -94,13 +97,30 @@ npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc_reply(str
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoProcessorEnumerator,
                                        NPT_METHOD_ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pContentDesc)
             npt_decode_D3D11_VIDEO_PROCESSOR_CONTENT_DESC(dec, (D3D11_VIDEO_PROCESSOR_CONTENT_DESC *)pContentDesc);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -150,7 +170,13 @@ npt_call_ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc(struct npt_
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc_reply(dec, pContentDesc, &_ret);
+        if (!npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorContentDesc_reply(dec, pContentDesc, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pContentDesc) memset(pContentDesc, 0, sizeof(*pContentDesc));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -217,7 +243,10 @@ npt_sizeof_ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat_reply(const 
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat_reply(struct npt_cs_decoder *dec,
                                                                           UINT * pFlags,
                                                                           HRESULT *ret)
@@ -238,13 +267,30 @@ npt_decode_ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat_reply(struct
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoProcessorEnumerator,
                                        NPT_METHOD_ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pFlags)
             npt_decode_UINT(dec, (UINT *)pFlags);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -297,7 +343,13 @@ npt_call_ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat(struct npt_rin
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat_reply(dec, pFlags, &_ret);
+        if (!npt_decode_ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat_reply(dec, pFlags, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pFlags) memset(pFlags, 0, sizeof(*pFlags));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -359,7 +411,10 @@ npt_sizeof_ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps_reply(const D3D1
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps_reply(struct npt_cs_decoder *dec,
                                                                       D3D11_VIDEO_PROCESSOR_CAPS * pCaps,
                                                                       HRESULT *ret)
@@ -380,13 +435,30 @@ npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps_reply(struct npt
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoProcessorEnumerator,
                                        NPT_METHOD_ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pCaps)
             npt_decode_D3D11_VIDEO_PROCESSOR_CAPS(dec, (D3D11_VIDEO_PROCESSOR_CAPS *)pCaps);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -436,7 +508,13 @@ npt_call_ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps(struct npt_ring *r
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps_reply(dec, pCaps, &_ret);
+        if (!npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCaps_reply(dec, pCaps, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pCaps) memset(pCaps, 0, sizeof(*pCaps));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -503,7 +581,10 @@ npt_sizeof_ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps_re
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps_reply(struct npt_cs_decoder *dec,
                                                                                     D3D11_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS * pCaps,
                                                                                     HRESULT *ret)
@@ -524,13 +605,30 @@ npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps_re
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoProcessorEnumerator,
                                        NPT_METHOD_ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pCaps)
             npt_decode_D3D11_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS(dec, (D3D11_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS *)pCaps);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -583,7 +681,13 @@ npt_call_ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps(stru
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps_reply(dec, pCaps, &_ret);
+        if (!npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorRateConversionCaps_reply(dec, pCaps, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pCaps) memset(pCaps, 0, sizeof(*pCaps));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -655,7 +759,10 @@ npt_sizeof_ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate_reply(cons
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate_reply(struct npt_cs_decoder *dec,
                                                                             D3D11_VIDEO_PROCESSOR_CUSTOM_RATE * pRate,
                                                                             HRESULT *ret)
@@ -676,13 +783,30 @@ npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate_reply(stru
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoProcessorEnumerator,
                                        NPT_METHOD_ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pRate)
             npt_decode_D3D11_VIDEO_PROCESSOR_CUSTOM_RATE(dec, (D3D11_VIDEO_PROCESSOR_CUSTOM_RATE *)pRate);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -738,7 +862,13 @@ npt_call_ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate(struct npt_r
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate_reply(dec, pRate, &_ret);
+        if (!npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorCustomRate_reply(dec, pRate, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pRate) memset(pRate, 0, sizeof(*pRate));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -805,7 +935,10 @@ npt_sizeof_ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange_reply(con
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange_reply(struct npt_cs_decoder *dec,
                                                                              D3D11_VIDEO_PROCESSOR_FILTER_RANGE * pRange,
                                                                              HRESULT *ret)
@@ -826,13 +959,30 @@ npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange_reply(str
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoProcessorEnumerator,
                                        NPT_METHOD_ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pRange)
             npt_decode_D3D11_VIDEO_PROCESSOR_FILTER_RANGE(dec, (D3D11_VIDEO_PROCESSOR_FILTER_RANGE *)pRange);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -885,7 +1035,13 @@ npt_call_ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange(struct npt_
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange_reply(dec, pRange, &_ret);
+        if (!npt_decode_ID3D11VideoProcessorEnumerator_GetVideoProcessorFilterRange_reply(dec, pRange, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pRange) memset(pRange, 0, sizeof(*pRange));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -967,7 +1123,10 @@ npt_sizeof_ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion_r
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion_reply(struct npt_cs_decoder *dec,
                                                                                      BOOL * pSupported,
                                                                                      HRESULT *ret)
@@ -988,13 +1147,30 @@ npt_decode_ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion_r
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11VideoProcessorEnumerator1,
                                        NPT_METHOD_ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pSupported)
             npt_decode_BOOL(dec, (BOOL *)pSupported);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1056,7 +1232,13 @@ npt_call_ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion(str
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion_reply(dec, pSupported, &_ret);
+        if (!npt_decode_ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion_reply(dec, pSupported, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pSupported) memset(pSupported, 0, sizeof(*pSupported));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

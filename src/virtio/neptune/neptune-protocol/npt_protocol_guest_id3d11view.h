@@ -84,7 +84,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppResource: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11View_GetResource_reply(struct npt_cs_decoder *dec,
                                         ID3D11Resource ** ppResource,
                                         struct npt_wire_object_ref *_refs,
@@ -109,13 +112,29 @@ npt_decode_ID3D11View_GetResource_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11View,
                                        NPT_METHOD_ID3D11View_GetResource));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11View_GetResource: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -157,7 +176,11 @@ npt_call_ID3D11View_GetResource(struct npt_ring *ring,
     npt_submit_ID3D11View_GetResource(ring, NPT_CMD_FLAG_REPLY, object_id, ppResource, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11View_GetResource_reply(dec, ppResource, _refs, _ref_cap);
+        if (!npt_decode_ID3D11View_GetResource_reply(dec, ppResource, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }

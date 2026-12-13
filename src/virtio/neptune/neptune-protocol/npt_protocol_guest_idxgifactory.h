@@ -90,7 +90,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppAdapter: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory_EnumAdapters_reply(struct npt_cs_decoder *dec,
                                            IDXGIAdapter ** ppAdapter,
                                            HRESULT *ret,
@@ -117,14 +120,31 @@ npt_decode_IDXGIFactory_EnumAdapters_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory,
                                        NPT_METHOD_IDXGIFactory_EnumAdapters));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory_EnumAdapters: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -169,7 +189,13 @@ npt_call_IDXGIFactory_EnumAdapters(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory_EnumAdapters_reply(dec, ppAdapter, &_ret, _refs, _ref_cap);
+        if (!npt_decode_IDXGIFactory_EnumAdapters_reply(dec, ppAdapter, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -235,7 +261,10 @@ npt_sizeof_IDXGIFactory_MakeWindowAssociation_reply(const HWND WindowHandle,cons
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory_MakeWindowAssociation_reply(struct npt_cs_decoder *dec,
                                                     HRESULT *ret)
 {
@@ -255,9 +284,26 @@ npt_decode_IDXGIFactory_MakeWindowAssociation_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory,
                                        NPT_METHOD_IDXGIFactory_MakeWindowAssociation));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory_MakeWindowAssociation: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -310,7 +356,12 @@ npt_call_IDXGIFactory_MakeWindowAssociation(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory_MakeWindowAssociation_reply(dec, &_ret);
+        if (!npt_decode_IDXGIFactory_MakeWindowAssociation_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -371,7 +422,10 @@ npt_sizeof_IDXGIFactory_GetWindowAssociation_reply(const HWND * pWindowHandle)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory_GetWindowAssociation_reply(struct npt_cs_decoder *dec,
                                                    HWND * pWindowHandle,
                                                    HRESULT *ret)
@@ -392,7 +446,23 @@ npt_decode_IDXGIFactory_GetWindowAssociation_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory,
                                        NPT_METHOD_IDXGIFactory_GetWindowAssociation));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory_GetWindowAssociation: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     {
@@ -401,6 +471,7 @@ npt_decode_IDXGIFactory_GetWindowAssociation_reply(struct npt_cs_decoder *dec,
         if (pWindowHandle)
             *pWindowHandle = (HWND)(uintptr_t)npt_win32_handle_from_id(_id);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -450,7 +521,13 @@ npt_call_IDXGIFactory_GetWindowAssociation(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory_GetWindowAssociation_reply(dec, pWindowHandle, &_ret);
+        if (!npt_decode_IDXGIFactory_GetWindowAssociation_reply(dec, pWindowHandle, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pWindowHandle) memset(pWindowHandle, 0, sizeof(*pWindowHandle));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -536,7 +613,10 @@ npt_sizeof_IDXGIFactory_CreateSwapChain_reply(const IUnknown * pDevice,const DXG
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory_CreateSwapChain_reply(struct npt_cs_decoder *dec,
                                               IDXGISwapChain ** ppSwapChain,
                                               HRESULT *ret)
@@ -557,10 +637,27 @@ npt_decode_IDXGIFactory_CreateSwapChain_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory,
                                        NPT_METHOD_IDXGIFactory_CreateSwapChain));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory_CreateSwapChain: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 /* skip ppSwapChain (guest-allocated id, wrapper built on client thunk; not in reply) */
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -616,7 +713,13 @@ npt_call_IDXGIFactory_CreateSwapChain(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory_CreateSwapChain_reply(dec, ppSwapChain, &_ret);
+        if (!npt_decode_IDXGIFactory_CreateSwapChain_reply(dec, ppSwapChain, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (ppSwapChain) *ppSwapChain = NULL;
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -694,7 +797,10 @@ npt_sizeof_IDXGIFactory_CreateSoftwareAdapter_reply(const HMODULE Module,IDXGIAd
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory_CreateSoftwareAdapter_reply(struct npt_cs_decoder *dec,
                                                     IDXGIAdapter ** ppAdapter,
                                                     HRESULT *ret)
@@ -715,10 +821,27 @@ npt_decode_IDXGIFactory_CreateSoftwareAdapter_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory,
                                        NPT_METHOD_IDXGIFactory_CreateSoftwareAdapter));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory_CreateSoftwareAdapter: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 /* skip ppAdapter (guest-allocated id, wrapper built on client thunk; not in reply) */
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -771,7 +894,13 @@ npt_call_IDXGIFactory_CreateSoftwareAdapter(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory_CreateSoftwareAdapter_reply(dec, ppAdapter, &_ret);
+        if (!npt_decode_IDXGIFactory_CreateSoftwareAdapter_reply(dec, ppAdapter, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (ppAdapter) *ppAdapter = NULL;
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -850,7 +979,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppAdapter: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory1_EnumAdapters1_reply(struct npt_cs_decoder *dec,
                                              IDXGIAdapter1 ** ppAdapter,
                                              HRESULT *ret,
@@ -877,14 +1009,31 @@ npt_decode_IDXGIFactory1_EnumAdapters1_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory1,
                                        NPT_METHOD_IDXGIFactory1_EnumAdapters1));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory1_EnumAdapters1: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -929,7 +1078,13 @@ npt_call_IDXGIFactory1_EnumAdapters1(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory1_EnumAdapters1_reply(dec, ppAdapter, &_ret, _refs, _ref_cap);
+        if (!npt_decode_IDXGIFactory1_EnumAdapters1_reply(dec, ppAdapter, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -985,7 +1140,10 @@ npt_sizeof_IDXGIFactory1_IsCurrent_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory1_IsCurrent_reply(struct npt_cs_decoder *dec,
                                          BOOL *ret)
 {
@@ -1005,9 +1163,26 @@ npt_decode_IDXGIFactory1_IsCurrent_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory1,
                                        NPT_METHOD_IDXGIFactory1_IsCurrent));
         if (ret) *ret = (BOOL)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory1_IsCurrent: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (BOOL)0;
+        return false;
     }
     if (ret) *ret = (BOOL)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1054,7 +1229,11 @@ npt_call_IDXGIFactory1_IsCurrent(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         BOOL _ret;
-        npt_decode_IDXGIFactory1_IsCurrent_reply(dec, &_ret);
+        if (!npt_decode_IDXGIFactory1_IsCurrent_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1110,7 +1289,10 @@ npt_sizeof_IDXGIFactory2_IsWindowedStereoEnabled_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_IsWindowedStereoEnabled_reply(struct npt_cs_decoder *dec,
                                                        BOOL *ret)
 {
@@ -1130,9 +1312,26 @@ npt_decode_IDXGIFactory2_IsWindowedStereoEnabled_reply(struct npt_cs_decoder *de
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_IsWindowedStereoEnabled));
         if (ret) *ret = (BOOL)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_IsWindowedStereoEnabled: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (BOOL)0;
+        return false;
     }
     if (ret) *ret = (BOOL)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1179,7 +1378,11 @@ npt_call_IDXGIFactory2_IsWindowedStereoEnabled(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         BOOL _ret;
-        npt_decode_IDXGIFactory2_IsWindowedStereoEnabled_reply(dec, &_ret);
+        if (!npt_decode_IDXGIFactory2_IsWindowedStereoEnabled_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1283,7 +1486,10 @@ npt_sizeof_IDXGIFactory2_CreateSwapChainForHwnd_reply(const IUnknown * pDevice,c
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_CreateSwapChainForHwnd_reply(struct npt_cs_decoder *dec,
                                                       IDXGISwapChain1 ** ppSwapChain,
                                                       HRESULT *ret)
@@ -1304,10 +1510,27 @@ npt_decode_IDXGIFactory2_CreateSwapChainForHwnd_reply(struct npt_cs_decoder *dec
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_CreateSwapChainForHwnd));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_CreateSwapChainForHwnd: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 /* skip ppSwapChain (guest-allocated id, wrapper built on client thunk; not in reply) */
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1372,7 +1595,13 @@ npt_call_IDXGIFactory2_CreateSwapChainForHwnd(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_CreateSwapChainForHwnd_reply(dec, ppSwapChain, &_ret);
+        if (!npt_decode_IDXGIFactory2_CreateSwapChainForHwnd_reply(dec, ppSwapChain, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (ppSwapChain) *ppSwapChain = NULL;
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1468,7 +1697,10 @@ npt_sizeof_IDXGIFactory2_CreateSwapChainForCoreWindow_reply(const IUnknown * pDe
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_CreateSwapChainForCoreWindow_reply(struct npt_cs_decoder *dec,
                                                             IDXGISwapChain1 ** ppSwapChain,
                                                             HRESULT *ret)
@@ -1489,10 +1721,27 @@ npt_decode_IDXGIFactory2_CreateSwapChainForCoreWindow_reply(struct npt_cs_decode
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_CreateSwapChainForCoreWindow));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_CreateSwapChainForCoreWindow: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 /* skip ppSwapChain (guest-allocated id, wrapper built on client thunk; not in reply) */
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1554,7 +1803,13 @@ npt_call_IDXGIFactory2_CreateSwapChainForCoreWindow(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_CreateSwapChainForCoreWindow_reply(dec, ppSwapChain, &_ret);
+        if (!npt_decode_IDXGIFactory2_CreateSwapChainForCoreWindow_reply(dec, ppSwapChain, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (ppSwapChain) *ppSwapChain = NULL;
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1621,7 +1876,10 @@ npt_sizeof_IDXGIFactory2_GetSharedResourceAdapterLuid_reply(const HANDLE hResour
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_GetSharedResourceAdapterLuid_reply(struct npt_cs_decoder *dec,
                                                             LUID * pLuid,
                                                             HRESULT *ret)
@@ -1642,13 +1900,30 @@ npt_decode_IDXGIFactory2_GetSharedResourceAdapterLuid_reply(struct npt_cs_decode
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_GetSharedResourceAdapterLuid));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_GetSharedResourceAdapterLuid: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pLuid)
             npt_decode_LUID(dec, (LUID *)pLuid);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1701,7 +1976,13 @@ npt_call_IDXGIFactory2_GetSharedResourceAdapterLuid(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_GetSharedResourceAdapterLuid_reply(dec, pLuid, &_ret);
+        if (!npt_decode_IDXGIFactory2_GetSharedResourceAdapterLuid_reply(dec, pLuid, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pLuid) memset(pLuid, 0, sizeof(*pLuid));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1773,7 +2054,10 @@ npt_sizeof_IDXGIFactory2_RegisterStereoStatusWindow_reply(const HWND WindowHandl
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_RegisterStereoStatusWindow_reply(struct npt_cs_decoder *dec,
                                                           DWORD * pdwCookie,
                                                           HRESULT *ret)
@@ -1794,13 +2078,30 @@ npt_decode_IDXGIFactory2_RegisterStereoStatusWindow_reply(struct npt_cs_decoder 
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_RegisterStereoStatusWindow));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_RegisterStereoStatusWindow: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pdwCookie)
             npt_decode_DWORD(dec, (DWORD *)pdwCookie);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1856,7 +2157,13 @@ npt_call_IDXGIFactory2_RegisterStereoStatusWindow(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_RegisterStereoStatusWindow_reply(dec, pdwCookie, &_ret);
+        if (!npt_decode_IDXGIFactory2_RegisterStereoStatusWindow_reply(dec, pdwCookie, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pdwCookie) memset(pdwCookie, 0, sizeof(*pdwCookie));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1923,7 +2230,10 @@ npt_sizeof_IDXGIFactory2_RegisterStereoStatusEvent_reply(const HANDLE hEvent,con
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_RegisterStereoStatusEvent_reply(struct npt_cs_decoder *dec,
                                                          DWORD * pdwCookie,
                                                          HRESULT *ret)
@@ -1944,13 +2254,30 @@ npt_decode_IDXGIFactory2_RegisterStereoStatusEvent_reply(struct npt_cs_decoder *
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_RegisterStereoStatusEvent));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_RegisterStereoStatusEvent: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pdwCookie)
             npt_decode_DWORD(dec, (DWORD *)pdwCookie);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -2003,7 +2330,13 @@ npt_call_IDXGIFactory2_RegisterStereoStatusEvent(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_RegisterStereoStatusEvent_reply(dec, pdwCookie, &_ret);
+        if (!npt_decode_IDXGIFactory2_RegisterStereoStatusEvent_reply(dec, pdwCookie, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pdwCookie) memset(pdwCookie, 0, sizeof(*pdwCookie));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -2177,7 +2510,10 @@ npt_sizeof_IDXGIFactory2_RegisterOcclusionStatusWindow_reply(const HWND WindowHa
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_RegisterOcclusionStatusWindow_reply(struct npt_cs_decoder *dec,
                                                              DWORD * pdwCookie,
                                                              HRESULT *ret)
@@ -2198,13 +2534,30 @@ npt_decode_IDXGIFactory2_RegisterOcclusionStatusWindow_reply(struct npt_cs_decod
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_RegisterOcclusionStatusWindow));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_RegisterOcclusionStatusWindow: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pdwCookie)
             npt_decode_DWORD(dec, (DWORD *)pdwCookie);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -2260,7 +2613,13 @@ npt_call_IDXGIFactory2_RegisterOcclusionStatusWindow(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_RegisterOcclusionStatusWindow_reply(dec, pdwCookie, &_ret);
+        if (!npt_decode_IDXGIFactory2_RegisterOcclusionStatusWindow_reply(dec, pdwCookie, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pdwCookie) memset(pdwCookie, 0, sizeof(*pdwCookie));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -2327,7 +2686,10 @@ npt_sizeof_IDXGIFactory2_RegisterOcclusionStatusEvent_reply(const HANDLE hEvent,
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_RegisterOcclusionStatusEvent_reply(struct npt_cs_decoder *dec,
                                                             DWORD * pdwCookie,
                                                             HRESULT *ret)
@@ -2348,13 +2710,30 @@ npt_decode_IDXGIFactory2_RegisterOcclusionStatusEvent_reply(struct npt_cs_decode
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_RegisterOcclusionStatusEvent));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_RegisterOcclusionStatusEvent: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pdwCookie)
             npt_decode_DWORD(dec, (DWORD *)pdwCookie);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -2407,7 +2786,13 @@ npt_call_IDXGIFactory2_RegisterOcclusionStatusEvent(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_RegisterOcclusionStatusEvent_reply(dec, pdwCookie, &_ret);
+        if (!npt_decode_IDXGIFactory2_RegisterOcclusionStatusEvent_reply(dec, pdwCookie, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pdwCookie) memset(pdwCookie, 0, sizeof(*pdwCookie));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -2600,7 +2985,10 @@ npt_sizeof_IDXGIFactory2_CreateSwapChainForComposition_reply(const IUnknown * pD
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory2_CreateSwapChainForComposition_reply(struct npt_cs_decoder *dec,
                                                              IDXGISwapChain1 ** ppSwapChain,
                                                              HRESULT *ret)
@@ -2621,10 +3009,27 @@ npt_decode_IDXGIFactory2_CreateSwapChainForComposition_reply(struct npt_cs_decod
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory2,
                                        NPT_METHOD_IDXGIFactory2_CreateSwapChainForComposition));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory2_CreateSwapChainForComposition: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 /* skip ppSwapChain (guest-allocated id, wrapper built on client thunk; not in reply) */
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -2683,7 +3088,13 @@ npt_call_IDXGIFactory2_CreateSwapChainForComposition(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory2_CreateSwapChainForComposition_reply(dec, ppSwapChain, &_ret);
+        if (!npt_decode_IDXGIFactory2_CreateSwapChainForComposition_reply(dec, ppSwapChain, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (ppSwapChain) *ppSwapChain = NULL;
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -2739,7 +3150,10 @@ npt_sizeof_IDXGIFactory3_GetCreationFlags_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory3_GetCreationFlags_reply(struct npt_cs_decoder *dec,
                                                 UINT *ret)
 {
@@ -2759,9 +3173,26 @@ npt_decode_IDXGIFactory3_GetCreationFlags_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory3,
                                        NPT_METHOD_IDXGIFactory3_GetCreationFlags));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory3_GetCreationFlags: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -2808,7 +3239,11 @@ npt_call_IDXGIFactory3_GetCreationFlags(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_IDXGIFactory3_GetCreationFlags_reply(dec, &_ret);
+        if (!npt_decode_IDXGIFactory3_GetCreationFlags_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -2895,7 +3330,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppvAdapter: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory4_EnumAdapterByLuid_reply(struct npt_cs_decoder *dec,
                                                  void ** ppvAdapter,
                                                  HRESULT *ret,
@@ -2922,14 +3360,31 @@ npt_decode_IDXGIFactory4_EnumAdapterByLuid_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory4,
                                        NPT_METHOD_IDXGIFactory4_EnumAdapterByLuid));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory4_EnumAdapterByLuid: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -2976,7 +3431,13 @@ npt_call_IDXGIFactory4_EnumAdapterByLuid(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory4_EnumAdapterByLuid_reply(dec, ppvAdapter, &_ret, _refs, _ref_cap);
+        if (!npt_decode_IDXGIFactory4_EnumAdapterByLuid_reply(dec, ppvAdapter, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -3058,7 +3519,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppvAdapter: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory4_EnumWarpAdapter_reply(struct npt_cs_decoder *dec,
                                                void ** ppvAdapter,
                                                HRESULT *ret,
@@ -3085,14 +3549,31 @@ npt_decode_IDXGIFactory4_EnumWarpAdapter_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory4,
                                        NPT_METHOD_IDXGIFactory4_EnumWarpAdapter));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory4_EnumWarpAdapter: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -3137,7 +3618,13 @@ npt_call_IDXGIFactory4_EnumWarpAdapter(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory4_EnumWarpAdapter_reply(dec, ppvAdapter, &_ret, _refs, _ref_cap);
+        if (!npt_decode_IDXGIFactory4_EnumWarpAdapter_reply(dec, ppvAdapter, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -3223,10 +3710,16 @@ npt_sizeof_IDXGIFactory5_CheckFeatureSupport_reply(const DXGI_FEATURE Feature,co
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_IDXGIFactory5_CheckFeatureSupport_reply(struct npt_cs_decoder *dec,
                                                    void * pFeatureSupportData,
-                                                   HRESULT *ret)
+                                                   HRESULT *ret,
+                                                   uint64_t _cap_pFeatureSupportData)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -3244,16 +3737,35 @@ npt_decode_IDXGIFactory5_CheckFeatureSupport_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory5,
                                        NPT_METHOD_IDXGIFactory5_CheckFeatureSupport));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory5_CheckFeatureSupport: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     {
         const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
-        if (_blob_size && pFeatureSupportData)
+        if (_blob_size > _cap_pFeatureSupportData) {
+            npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+            return false;
+        }
+        if (_blob_size)
             npt_decode_blob_array(dec, (void *)pFeatureSupportData, _blob_size);
-        else if (_blob_size)
-            npt_cs_decoder_read(dec, ((_blob_size + 3) & ~3), NULL, 0);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -3305,11 +3817,19 @@ npt_call_IDXGIFactory5_CheckFeatureSupport(struct npt_ring *ring,
                                            UINT FeatureSupportDataSize)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pFeatureSupportData = pFeatureSupportData ? (uint64_t)(FeatureSupportDataSize) : 0;
     npt_submit_IDXGIFactory5_CheckFeatureSupport(ring, NPT_CMD_FLAG_REPLY, object_id, Feature, pFeatureSupportData, FeatureSupportDataSize, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory5_CheckFeatureSupport_reply(dec, pFeatureSupportData, &_ret);
+        if (!npt_decode_IDXGIFactory5_CheckFeatureSupport_reply(dec, pFeatureSupportData, &_ret, _cap_pFeatureSupportData)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -3401,7 +3921,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppvAdapter: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory6_EnumAdapterByGpuPreference_reply(struct npt_cs_decoder *dec,
                                                           void ** ppvAdapter,
                                                           HRESULT *ret,
@@ -3428,14 +3951,31 @@ npt_decode_IDXGIFactory6_EnumAdapterByGpuPreference_reply(struct npt_cs_decoder 
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory6,
                                        NPT_METHOD_IDXGIFactory6_EnumAdapterByGpuPreference));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory6_EnumAdapterByGpuPreference: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -3484,7 +4024,13 @@ npt_call_IDXGIFactory6_EnumAdapterByGpuPreference(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory6_EnumAdapterByGpuPreference_reply(dec, ppvAdapter, &_ret, _refs, _ref_cap);
+        if (!npt_decode_IDXGIFactory6_EnumAdapterByGpuPreference_reply(dec, ppvAdapter, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -3551,7 +4097,10 @@ npt_sizeof_IDXGIFactory7_RegisterAdaptersChangedEvent_reply(const HANDLE hEvent,
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory7_RegisterAdaptersChangedEvent_reply(struct npt_cs_decoder *dec,
                                                             DWORD * pdwCookie,
                                                             HRESULT *ret)
@@ -3572,13 +4121,30 @@ npt_decode_IDXGIFactory7_RegisterAdaptersChangedEvent_reply(struct npt_cs_decode
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory7,
                                        NPT_METHOD_IDXGIFactory7_RegisterAdaptersChangedEvent));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory7_RegisterAdaptersChangedEvent: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pdwCookie)
             npt_decode_DWORD(dec, (DWORD *)pdwCookie);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -3631,7 +4197,13 @@ npt_call_IDXGIFactory7_RegisterAdaptersChangedEvent(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory7_RegisterAdaptersChangedEvent_reply(dec, pdwCookie, &_ret);
+        if (!npt_decode_IDXGIFactory7_RegisterAdaptersChangedEvent_reply(dec, pdwCookie, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pdwCookie) memset(pdwCookie, 0, sizeof(*pdwCookie));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -3692,7 +4264,10 @@ npt_sizeof_IDXGIFactory7_UnregisterAdaptersChangedEvent_reply(const DWORD dwCook
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGIFactory7_UnregisterAdaptersChangedEvent_reply(struct npt_cs_decoder *dec,
                                                               HRESULT *ret)
 {
@@ -3712,9 +4287,26 @@ npt_decode_IDXGIFactory7_UnregisterAdaptersChangedEvent_reply(struct npt_cs_deco
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGIFactory7,
                                        NPT_METHOD_IDXGIFactory7_UnregisterAdaptersChangedEvent));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGIFactory7_UnregisterAdaptersChangedEvent: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -3764,7 +4356,12 @@ npt_call_IDXGIFactory7_UnregisterAdaptersChangedEvent(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGIFactory7_UnregisterAdaptersChangedEvent_reply(dec, &_ret);
+        if (!npt_decode_IDXGIFactory7_UnregisterAdaptersChangedEvent_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

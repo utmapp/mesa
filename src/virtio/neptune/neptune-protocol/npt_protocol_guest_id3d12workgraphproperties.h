@@ -67,7 +67,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetNumWorkGraphs_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetNumWorkGraphs_reply(struct npt_cs_decoder *dec,
                                                             UINT *ret)
 {
@@ -87,9 +90,26 @@ npt_decode_ID3D12WorkGraphProperties_GetNumWorkGraphs_reply(struct npt_cs_decode
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetNumWorkGraphs));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetNumWorkGraphs: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -136,7 +156,11 @@ npt_call_ID3D12WorkGraphProperties_GetNumWorkGraphs(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetNumWorkGraphs_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetNumWorkGraphs_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -209,7 +233,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetWorkGraphIndex_reply(const WCHAR * pProg
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetWorkGraphIndex_reply(struct npt_cs_decoder *dec,
                                                              UINT *ret)
 {
@@ -229,9 +256,26 @@ npt_decode_ID3D12WorkGraphProperties_GetWorkGraphIndex_reply(struct npt_cs_decod
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetWorkGraphIndex));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetWorkGraphIndex: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -281,7 +325,11 @@ npt_call_ID3D12WorkGraphProperties_GetWorkGraphIndex(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetWorkGraphIndex_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetWorkGraphIndex_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -342,7 +390,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetNumNodes_reply(const UINT WorkGraphIndex
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetNumNodes_reply(struct npt_cs_decoder *dec,
                                                        UINT *ret)
 {
@@ -362,9 +413,26 @@ npt_decode_ID3D12WorkGraphProperties_GetNumNodes_reply(struct npt_cs_decoder *de
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetNumNodes));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetNumNodes: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -414,153 +482,15 @@ npt_call_ID3D12WorkGraphProperties_GetNumNodes(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetNumNodes_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetNumNodes_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
         return (UINT)0;
-    }
-}
-
-/*
- * ID3D12WorkGraphProperties::GetNodeID
- */
-
-struct npt_command_ID3D12WorkGraphProperties_GetNodeID {
-    void *_self;
-    UINT WorkGraphIndex;
-    UINT NodeIndex;
-    D3D12_NODE_ID ret;
-};
-
-static inline size_t
-npt_sizeof_ID3D12WorkGraphProperties_GetNodeID(const UINT WorkGraphIndex,const UINT NodeIndex)
-{
-    /* Command sizing walks caller-supplied input data, so the active
-     * discriminator picks the union arm -- max_mode=0. */
-    const int max_mode = 0;
-    (void)max_mode;  /* unused when the command has no struct/union inputs */
-    size_t cmd_size = sizeof(struct npt_command_header);
-    cmd_size += npt_sizeof_UINT(&WorkGraphIndex, max_mode);
-    cmd_size += npt_sizeof_UINT(&NodeIndex, max_mode);
-    return cmd_size;
-}
-
-static inline void
-npt_encode_ID3D12WorkGraphProperties_GetNodeID(struct npt_cs_encoder *enc,
-                                               uint32_t cmd_flags,
-                                               npt_object_id object_id,
-                                               UINT WorkGraphIndex,
-                                               UINT NodeIndex)
-{
-    const uint32_t _cmd_size = (uint32_t)npt_sizeof_ID3D12WorkGraphProperties_GetNodeID(WorkGraphIndex,NodeIndex);
-    struct npt_command_header _hdr = {
-        .cmd_type = NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
-                                 NPT_METHOD_ID3D12WorkGraphProperties_GetNodeID),
-        .cmd_flags = cmd_flags,
-        .object_id = object_id,
-        .cmd_size = _cmd_size,
-    };
-    npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
-    npt_encode_UINT(enc, &WorkGraphIndex);
-    npt_encode_UINT(enc, &NodeIndex);
-}
-
-static inline size_t
-npt_sizeof_ID3D12WorkGraphProperties_GetNodeID_reply(const UINT WorkGraphIndex,const UINT NodeIndex)
-{
-    /* Reply sizing reserves an upper bound before the host has filled
-     * the data, so union arms size as max-of-arms regardless of the
-     * caller's discriminator -- max_mode=1. */
-    const int max_mode = 1;
-    (void)max_mode;  /* unused when the reply has no struct/union outputs */
-    size_t cmd_size = sizeof(struct npt_reply_header);
-    /* Reply has runtime-unbounded wire size; reserve only the header.
-     * Host encode_reply sets the encoder fatal flag and the guest
-     * decode path returns the documented default. */
-    return cmd_size;
-}
-
-static inline void
-npt_decode_ID3D12WorkGraphProperties_GetNodeID_reply(struct npt_cs_decoder *dec,
-                                                     D3D12_NODE_ID *ret)
-{
-    struct npt_reply_header _reply;
-    npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
-    if (unlikely(_reply.cmd_type != NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
-                                                  NPT_METHOD_ID3D12WorkGraphProperties_GetNodeID))) {
-        /* Host didn't write a reply (decoder fatal, encoder acquire
-         * failed, or the reply shmem wasn't populated before the ring
-         * head advanced past this command).  Zero reply_type means the
-         * reply slot is still at its init value; any other mismatch
-         * means reply-stream crossover.  Surface the error to the
-         * caller rather than asserting -- the D3D runtime can cope
-         * with a failed call, it can't cope with abort(). */
-        npt_log("ID3D12WorkGraphProperties_GetNodeID reply mismatch: got 0x%08x expected 0x%08x",
-                (unsigned)_reply.cmd_type,
-                (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
-                                       NPT_METHOD_ID3D12WorkGraphProperties_GetNodeID));
-        if (ret) memset(ret, 0, sizeof(*ret));
-        return;
-    }
-    if (ret) npt_decode_D3D12_NODE_ID(dec, ret);
-}
-
-static inline void
-npt_submit_ID3D12WorkGraphProperties_GetNodeID(struct npt_ring *ring,
-                                               uint32_t cmd_flags,
-                                               npt_object_id object_id,
-                                               UINT WorkGraphIndex,
-                                               UINT NodeIndex,
-                                               struct npt_ring_submit_command *submit)
-{
-    uint8_t local_cmd_data[NPT_SUBMIT_LOCAL_CMD_SIZE];
-    void *cmd_data = local_cmd_data;
-    size_t cmd_size = npt_sizeof_ID3D12WorkGraphProperties_GetNodeID(WorkGraphIndex,NodeIndex);
-    if (cmd_size > sizeof(local_cmd_data)) {
-        cmd_data = malloc(cmd_size);
-        if (!cmd_data)
-            cmd_size = 0;
-    }
-    const size_t reply_size = (cmd_flags & NPT_CMD_FLAG_REPLY)
-        ? npt_sizeof_ID3D12WorkGraphProperties_GetNodeID_reply(WorkGraphIndex,NodeIndex)
-        : 0;
-
-    struct npt_cs_encoder *enc = npt_ring_submit_command_init(ring, submit, cmd_data, cmd_size, reply_size);
-    if (cmd_size) {
-        npt_encode_ID3D12WorkGraphProperties_GetNodeID(enc, cmd_flags, object_id, WorkGraphIndex, NodeIndex);
-        npt_ring_submit_command(ring, submit);
-        if (cmd_data != local_cmd_data)
-            free(cmd_data);
-    }
-}
-
-static inline void
-npt_async_ID3D12WorkGraphProperties_GetNodeID(struct npt_ring *ring,
-                                              npt_object_id object_id,
-                                              UINT WorkGraphIndex,
-                                              UINT NodeIndex)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_ID3D12WorkGraphProperties_GetNodeID(ring, 0, object_id, WorkGraphIndex, NodeIndex, &submit);
-}
-
-static inline D3D12_NODE_ID
-npt_call_ID3D12WorkGraphProperties_GetNodeID(struct npt_ring *ring,
-                                             npt_object_id object_id,
-                                             UINT WorkGraphIndex,
-                                             UINT NodeIndex)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_ID3D12WorkGraphProperties_GetNodeID(ring, NPT_CMD_FLAG_REPLY, object_id, WorkGraphIndex, NodeIndex, &submit);
-    struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
-    if (dec) {
-        D3D12_NODE_ID _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetNodeID_reply(dec, &_ret);
-        npt_ring_free_command_reply(ring, &submit);
-        return _ret;
-    } else {
-        return (D3D12_NODE_ID){0};
     }
 }
 
@@ -622,7 +552,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetNodeIndex_reply(const UINT WorkGraphInde
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetNodeIndex_reply(struct npt_cs_decoder *dec,
                                                         UINT *ret)
 {
@@ -642,9 +575,26 @@ npt_decode_ID3D12WorkGraphProperties_GetNodeIndex_reply(struct npt_cs_decoder *d
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetNodeIndex));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetNodeIndex: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -697,7 +647,11 @@ npt_call_ID3D12WorkGraphProperties_GetNodeIndex(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetNodeIndex_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetNodeIndex_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -763,7 +717,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex_reply(c
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex_reply(struct npt_cs_decoder *dec,
                                                                                UINT *ret)
 {
@@ -783,9 +740,26 @@ npt_decode_ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex_reply(s
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -838,7 +812,11 @@ npt_call_ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex(struct np
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetNodeLocalRootArgumentsTableIndex_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -899,7 +877,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetNumEntrypoints_reply(const UINT WorkGrap
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetNumEntrypoints_reply(struct npt_cs_decoder *dec,
                                                              UINT *ret)
 {
@@ -919,9 +900,26 @@ npt_decode_ID3D12WorkGraphProperties_GetNumEntrypoints_reply(struct npt_cs_decod
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetNumEntrypoints));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetNumEntrypoints: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -971,153 +969,15 @@ npt_call_ID3D12WorkGraphProperties_GetNumEntrypoints(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetNumEntrypoints_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetNumEntrypoints_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
         return (UINT)0;
-    }
-}
-
-/*
- * ID3D12WorkGraphProperties::GetEntrypointID
- */
-
-struct npt_command_ID3D12WorkGraphProperties_GetEntrypointID {
-    void *_self;
-    UINT WorkGraphIndex;
-    UINT EntrypointIndex;
-    D3D12_NODE_ID ret;
-};
-
-static inline size_t
-npt_sizeof_ID3D12WorkGraphProperties_GetEntrypointID(const UINT WorkGraphIndex,const UINT EntrypointIndex)
-{
-    /* Command sizing walks caller-supplied input data, so the active
-     * discriminator picks the union arm -- max_mode=0. */
-    const int max_mode = 0;
-    (void)max_mode;  /* unused when the command has no struct/union inputs */
-    size_t cmd_size = sizeof(struct npt_command_header);
-    cmd_size += npt_sizeof_UINT(&WorkGraphIndex, max_mode);
-    cmd_size += npt_sizeof_UINT(&EntrypointIndex, max_mode);
-    return cmd_size;
-}
-
-static inline void
-npt_encode_ID3D12WorkGraphProperties_GetEntrypointID(struct npt_cs_encoder *enc,
-                                                     uint32_t cmd_flags,
-                                                     npt_object_id object_id,
-                                                     UINT WorkGraphIndex,
-                                                     UINT EntrypointIndex)
-{
-    const uint32_t _cmd_size = (uint32_t)npt_sizeof_ID3D12WorkGraphProperties_GetEntrypointID(WorkGraphIndex,EntrypointIndex);
-    struct npt_command_header _hdr = {
-        .cmd_type = NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
-                                 NPT_METHOD_ID3D12WorkGraphProperties_GetEntrypointID),
-        .cmd_flags = cmd_flags,
-        .object_id = object_id,
-        .cmd_size = _cmd_size,
-    };
-    npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
-    npt_encode_UINT(enc, &WorkGraphIndex);
-    npt_encode_UINT(enc, &EntrypointIndex);
-}
-
-static inline size_t
-npt_sizeof_ID3D12WorkGraphProperties_GetEntrypointID_reply(const UINT WorkGraphIndex,const UINT EntrypointIndex)
-{
-    /* Reply sizing reserves an upper bound before the host has filled
-     * the data, so union arms size as max-of-arms regardless of the
-     * caller's discriminator -- max_mode=1. */
-    const int max_mode = 1;
-    (void)max_mode;  /* unused when the reply has no struct/union outputs */
-    size_t cmd_size = sizeof(struct npt_reply_header);
-    /* Reply has runtime-unbounded wire size; reserve only the header.
-     * Host encode_reply sets the encoder fatal flag and the guest
-     * decode path returns the documented default. */
-    return cmd_size;
-}
-
-static inline void
-npt_decode_ID3D12WorkGraphProperties_GetEntrypointID_reply(struct npt_cs_decoder *dec,
-                                                           D3D12_NODE_ID *ret)
-{
-    struct npt_reply_header _reply;
-    npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
-    if (unlikely(_reply.cmd_type != NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
-                                                  NPT_METHOD_ID3D12WorkGraphProperties_GetEntrypointID))) {
-        /* Host didn't write a reply (decoder fatal, encoder acquire
-         * failed, or the reply shmem wasn't populated before the ring
-         * head advanced past this command).  Zero reply_type means the
-         * reply slot is still at its init value; any other mismatch
-         * means reply-stream crossover.  Surface the error to the
-         * caller rather than asserting -- the D3D runtime can cope
-         * with a failed call, it can't cope with abort(). */
-        npt_log("ID3D12WorkGraphProperties_GetEntrypointID reply mismatch: got 0x%08x expected 0x%08x",
-                (unsigned)_reply.cmd_type,
-                (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
-                                       NPT_METHOD_ID3D12WorkGraphProperties_GetEntrypointID));
-        if (ret) memset(ret, 0, sizeof(*ret));
-        return;
-    }
-    if (ret) npt_decode_D3D12_NODE_ID(dec, ret);
-}
-
-static inline void
-npt_submit_ID3D12WorkGraphProperties_GetEntrypointID(struct npt_ring *ring,
-                                                     uint32_t cmd_flags,
-                                                     npt_object_id object_id,
-                                                     UINT WorkGraphIndex,
-                                                     UINT EntrypointIndex,
-                                                     struct npt_ring_submit_command *submit)
-{
-    uint8_t local_cmd_data[NPT_SUBMIT_LOCAL_CMD_SIZE];
-    void *cmd_data = local_cmd_data;
-    size_t cmd_size = npt_sizeof_ID3D12WorkGraphProperties_GetEntrypointID(WorkGraphIndex,EntrypointIndex);
-    if (cmd_size > sizeof(local_cmd_data)) {
-        cmd_data = malloc(cmd_size);
-        if (!cmd_data)
-            cmd_size = 0;
-    }
-    const size_t reply_size = (cmd_flags & NPT_CMD_FLAG_REPLY)
-        ? npt_sizeof_ID3D12WorkGraphProperties_GetEntrypointID_reply(WorkGraphIndex,EntrypointIndex)
-        : 0;
-
-    struct npt_cs_encoder *enc = npt_ring_submit_command_init(ring, submit, cmd_data, cmd_size, reply_size);
-    if (cmd_size) {
-        npt_encode_ID3D12WorkGraphProperties_GetEntrypointID(enc, cmd_flags, object_id, WorkGraphIndex, EntrypointIndex);
-        npt_ring_submit_command(ring, submit);
-        if (cmd_data != local_cmd_data)
-            free(cmd_data);
-    }
-}
-
-static inline void
-npt_async_ID3D12WorkGraphProperties_GetEntrypointID(struct npt_ring *ring,
-                                                    npt_object_id object_id,
-                                                    UINT WorkGraphIndex,
-                                                    UINT EntrypointIndex)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_ID3D12WorkGraphProperties_GetEntrypointID(ring, 0, object_id, WorkGraphIndex, EntrypointIndex, &submit);
-}
-
-static inline D3D12_NODE_ID
-npt_call_ID3D12WorkGraphProperties_GetEntrypointID(struct npt_ring *ring,
-                                                   npt_object_id object_id,
-                                                   UINT WorkGraphIndex,
-                                                   UINT EntrypointIndex)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_ID3D12WorkGraphProperties_GetEntrypointID(ring, NPT_CMD_FLAG_REPLY, object_id, WorkGraphIndex, EntrypointIndex, &submit);
-    struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
-    if (dec) {
-        D3D12_NODE_ID _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetEntrypointID_reply(dec, &_ret);
-        npt_ring_free_command_reply(ring, &submit);
-        return _ret;
-    } else {
-        return (D3D12_NODE_ID){0};
     }
 }
 
@@ -1179,7 +1039,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetEntrypointIndex_reply(const UINT WorkGra
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetEntrypointIndex_reply(struct npt_cs_decoder *dec,
                                                               UINT *ret)
 {
@@ -1199,9 +1062,26 @@ npt_decode_ID3D12WorkGraphProperties_GetEntrypointIndex_reply(struct npt_cs_deco
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetEntrypointIndex));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetEntrypointIndex: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1254,7 +1134,11 @@ npt_call_ID3D12WorkGraphProperties_GetEntrypointIndex(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetEntrypointIndex_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetEntrypointIndex_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1320,7 +1204,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes_reply(const 
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes_reply(struct npt_cs_decoder *dec,
                                                                           UINT *ret)
 {
@@ -1340,9 +1227,26 @@ npt_decode_ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes_reply(struct
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1395,7 +1299,11 @@ npt_call_ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes(struct npt_rin
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes_reply(dec, &_ret);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetEntrypointRecordSizeInBytes_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1461,7 +1369,10 @@ npt_sizeof_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements_reply(const 
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements_reply(struct npt_cs_decoder *dec,
                                                                           D3D12_WORK_GRAPH_MEMORY_REQUIREMENTS * pWorkGraphMemoryRequirements)
 {
@@ -1480,12 +1391,28 @@ npt_decode_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements_reply(struct
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12WorkGraphProperties,
                                        NPT_METHOD_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pWorkGraphMemoryRequirements)
             npt_decode_D3D12_WORK_GRAPH_MEMORY_REQUIREMENTS(dec, (D3D12_WORK_GRAPH_MEMORY_REQUIREMENTS *)pWorkGraphMemoryRequirements);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1537,7 +1464,11 @@ npt_call_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements(struct npt_rin
     npt_submit_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements(ring, NPT_CMD_FLAG_REPLY, object_id, WorkGraphIndex, pWorkGraphMemoryRequirements, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements_reply(dec, pWorkGraphMemoryRequirements);
+        if (!npt_decode_ID3D12WorkGraphProperties_GetWorkGraphMemoryRequirements_reply(dec, pWorkGraphMemoryRequirements)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pWorkGraphMemoryRequirements) memset(pWorkGraphMemoryRequirements, 0, sizeof(*pWorkGraphMemoryRequirements));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }

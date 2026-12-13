@@ -93,7 +93,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppFence: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12ProtectedSession_GetStatusFence_reply(struct npt_cs_decoder *dec,
                                                        void ** ppFence,
                                                        HRESULT *ret,
@@ -120,14 +123,31 @@ npt_decode_ID3D12ProtectedSession_GetStatusFence_reply(struct npt_cs_decoder *de
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12ProtectedSession,
                                        NPT_METHOD_ID3D12ProtectedSession_GetStatusFence));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12ProtectedSession_GetStatusFence: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -172,7 +192,13 @@ npt_call_ID3D12ProtectedSession_GetStatusFence(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12ProtectedSession_GetStatusFence_reply(dec, ppFence, &_ret, _refs, _ref_cap);
+        if (!npt_decode_ID3D12ProtectedSession_GetStatusFence_reply(dec, ppFence, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -228,7 +254,10 @@ npt_sizeof_ID3D12ProtectedSession_GetSessionStatus_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12ProtectedSession_GetSessionStatus_reply(struct npt_cs_decoder *dec,
                                                          D3D12_PROTECTED_SESSION_STATUS *ret)
 {
@@ -248,9 +277,26 @@ npt_decode_ID3D12ProtectedSession_GetSessionStatus_reply(struct npt_cs_decoder *
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12ProtectedSession,
                                        NPT_METHOD_ID3D12ProtectedSession_GetSessionStatus));
         if (ret) *ret = (D3D12_PROTECTED_SESSION_STATUS)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12ProtectedSession_GetSessionStatus: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (D3D12_PROTECTED_SESSION_STATUS)0;
+        return false;
     }
     if (ret) *ret = (D3D12_PROTECTED_SESSION_STATUS)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -297,7 +343,11 @@ npt_call_ID3D12ProtectedSession_GetSessionStatus(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         D3D12_PROTECTED_SESSION_STATUS _ret;
-        npt_decode_ID3D12ProtectedSession_GetSessionStatus_reply(dec, &_ret);
+        if (!npt_decode_ID3D12ProtectedSession_GetSessionStatus_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

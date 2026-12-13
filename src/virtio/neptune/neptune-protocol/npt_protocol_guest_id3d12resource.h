@@ -28,6 +28,9 @@ struct npt_command_ID3D12Resource_Map {
     UINT Subresource;
     const D3D12_RANGE * pReadRange;
     void ** ppData;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -39,6 +42,7 @@ npt_sizeof_ID3D12Resource_Map(const UINT Subresource,const D3D12_RANGE * pReadRa
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
     cmd_size += npt_sizeof_UINT(&Subresource, max_mode);
     cmd_size += npt_sizeof_simple_pointer(pReadRange);
     if (pReadRange)
@@ -64,6 +68,12 @@ npt_encode_ID3D12Resource_Map(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (ppData ? (1u << 0) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
     npt_encode_UINT(enc, &Subresource);
     if (npt_encode_simple_pointer(enc, pReadRange))
         npt_encode_D3D12_RANGE(enc, pReadRange);
@@ -81,12 +91,17 @@ npt_sizeof_ID3D12Resource_Map_reply(const UINT Subresource,const D3D12_RANGE * p
     size_t cmd_size = sizeof(struct npt_reply_header);
 /* skip Subresource (input only) */
 /* skip pReadRange (input only) */
-    cmd_size += npt_sizeof_simple_pointer((const void *)1);
-    cmd_size += npt_sizeof_void(NULL, max_mode);
+    if (ppData) {
+        cmd_size += npt_sizeof_simple_pointer((const void *)1);
+        cmd_size += npt_sizeof_void(NULL, max_mode);
+    }
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12Resource_Map_reply(struct npt_cs_decoder *dec,
                                     void ** ppData,
                                     HRESULT *ret)
@@ -107,13 +122,32 @@ npt_decode_ID3D12Resource_Map_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
                                        NPT_METHOD_ID3D12Resource_Map));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12Resource_Map: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    if (npt_decode_simple_pointer(dec)) {
-        if (ppData)
-            npt_decode_void(dec, (void *)ppData);
+    if (ppData) {
+        if (npt_decode_simple_pointer(dec)) {
+            if (ppData)
+                npt_decode_void(dec, (void *)ppData);
+        }
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -169,7 +203,13 @@ npt_call_ID3D12Resource_Map(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12Resource_Map_reply(dec, ppData, &_ret);
+        if (!npt_decode_ID3D12Resource_Map_reply(dec, ppData, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (ppData) *ppData = NULL;
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -339,7 +379,10 @@ npt_sizeof_ID3D12Resource_GetDesc_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12Resource_GetDesc_reply(struct npt_cs_decoder *dec,
                                         D3D12_RESOURCE_DESC *ret)
 {
@@ -359,9 +402,26 @@ npt_decode_ID3D12Resource_GetDesc_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
                                        NPT_METHOD_ID3D12Resource_GetDesc));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12Resource_GetDesc: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_D3D12_RESOURCE_DESC(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -408,7 +468,11 @@ npt_call_ID3D12Resource_GetDesc(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         D3D12_RESOURCE_DESC _ret;
-        npt_decode_ID3D12Resource_GetDesc_reply(dec, &_ret);
+        if (!npt_decode_ID3D12Resource_GetDesc_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -465,7 +529,10 @@ npt_sizeof_ID3D12Resource_GetGPUVirtualAddress_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12Resource_GetGPUVirtualAddress_reply(struct npt_cs_decoder *dec,
                                                      D3D12_GPU_VIRTUAL_ADDRESS *ret)
 {
@@ -485,9 +552,26 @@ npt_decode_ID3D12Resource_GetGPUVirtualAddress_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
                                        NPT_METHOD_ID3D12Resource_GetGPUVirtualAddress));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12Resource_GetGPUVirtualAddress: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_D3D12_GPU_VIRTUAL_ADDRESS(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -534,7 +618,11 @@ npt_call_ID3D12Resource_GetGPUVirtualAddress(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         D3D12_GPU_VIRTUAL_ADDRESS _ret;
-        npt_decode_ID3D12Resource_GetGPUVirtualAddress_reply(dec, &_ret);
+        if (!npt_decode_ID3D12Resource_GetGPUVirtualAddress_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -620,7 +708,10 @@ npt_sizeof_ID3D12Resource_WriteToSubresource_reply(const UINT DstSubresource,con
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12Resource_WriteToSubresource_reply(struct npt_cs_decoder *dec,
                                                    HRESULT *ret)
 {
@@ -640,9 +731,26 @@ npt_decode_ID3D12Resource_WriteToSubresource_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
                                        NPT_METHOD_ID3D12Resource_WriteToSubresource));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12Resource_WriteToSubresource: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -704,179 +812,12 @@ npt_call_ID3D12Resource_WriteToSubresource(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12Resource_WriteToSubresource_reply(dec, &_ret);
-        npt_ring_free_command_reply(ring, &submit);
-        return _ret;
-    } else {
-        return (HRESULT)0x8007000E /* E_OUTOFMEMORY */;
-    }
-}
-
-/*
- * ID3D12Resource::ReadFromSubresource
- */
-
-struct npt_command_ID3D12Resource_ReadFromSubresource {
-    void *_self;
-    void * pDstData;
-    UINT DstRowPitch;
-    UINT DstDepthPitch;
-    UINT SrcSubresource;
-    const D3D12_BOX * pSrcBox;
-    HRESULT ret;
-};
-
-static inline size_t
-npt_sizeof_ID3D12Resource_ReadFromSubresource(const void * pDstData,const UINT DstRowPitch,const UINT DstDepthPitch,const UINT SrcSubresource,const D3D12_BOX * pSrcBox)
-{
-    /* Command sizing walks caller-supplied input data, so the active
-     * discriminator picks the union arm -- max_mode=0. */
-    const int max_mode = 0;
-    (void)max_mode;  /* unused when the command has no struct/union inputs */
-    size_t cmd_size = sizeof(struct npt_command_header);
-/* skip pDstData (output only) */
-    cmd_size += npt_sizeof_UINT(&DstRowPitch, max_mode);
-    cmd_size += npt_sizeof_UINT(&DstDepthPitch, max_mode);
-    cmd_size += npt_sizeof_UINT(&SrcSubresource, max_mode);
-    cmd_size += npt_sizeof_simple_pointer(pSrcBox);
-    if (pSrcBox)
-        cmd_size += npt_sizeof_D3D12_BOX(pSrcBox, max_mode);
-    return cmd_size;
-}
-
-static inline void
-npt_encode_ID3D12Resource_ReadFromSubresource(struct npt_cs_encoder *enc,
-                                              uint32_t cmd_flags,
-                                              npt_object_id object_id,
-                                              void * pDstData,
-                                              UINT DstRowPitch,
-                                              UINT DstDepthPitch,
-                                              UINT SrcSubresource,
-                                              const D3D12_BOX * pSrcBox)
-{
-    const uint32_t _cmd_size = (uint32_t)npt_sizeof_ID3D12Resource_ReadFromSubresource(pDstData,DstRowPitch,DstDepthPitch,SrcSubresource,pSrcBox);
-    struct npt_command_header _hdr = {
-        .cmd_type = NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
-                                 NPT_METHOD_ID3D12Resource_ReadFromSubresource),
-        .cmd_flags = cmd_flags,
-        .object_id = object_id,
-        .cmd_size = _cmd_size,
-    };
-    npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
-/* skip pDstData (output only) */
-    npt_encode_UINT(enc, &DstRowPitch);
-    npt_encode_UINT(enc, &DstDepthPitch);
-    npt_encode_UINT(enc, &SrcSubresource);
-    if (npt_encode_simple_pointer(enc, pSrcBox))
-        npt_encode_D3D12_BOX(enc, pSrcBox);
-}
-
-static inline size_t
-npt_sizeof_ID3D12Resource_ReadFromSubresource_reply(const void * pDstData,const UINT DstRowPitch,const UINT DstDepthPitch,const UINT SrcSubresource,const D3D12_BOX * pSrcBox)
-{
-    /* Reply sizing reserves an upper bound before the host has filled
-     * the data, so union arms size as max-of-arms regardless of the
-     * caller's discriminator -- max_mode=1. */
-    const int max_mode = 1;
-    (void)max_mode;  /* unused when the reply has no struct/union outputs */
-    size_t cmd_size = sizeof(struct npt_reply_header);
-    /* ERROR: pDstData (void) is not serializable */
-    return 0;
-/* skip DstRowPitch (input only) */
-/* skip DstDepthPitch (input only) */
-/* skip SrcSubresource (input only) */
-/* skip pSrcBox (input only) */
-    return cmd_size;
-}
-
-static inline void
-npt_decode_ID3D12Resource_ReadFromSubresource_reply(struct npt_cs_decoder *dec,
-                                                    void * pDstData,
-                                                    HRESULT *ret)
-{
-    struct npt_reply_header _reply;
-    npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
-    if (unlikely(_reply.cmd_type != NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
-                                                  NPT_METHOD_ID3D12Resource_ReadFromSubresource))) {
-        /* Host didn't write a reply (decoder fatal, encoder acquire
-         * failed, or the reply shmem wasn't populated before the ring
-         * head advanced past this command).  Zero reply_type means the
-         * reply slot is still at its init value; any other mismatch
-         * means reply-stream crossover.  Surface the error to the
-         * caller rather than asserting -- the D3D runtime can cope
-         * with a failed call, it can't cope with abort(). */
-        npt_log("ID3D12Resource_ReadFromSubresource reply mismatch: got 0x%08x expected 0x%08x",
-                (unsigned)_reply.cmd_type,
-                (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
-                                       NPT_METHOD_ID3D12Resource_ReadFromSubresource));
-        if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
-    }
-    if (ret) *ret = (HRESULT)_reply.cmd_return;
-    /* ERROR: pDstData (void) is not serializable */
-    return;
-}
-
-static inline void
-npt_submit_ID3D12Resource_ReadFromSubresource(struct npt_ring *ring,
-                                              uint32_t cmd_flags,
-                                              npt_object_id object_id,
-                                              void * pDstData,
-                                              UINT DstRowPitch,
-                                              UINT DstDepthPitch,
-                                              UINT SrcSubresource,
-                                              const D3D12_BOX * pSrcBox,
-                                              struct npt_ring_submit_command *submit)
-{
-    uint8_t local_cmd_data[NPT_SUBMIT_LOCAL_CMD_SIZE];
-    void *cmd_data = local_cmd_data;
-    size_t cmd_size = npt_sizeof_ID3D12Resource_ReadFromSubresource(pDstData,DstRowPitch,DstDepthPitch,SrcSubresource,pSrcBox);
-    if (cmd_size > sizeof(local_cmd_data)) {
-        cmd_data = malloc(cmd_size);
-        if (!cmd_data)
-            cmd_size = 0;
-    }
-    const size_t reply_size = (cmd_flags & NPT_CMD_FLAG_REPLY)
-        ? npt_sizeof_ID3D12Resource_ReadFromSubresource_reply(pDstData,DstRowPitch,DstDepthPitch,SrcSubresource,pSrcBox)
-        : 0;
-
-    struct npt_cs_encoder *enc = npt_ring_submit_command_init(ring, submit, cmd_data, cmd_size, reply_size);
-    if (cmd_size) {
-        npt_encode_ID3D12Resource_ReadFromSubresource(enc, cmd_flags, object_id, pDstData, DstRowPitch, DstDepthPitch, SrcSubresource, pSrcBox);
-        npt_ring_submit_command(ring, submit);
-        if (cmd_data != local_cmd_data)
-            free(cmd_data);
-    }
-}
-
-static inline void
-npt_async_ID3D12Resource_ReadFromSubresource(struct npt_ring *ring,
-                                             npt_object_id object_id,
-                                             void * pDstData,
-                                             UINT DstRowPitch,
-                                             UINT DstDepthPitch,
-                                             UINT SrcSubresource,
-                                             const D3D12_BOX * pSrcBox)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_ID3D12Resource_ReadFromSubresource(ring, 0, object_id, pDstData, DstRowPitch, DstDepthPitch, SrcSubresource, pSrcBox, &submit);
-}
-
-static inline HRESULT
-npt_call_ID3D12Resource_ReadFromSubresource(struct npt_ring *ring,
-                                            npt_object_id object_id,
-                                            void * pDstData,
-                                            UINT DstRowPitch,
-                                            UINT DstDepthPitch,
-                                            UINT SrcSubresource,
-                                            const D3D12_BOX * pSrcBox)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_ID3D12Resource_ReadFromSubresource(ring, NPT_CMD_FLAG_REPLY, object_id, pDstData, DstRowPitch, DstDepthPitch, SrcSubresource, pSrcBox, &submit);
-    struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
-    if (dec) {
-        HRESULT _ret;
-        npt_decode_ID3D12Resource_ReadFromSubresource_reply(dec, pDstData, &_ret);
+        if (!npt_decode_ID3D12Resource_WriteToSubresource_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -892,6 +833,9 @@ struct npt_command_ID3D12Resource_GetHeapProperties {
     void *_self;
     D3D12_HEAP_PROPERTIES * pHeapProperties;
     D3D12_HEAP_FLAGS * pHeapFlags;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -903,6 +847,7 @@ npt_sizeof_ID3D12Resource_GetHeapProperties(const D3D12_HEAP_PROPERTIES * pHeapP
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
 /* skip pHeapProperties (output only) */
 /* skip pHeapFlags (output only) */
     return cmd_size;
@@ -924,6 +869,13 @@ npt_encode_ID3D12Resource_GetHeapProperties(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pHeapProperties ? (1u << 0) : 0u) |
+            (pHeapFlags ? (1u << 1) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
 /* skip pHeapProperties (output only) */
 /* skip pHeapFlags (output only) */
 }
@@ -937,14 +889,21 @@ npt_sizeof_ID3D12Resource_GetHeapProperties_reply(const D3D12_HEAP_PROPERTIES * 
     const int max_mode = 1;
     (void)max_mode;  /* unused when the reply has no struct/union outputs */
     size_t cmd_size = sizeof(struct npt_reply_header);
-    cmd_size += npt_sizeof_simple_pointer((const void *)1);
-    cmd_size += npt_sizeof_D3D12_HEAP_PROPERTIES(&(const D3D12_HEAP_PROPERTIES){0}, 1);
-    cmd_size += npt_sizeof_simple_pointer((const void *)1);
-    cmd_size += npt_sizeof_D3D12_HEAP_FLAGS(&(const D3D12_HEAP_FLAGS){0}, 1);
+    if (pHeapProperties) {
+        cmd_size += npt_sizeof_simple_pointer((const void *)1);
+        cmd_size += npt_sizeof_D3D12_HEAP_PROPERTIES(&(const D3D12_HEAP_PROPERTIES){0}, 1);
+    }
+    if (pHeapFlags) {
+        cmd_size += npt_sizeof_simple_pointer((const void *)1);
+        cmd_size += npt_sizeof_D3D12_HEAP_FLAGS(&(const D3D12_HEAP_FLAGS){0}, 1);
+    }
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12Resource_GetHeapProperties_reply(struct npt_cs_decoder *dec,
                                                   D3D12_HEAP_PROPERTIES * pHeapProperties,
                                                   D3D12_HEAP_FLAGS * pHeapFlags,
@@ -966,17 +925,38 @@ npt_decode_ID3D12Resource_GetHeapProperties_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource,
                                        NPT_METHOD_ID3D12Resource_GetHeapProperties));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12Resource_GetHeapProperties: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    if (npt_decode_simple_pointer(dec)) {
-        if (pHeapProperties)
-            npt_decode_D3D12_HEAP_PROPERTIES(dec, (D3D12_HEAP_PROPERTIES *)pHeapProperties);
+    if (pHeapProperties) {
+        if (npt_decode_simple_pointer(dec)) {
+            if (pHeapProperties)
+                npt_decode_D3D12_HEAP_PROPERTIES(dec, (D3D12_HEAP_PROPERTIES *)pHeapProperties);
+        }
     }
-    if (npt_decode_simple_pointer(dec)) {
-        if (pHeapFlags)
-            npt_decode_D3D12_HEAP_FLAGS(dec, (D3D12_HEAP_FLAGS *)pHeapFlags);
+    if (pHeapFlags) {
+        if (npt_decode_simple_pointer(dec)) {
+            if (pHeapFlags)
+                npt_decode_D3D12_HEAP_FLAGS(dec, (D3D12_HEAP_FLAGS *)pHeapFlags);
+        }
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1029,7 +1009,14 @@ npt_call_ID3D12Resource_GetHeapProperties(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12Resource_GetHeapProperties_reply(dec, pHeapProperties, pHeapFlags, &_ret);
+        if (!npt_decode_ID3D12Resource_GetHeapProperties_reply(dec, pHeapProperties, pHeapFlags, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pHeapProperties) memset(pHeapProperties, 0, sizeof(*pHeapProperties));
+            if (pHeapFlags) memset(pHeapFlags, 0, sizeof(*pHeapFlags));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1111,7 +1098,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppProtectedSession: registered
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12Resource1_GetProtectedResourceSession_reply(struct npt_cs_decoder *dec,
                                                              void ** ppProtectedSession,
                                                              HRESULT *ret,
@@ -1138,14 +1128,31 @@ npt_decode_ID3D12Resource1_GetProtectedResourceSession_reply(struct npt_cs_decod
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource1,
                                        NPT_METHOD_ID3D12Resource1_GetProtectedResourceSession));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12Resource1_GetProtectedResourceSession: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1190,7 +1197,13 @@ npt_call_ID3D12Resource1_GetProtectedResourceSession(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12Resource1_GetProtectedResourceSession_reply(dec, ppProtectedSession, &_ret, _refs, _ref_cap);
+        if (!npt_decode_ID3D12Resource1_GetProtectedResourceSession_reply(dec, ppProtectedSession, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -1247,7 +1260,10 @@ npt_sizeof_ID3D12Resource2_GetDesc1_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12Resource2_GetDesc1_reply(struct npt_cs_decoder *dec,
                                           D3D12_RESOURCE_DESC1 *ret)
 {
@@ -1267,9 +1283,26 @@ npt_decode_ID3D12Resource2_GetDesc1_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12Resource2,
                                        NPT_METHOD_ID3D12Resource2_GetDesc1));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12Resource2_GetDesc1: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_D3D12_RESOURCE_DESC1(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1316,7 +1349,11 @@ npt_call_ID3D12Resource2_GetDesc1(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         D3D12_RESOURCE_DESC1 _ret;
-        npt_decode_ID3D12Resource2_GetDesc1_reply(dec, &_ret);
+        if (!npt_decode_ID3D12Resource2_GetDesc1_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

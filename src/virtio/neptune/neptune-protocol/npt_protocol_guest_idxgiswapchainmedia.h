@@ -73,7 +73,10 @@ npt_sizeof_IDXGISwapChainMedia_GetFrameStatisticsMedia_reply(const DXGI_FRAME_ST
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGISwapChainMedia_GetFrameStatisticsMedia_reply(struct npt_cs_decoder *dec,
                                                              DXGI_FRAME_STATISTICS_MEDIA * pStats,
                                                              HRESULT *ret)
@@ -94,13 +97,30 @@ npt_decode_IDXGISwapChainMedia_GetFrameStatisticsMedia_reply(struct npt_cs_decod
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISwapChainMedia,
                                        NPT_METHOD_IDXGISwapChainMedia_GetFrameStatisticsMedia));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGISwapChainMedia_GetFrameStatisticsMedia: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pStats)
             npt_decode_DXGI_FRAME_STATISTICS_MEDIA(dec, (DXGI_FRAME_STATISTICS_MEDIA *)pStats);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -150,7 +170,13 @@ npt_call_IDXGISwapChainMedia_GetFrameStatisticsMedia(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGISwapChainMedia_GetFrameStatisticsMedia_reply(dec, pStats, &_ret);
+        if (!npt_decode_IDXGISwapChainMedia_GetFrameStatisticsMedia_reply(dec, pStats, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pStats) memset(pStats, 0, sizeof(*pStats));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -211,7 +237,10 @@ npt_sizeof_IDXGISwapChainMedia_SetPresentDuration_reply(const UINT Duration)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGISwapChainMedia_SetPresentDuration_reply(struct npt_cs_decoder *dec,
                                                         HRESULT *ret)
 {
@@ -231,9 +260,26 @@ npt_decode_IDXGISwapChainMedia_SetPresentDuration_reply(struct npt_cs_decoder *d
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISwapChainMedia,
                                        NPT_METHOD_IDXGISwapChainMedia_SetPresentDuration));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGISwapChainMedia_SetPresentDuration: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -283,7 +329,12 @@ npt_call_IDXGISwapChainMedia_SetPresentDuration(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGISwapChainMedia_SetPresentDuration_reply(dec, &_ret);
+        if (!npt_decode_IDXGISwapChainMedia_SetPresentDuration_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -356,7 +407,10 @@ npt_sizeof_IDXGISwapChainMedia_CheckPresentDurationSupport_reply(const UINT Desi
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGISwapChainMedia_CheckPresentDurationSupport_reply(struct npt_cs_decoder *dec,
                                                                  UINT * pClosestSmallerPresentDuration,
                                                                  UINT * pClosestLargerPresentDuration,
@@ -378,7 +432,23 @@ npt_decode_IDXGISwapChainMedia_CheckPresentDurationSupport_reply(struct npt_cs_d
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISwapChainMedia,
                                        NPT_METHOD_IDXGISwapChainMedia_CheckPresentDurationSupport));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGISwapChainMedia_CheckPresentDurationSupport: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
@@ -389,6 +459,7 @@ npt_decode_IDXGISwapChainMedia_CheckPresentDurationSupport_reply(struct npt_cs_d
         if (pClosestLargerPresentDuration)
             npt_decode_UINT(dec, (UINT *)pClosestLargerPresentDuration);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -444,7 +515,14 @@ npt_call_IDXGISwapChainMedia_CheckPresentDurationSupport(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGISwapChainMedia_CheckPresentDurationSupport_reply(dec, pClosestSmallerPresentDuration, pClosestLargerPresentDuration, &_ret);
+        if (!npt_decode_IDXGISwapChainMedia_CheckPresentDurationSupport_reply(dec, pClosestSmallerPresentDuration, pClosestLargerPresentDuration, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pClosestSmallerPresentDuration) memset(pClosestSmallerPresentDuration, 0, sizeof(*pClosestSmallerPresentDuration));
+            if (pClosestLargerPresentDuration) memset(pClosestLargerPresentDuration, 0, sizeof(*pClosestLargerPresentDuration));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

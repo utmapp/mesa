@@ -84,7 +84,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppLinkage: registered id */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11ClassInstance_GetClassLinkage_reply(struct npt_cs_decoder *dec,
                                                      ID3D11ClassLinkage ** ppLinkage,
                                                      struct npt_wire_object_ref *_refs,
@@ -109,13 +112,29 @@ npt_decode_ID3D11ClassInstance_GetClassLinkage_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11ClassInstance,
                                        NPT_METHOD_ID3D11ClassInstance_GetClassLinkage));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11ClassInstance_GetClassLinkage: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -157,7 +176,11 @@ npt_call_ID3D11ClassInstance_GetClassLinkage(struct npt_ring *ring,
     npt_submit_ID3D11ClassInstance_GetClassLinkage(ring, NPT_CMD_FLAG_REPLY, object_id, ppLinkage, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11ClassInstance_GetClassLinkage_reply(dec, ppLinkage, _refs, _ref_cap);
+        if (!npt_decode_ID3D11ClassInstance_GetClassLinkage_reply(dec, ppLinkage, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -215,7 +238,10 @@ npt_sizeof_ID3D11ClassInstance_GetDesc_reply(const D3D11_CLASS_INSTANCE_DESC * p
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11ClassInstance_GetDesc_reply(struct npt_cs_decoder *dec,
                                              D3D11_CLASS_INSTANCE_DESC * pDesc)
 {
@@ -234,12 +260,28 @@ npt_decode_ID3D11ClassInstance_GetDesc_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11ClassInstance,
                                        NPT_METHOD_ID3D11ClassInstance_GetDesc));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11ClassInstance_GetDesc: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pDesc)
             npt_decode_D3D11_CLASS_INSTANCE_DESC(dec, (D3D11_CLASS_INSTANCE_DESC *)pDesc);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -288,7 +330,11 @@ npt_call_ID3D11ClassInstance_GetDesc(struct npt_ring *ring,
     npt_submit_ID3D11ClassInstance_GetDesc(ring, NPT_CMD_FLAG_REPLY, object_id, pDesc, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11ClassInstance_GetDesc_reply(dec, pDesc);
+        if (!npt_decode_ID3D11ClassInstance_GetDesc_reply(dec, pDesc)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pDesc) memset(pDesc, 0, sizeof(*pDesc));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -301,6 +347,9 @@ struct npt_command_ID3D11ClassInstance_GetInstanceName {
     void *_self;
     CHAR * pInstanceName;
     SIZE_T * pBufferLength;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
 };
 
 static inline size_t
@@ -311,6 +360,7 @@ npt_sizeof_ID3D11ClassInstance_GetInstanceName(const CHAR * pInstanceName,const 
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
 /* skip pInstanceName (output only) */
     cmd_size += npt_sizeof_simple_pointer(pBufferLength);
     if (pBufferLength)
@@ -334,6 +384,12 @@ npt_encode_ID3D11ClassInstance_GetInstanceName(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pInstanceName ? (1u << 0) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
 /* skip pInstanceName (output only) */
     if (npt_encode_simple_pointer(enc, pBufferLength))
         npt_encode_SIZE_T(enc, pBufferLength);
@@ -348,18 +404,26 @@ npt_sizeof_ID3D11ClassInstance_GetInstanceName_reply(const CHAR * pInstanceName,
     const int max_mode = 1;
     (void)max_mode;  /* unused when the reply has no struct/union outputs */
     size_t cmd_size = sizeof(struct npt_reply_header);
-    cmd_size += npt_sizeof_array_count(pInstanceName ? *pBufferLength : 0);
-    if (pInstanceName)
-        cmd_size += npt_sizeof_CHAR_array(pInstanceName, *pBufferLength);
+    if (pInstanceName) {
+        cmd_size += npt_sizeof_array_count(pInstanceName ? (pBufferLength ? *pBufferLength : 0) : 0);
+        if (pInstanceName)
+            cmd_size += npt_sizeof_CHAR_array(pInstanceName, (pBufferLength ? *pBufferLength : 0));
+    }
     cmd_size += npt_sizeof_simple_pointer((const void *)1);
     cmd_size += npt_sizeof_SIZE_T(&(const SIZE_T){0}, 1);
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_ID3D11ClassInstance_GetInstanceName_reply(struct npt_cs_decoder *dec,
                                                      CHAR * pInstanceName,
-                                                     SIZE_T * pBufferLength)
+                                                     SIZE_T * pBufferLength,
+                                                     uint64_t _cap_pInstanceName)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -376,19 +440,39 @@ npt_decode_ID3D11ClassInstance_GetInstanceName_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11ClassInstance,
                                        NPT_METHOD_ID3D11ClassInstance_GetInstanceName));
-        return;
+        return false;
     }
-    {
-        const uint64_t _count = npt_decode_array_count_unchecked(dec);
-        if (_count && pInstanceName)
-            npt_decode_CHAR_array(dec, (CHAR *)pInstanceName, _count);
-        else if (_count)
-            npt_cs_decoder_set_fatal(dec); /* data sent but no buffer */  
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11ClassInstance_GetInstanceName: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
+    }
+    if (pInstanceName) {
+        {
+            const uint64_t _count = npt_decode_array_count_unchecked(dec);
+            if (_count > _cap_pInstanceName) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_count)
+                npt_decode_CHAR_array(dec, (CHAR *)pInstanceName, _count);
+        }
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pBufferLength)
             npt_decode_SIZE_T(dec, (SIZE_T *)pBufferLength);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -437,10 +521,21 @@ npt_call_ID3D11ClassInstance_GetInstanceName(struct npt_ring *ring,
                                              SIZE_T * pBufferLength)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pInstanceName = pInstanceName ? (uint64_t)((pBufferLength ? *pBufferLength : 0)) : 0;
+    SIZE_T _in_pBufferLength;  /* as the caller passed it */
+    memset(&_in_pBufferLength, 0, sizeof(_in_pBufferLength));
+    if (pBufferLength) _in_pBufferLength = *pBufferLength;
     npt_submit_ID3D11ClassInstance_GetInstanceName(ring, NPT_CMD_FLAG_REPLY, object_id, pInstanceName, pBufferLength, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11ClassInstance_GetInstanceName_reply(dec, pInstanceName, pBufferLength);
+        if (!npt_decode_ID3D11ClassInstance_GetInstanceName_reply(dec, pInstanceName, pBufferLength, _cap_pInstanceName)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pBufferLength) *pBufferLength = _in_pBufferLength;
+            if (pInstanceName) memset(pInstanceName, 0, sizeof(*pInstanceName) * (size_t)((pBufferLength ? *pBufferLength : 0)));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -453,6 +548,9 @@ struct npt_command_ID3D11ClassInstance_GetTypeName {
     void *_self;
     CHAR * pTypeName;
     SIZE_T * pBufferLength;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
 };
 
 static inline size_t
@@ -463,6 +561,7 @@ npt_sizeof_ID3D11ClassInstance_GetTypeName(const CHAR * pTypeName,const SIZE_T *
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
 /* skip pTypeName (output only) */
     cmd_size += npt_sizeof_simple_pointer(pBufferLength);
     if (pBufferLength)
@@ -486,6 +585,12 @@ npt_encode_ID3D11ClassInstance_GetTypeName(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pTypeName ? (1u << 0) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
 /* skip pTypeName (output only) */
     if (npt_encode_simple_pointer(enc, pBufferLength))
         npt_encode_SIZE_T(enc, pBufferLength);
@@ -500,18 +605,26 @@ npt_sizeof_ID3D11ClassInstance_GetTypeName_reply(const CHAR * pTypeName,const SI
     const int max_mode = 1;
     (void)max_mode;  /* unused when the reply has no struct/union outputs */
     size_t cmd_size = sizeof(struct npt_reply_header);
-    cmd_size += npt_sizeof_array_count(pTypeName ? *pBufferLength : 0);
-    if (pTypeName)
-        cmd_size += npt_sizeof_CHAR_array(pTypeName, *pBufferLength);
+    if (pTypeName) {
+        cmd_size += npt_sizeof_array_count(pTypeName ? (pBufferLength ? *pBufferLength : 0) : 0);
+        if (pTypeName)
+            cmd_size += npt_sizeof_CHAR_array(pTypeName, (pBufferLength ? *pBufferLength : 0));
+    }
     cmd_size += npt_sizeof_simple_pointer((const void *)1);
     cmd_size += npt_sizeof_SIZE_T(&(const SIZE_T){0}, 1);
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_ID3D11ClassInstance_GetTypeName_reply(struct npt_cs_decoder *dec,
                                                  CHAR * pTypeName,
-                                                 SIZE_T * pBufferLength)
+                                                 SIZE_T * pBufferLength,
+                                                 uint64_t _cap_pTypeName)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -528,19 +641,39 @@ npt_decode_ID3D11ClassInstance_GetTypeName_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11ClassInstance,
                                        NPT_METHOD_ID3D11ClassInstance_GetTypeName));
-        return;
+        return false;
     }
-    {
-        const uint64_t _count = npt_decode_array_count_unchecked(dec);
-        if (_count && pTypeName)
-            npt_decode_CHAR_array(dec, (CHAR *)pTypeName, _count);
-        else if (_count)
-            npt_cs_decoder_set_fatal(dec); /* data sent but no buffer */  
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11ClassInstance_GetTypeName: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
+    }
+    if (pTypeName) {
+        {
+            const uint64_t _count = npt_decode_array_count_unchecked(dec);
+            if (_count > _cap_pTypeName) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_count)
+                npt_decode_CHAR_array(dec, (CHAR *)pTypeName, _count);
+        }
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pBufferLength)
             npt_decode_SIZE_T(dec, (SIZE_T *)pBufferLength);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -589,10 +722,21 @@ npt_call_ID3D11ClassInstance_GetTypeName(struct npt_ring *ring,
                                          SIZE_T * pBufferLength)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pTypeName = pTypeName ? (uint64_t)((pBufferLength ? *pBufferLength : 0)) : 0;
+    SIZE_T _in_pBufferLength;  /* as the caller passed it */
+    memset(&_in_pBufferLength, 0, sizeof(_in_pBufferLength));
+    if (pBufferLength) _in_pBufferLength = *pBufferLength;
     npt_submit_ID3D11ClassInstance_GetTypeName(ring, NPT_CMD_FLAG_REPLY, object_id, pTypeName, pBufferLength, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11ClassInstance_GetTypeName_reply(dec, pTypeName, pBufferLength);
+        if (!npt_decode_ID3D11ClassInstance_GetTypeName_reply(dec, pTypeName, pBufferLength, _cap_pTypeName)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pBufferLength) *pBufferLength = _in_pBufferLength;
+            if (pTypeName) memset(pTypeName, 0, sizeof(*pTypeName) * (size_t)((pBufferLength ? *pBufferLength : 0)));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }

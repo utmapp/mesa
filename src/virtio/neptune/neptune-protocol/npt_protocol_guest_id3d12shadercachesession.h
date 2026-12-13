@@ -29,6 +29,9 @@ struct npt_command_ID3D12ShaderCacheSession_FindValue {
     UINT KeySize;
     void * pValue;
     UINT * pValueSize;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -40,6 +43,7 @@ npt_sizeof_ID3D12ShaderCacheSession_FindValue(const void * pKey,const UINT KeySi
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
     if (pKey) {
         cmd_size += npt_sizeof_array_count(KeySize);
         cmd_size += npt_sizeof_blob_array(pKey, KeySize);
@@ -72,6 +76,12 @@ npt_encode_ID3D12ShaderCacheSession_FindValue(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pValue ? (1u << 0) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
     if (pKey) {
         npt_encode_array_count(enc, KeySize);
         npt_encode_blob_array(enc, pKey, KeySize);
@@ -96,21 +106,29 @@ npt_sizeof_ID3D12ShaderCacheSession_FindValue_reply(const void * pKey,const UINT
 /* skip pKey (input only) */
 /* skip KeySize (input only) */
     if (pValue) {
-        cmd_size += npt_sizeof_array_count(*pValueSize);
-        cmd_size += npt_sizeof_blob_array(pValue, *pValueSize);
-    } else {
-        cmd_size += npt_sizeof_array_count(0);
+        if (pValue) {
+            cmd_size += npt_sizeof_array_count((pValueSize ? *pValueSize : 0));
+            cmd_size += npt_sizeof_blob_array(pValue, (pValueSize ? *pValueSize : 0));
+        } else {
+            cmd_size += npt_sizeof_array_count(0);
+        }
     }
     cmd_size += npt_sizeof_simple_pointer((const void *)1);
     cmd_size += npt_sizeof_UINT(&(const UINT){0}, 1);
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_ID3D12ShaderCacheSession_FindValue_reply(struct npt_cs_decoder *dec,
                                                     void * pValue,
                                                     UINT * pValueSize,
-                                                    HRESULT *ret)
+                                                    HRESULT *ret,
+                                                    uint64_t _cap_pValue)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -128,20 +146,41 @@ npt_decode_ID3D12ShaderCacheSession_FindValue_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12ShaderCacheSession,
                                        NPT_METHOD_ID3D12ShaderCacheSession_FindValue));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12ShaderCacheSession_FindValue: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    {
-        const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
-        if (_blob_size && pValue)
-            npt_decode_blob_array(dec, (void *)pValue, _blob_size);
-        else if (_blob_size)
-            npt_cs_decoder_read(dec, ((_blob_size + 3) & ~3), NULL, 0);
+    if (pValue) {
+        {
+            const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
+            if (_blob_size > _cap_pValue) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_blob_size)
+                npt_decode_blob_array(dec, (void *)pValue, _blob_size);
+        }
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pValueSize)
             npt_decode_UINT(dec, (UINT *)pValueSize);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -196,11 +235,24 @@ npt_call_ID3D12ShaderCacheSession_FindValue(struct npt_ring *ring,
                                             UINT * pValueSize)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pValue = pValue ? (uint64_t)((pValueSize ? *pValueSize : 0)) : 0;
+    UINT _in_pValueSize;  /* as the caller passed it */
+    memset(&_in_pValueSize, 0, sizeof(_in_pValueSize));
+    if (pValueSize) _in_pValueSize = *pValueSize;
     npt_submit_ID3D12ShaderCacheSession_FindValue(ring, NPT_CMD_FLAG_REPLY, object_id, pKey, KeySize, pValue, pValueSize, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12ShaderCacheSession_FindValue_reply(dec, pValue, pValueSize, &_ret);
+        if (!npt_decode_ID3D12ShaderCacheSession_FindValue_reply(dec, pValue, pValueSize, &_ret, _cap_pValue)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pValueSize) *pValueSize = _in_pValueSize;
+            if (pValue) memset(pValue, 0, (size_t)((pValueSize ? *pValueSize : 0)));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -296,7 +348,10 @@ npt_sizeof_ID3D12ShaderCacheSession_StoreValue_reply(const void * pKey,const UIN
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12ShaderCacheSession_StoreValue_reply(struct npt_cs_decoder *dec,
                                                      HRESULT *ret)
 {
@@ -316,9 +371,26 @@ npt_decode_ID3D12ShaderCacheSession_StoreValue_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12ShaderCacheSession,
                                        NPT_METHOD_ID3D12ShaderCacheSession_StoreValue));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12ShaderCacheSession_StoreValue: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -377,7 +449,12 @@ npt_call_ID3D12ShaderCacheSession_StoreValue(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12ShaderCacheSession_StoreValue_reply(dec, &_ret);
+        if (!npt_decode_ID3D12ShaderCacheSession_StoreValue_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -528,7 +605,10 @@ npt_sizeof_ID3D12ShaderCacheSession_GetDesc_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12ShaderCacheSession_GetDesc_reply(struct npt_cs_decoder *dec,
                                                   D3D12_SHADER_CACHE_SESSION_DESC *ret)
 {
@@ -548,9 +628,26 @@ npt_decode_ID3D12ShaderCacheSession_GetDesc_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12ShaderCacheSession,
                                        NPT_METHOD_ID3D12ShaderCacheSession_GetDesc));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12ShaderCacheSession_GetDesc: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_D3D12_SHADER_CACHE_SESSION_DESC(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -597,7 +694,11 @@ npt_call_ID3D12ShaderCacheSession_GetDesc(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         D3D12_SHADER_CACHE_SESSION_DESC _ret;
-        npt_decode_ID3D12ShaderCacheSession_GetDesc_reply(dec, &_ret);
+        if (!npt_decode_ID3D12ShaderCacheSession_GetDesc_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

@@ -72,7 +72,10 @@ npt_sizeof_ID3D11CryptoSession_GetCryptoType_reply(const GUID * pCryptoType)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11CryptoSession_GetCryptoType_reply(struct npt_cs_decoder *dec,
                                                    GUID * pCryptoType)
 {
@@ -91,12 +94,28 @@ npt_decode_ID3D11CryptoSession_GetCryptoType_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11CryptoSession,
                                        NPT_METHOD_ID3D11CryptoSession_GetCryptoType));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11CryptoSession_GetCryptoType: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pCryptoType)
             npt_decode_GUID(dec, (GUID *)pCryptoType);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -145,7 +164,11 @@ npt_call_ID3D11CryptoSession_GetCryptoType(struct npt_ring *ring,
     npt_submit_ID3D11CryptoSession_GetCryptoType(ring, NPT_CMD_FLAG_REPLY, object_id, pCryptoType, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11CryptoSession_GetCryptoType_reply(dec, pCryptoType);
+        if (!npt_decode_ID3D11CryptoSession_GetCryptoType_reply(dec, pCryptoType)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pCryptoType) memset(pCryptoType, 0, sizeof(*pCryptoType));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -203,7 +226,10 @@ npt_sizeof_ID3D11CryptoSession_GetDecoderProfile_reply(const GUID * pDecoderProf
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11CryptoSession_GetDecoderProfile_reply(struct npt_cs_decoder *dec,
                                                        GUID * pDecoderProfile)
 {
@@ -222,12 +248,28 @@ npt_decode_ID3D11CryptoSession_GetDecoderProfile_reply(struct npt_cs_decoder *de
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11CryptoSession,
                                        NPT_METHOD_ID3D11CryptoSession_GetDecoderProfile));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11CryptoSession_GetDecoderProfile: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pDecoderProfile)
             npt_decode_GUID(dec, (GUID *)pDecoderProfile);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -276,7 +318,11 @@ npt_call_ID3D11CryptoSession_GetDecoderProfile(struct npt_ring *ring,
     npt_submit_ID3D11CryptoSession_GetDecoderProfile(ring, NPT_CMD_FLAG_REPLY, object_id, pDecoderProfile, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11CryptoSession_GetDecoderProfile_reply(dec, pDecoderProfile);
+        if (!npt_decode_ID3D11CryptoSession_GetDecoderProfile_reply(dec, pDecoderProfile)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pDecoderProfile) memset(pDecoderProfile, 0, sizeof(*pDecoderProfile));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -335,7 +381,10 @@ npt_sizeof_ID3D11CryptoSession_GetCertificateSize_reply(const UINT * pCertificat
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11CryptoSession_GetCertificateSize_reply(struct npt_cs_decoder *dec,
                                                         UINT * pCertificateSize,
                                                         HRESULT *ret)
@@ -356,13 +405,30 @@ npt_decode_ID3D11CryptoSession_GetCertificateSize_reply(struct npt_cs_decoder *d
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11CryptoSession,
                                        NPT_METHOD_ID3D11CryptoSession_GetCertificateSize));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11CryptoSession_GetCertificateSize: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pCertificateSize)
             npt_decode_UINT(dec, (UINT *)pCertificateSize);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -412,7 +478,13 @@ npt_call_ID3D11CryptoSession_GetCertificateSize(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11CryptoSession_GetCertificateSize_reply(dec, pCertificateSize, &_ret);
+        if (!npt_decode_ID3D11CryptoSession_GetCertificateSize_reply(dec, pCertificateSize, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pCertificateSize) memset(pCertificateSize, 0, sizeof(*pCertificateSize));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -428,6 +500,9 @@ struct npt_command_ID3D11CryptoSession_GetCertificate {
     void *_self;
     UINT CertificateSize;
     BYTE * pCertificate;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -439,6 +514,7 @@ npt_sizeof_ID3D11CryptoSession_GetCertificate(const UINT CertificateSize,const B
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
     cmd_size += npt_sizeof_UINT(&CertificateSize, max_mode);
 /* skip pCertificate (output only) */
     return cmd_size;
@@ -460,6 +536,12 @@ npt_encode_ID3D11CryptoSession_GetCertificate(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pCertificate ? (1u << 0) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
     npt_encode_UINT(enc, &CertificateSize);
 /* skip pCertificate (output only) */
 }
@@ -474,16 +556,24 @@ npt_sizeof_ID3D11CryptoSession_GetCertificate_reply(const UINT CertificateSize,c
     (void)max_mode;  /* unused when the reply has no struct/union outputs */
     size_t cmd_size = sizeof(struct npt_reply_header);
 /* skip CertificateSize (input only) */
-    cmd_size += npt_sizeof_array_count(pCertificate ? CertificateSize : 0);
-    if (pCertificate)
-        cmd_size += npt_sizeof_BYTE_array(pCertificate, CertificateSize);
+    if (pCertificate) {
+        cmd_size += npt_sizeof_array_count(pCertificate ? CertificateSize : 0);
+        if (pCertificate)
+            cmd_size += npt_sizeof_BYTE_array(pCertificate, CertificateSize);
+    }
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_ID3D11CryptoSession_GetCertificate_reply(struct npt_cs_decoder *dec,
                                                     BYTE * pCertificate,
-                                                    HRESULT *ret)
+                                                    HRESULT *ret,
+                                                    uint64_t _cap_pCertificate)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -501,16 +591,37 @@ npt_decode_ID3D11CryptoSession_GetCertificate_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11CryptoSession,
                                        NPT_METHOD_ID3D11CryptoSession_GetCertificate));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11CryptoSession_GetCertificate: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    {
-        const uint64_t _count = npt_decode_array_count_unchecked(dec);
-        if (_count && pCertificate)
-            npt_decode_BYTE_array(dec, (BYTE *)pCertificate, _count);
-        else if (_count)
-            npt_cs_decoder_set_fatal(dec); /* data sent but no buffer */  
+    if (pCertificate) {
+        {
+            const uint64_t _count = npt_decode_array_count_unchecked(dec);
+            if (_count > _cap_pCertificate) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_count)
+                npt_decode_BYTE_array(dec, (BYTE *)pCertificate, _count);
+        }
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -559,11 +670,20 @@ npt_call_ID3D11CryptoSession_GetCertificate(struct npt_ring *ring,
                                             BYTE * pCertificate)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pCertificate = pCertificate ? (uint64_t)(CertificateSize) : 0;
     npt_submit_ID3D11CryptoSession_GetCertificate(ring, NPT_CMD_FLAG_REPLY, object_id, CertificateSize, pCertificate, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D11CryptoSession_GetCertificate_reply(dec, pCertificate, &_ret);
+        if (!npt_decode_ID3D11CryptoSession_GetCertificate_reply(dec, pCertificate, &_ret, _cap_pCertificate)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pCertificate) memset(pCertificate, 0, sizeof(*pCertificate) * (size_t)(CertificateSize));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -623,7 +743,10 @@ npt_sizeof_ID3D11CryptoSession_GetCryptoSessionHandle_reply(const HANDLE * pCryp
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11CryptoSession_GetCryptoSessionHandle_reply(struct npt_cs_decoder *dec,
                                                             HANDLE * pCryptoSessionHandle)
 {
@@ -642,7 +765,22 @@ npt_decode_ID3D11CryptoSession_GetCryptoSessionHandle_reply(struct npt_cs_decode
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11CryptoSession,
                                        NPT_METHOD_ID3D11CryptoSession_GetCryptoSessionHandle));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11CryptoSession_GetCryptoSessionHandle: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     {
         npt_object_id _id;
@@ -650,6 +788,7 @@ npt_decode_ID3D11CryptoSession_GetCryptoSessionHandle_reply(struct npt_cs_decode
         if (pCryptoSessionHandle)
             *pCryptoSessionHandle = (HANDLE)(uintptr_t)npt_win32_handle_from_id(_id);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -698,7 +837,11 @@ npt_call_ID3D11CryptoSession_GetCryptoSessionHandle(struct npt_ring *ring,
     npt_submit_ID3D11CryptoSession_GetCryptoSessionHandle(ring, NPT_CMD_FLAG_REPLY, object_id, pCryptoSessionHandle, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11CryptoSession_GetCryptoSessionHandle_reply(dec, pCryptoSessionHandle);
+        if (!npt_decode_ID3D11CryptoSession_GetCryptoSessionHandle_reply(dec, pCryptoSessionHandle)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pCryptoSessionHandle) memset(pCryptoSessionHandle, 0, sizeof(*pCryptoSessionHandle));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }

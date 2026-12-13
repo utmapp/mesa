@@ -142,9 +142,8 @@ npt_id3d12resource_default_WriteToSubresource(void *self, UINT DstSubresource, c
     return (HRESULT)0x80004005 /* E_FAIL */;
 }
 
-/* skip_default: ID3D12Resource::ReadFromSubresource -- override required.
- * The default body aborts loudly so a missing override is a runtime
- * failure rather than a silent data drop. */
+/* ID3D12Resource::ReadFromSubresource has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12resource_default_ReadFromSubresource(void *self, void * pDstData, UINT DstRowPitch, UINT DstDepthPitch, UINT SrcSubresource, const D3D12_BOX * pSrcBox)
 {
@@ -154,8 +153,12 @@ npt_id3d12resource_default_ReadFromSubresource(void *self, void * pDstData, UINT
     (void)DstDepthPitch;
     (void)SrcSubresource;
     (void)pSrcBox;
-    npt_com_assert_overridden("ID3D12Resource", "ReadFromSubresource");
-    return (HRESULT)0x80004005 /* E_FAIL */;
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12Resource::ReadFromSubresource is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 HRESULT NPT_STDMETHODCALLTYPE

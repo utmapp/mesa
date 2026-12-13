@@ -73,7 +73,10 @@ npt_sizeof_IDXGISurface_GetDesc_reply(const DXGI_SURFACE_DESC * pDesc)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGISurface_GetDesc_reply(struct npt_cs_decoder *dec,
                                       DXGI_SURFACE_DESC * pDesc,
                                       HRESULT *ret)
@@ -94,13 +97,30 @@ npt_decode_IDXGISurface_GetDesc_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISurface,
                                        NPT_METHOD_IDXGISurface_GetDesc));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGISurface_GetDesc: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
     if (npt_decode_simple_pointer(dec)) {
         if (pDesc)
             npt_decode_DXGI_SURFACE_DESC(dec, (DXGI_SURFACE_DESC *)pDesc);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -150,7 +170,13 @@ npt_call_IDXGISurface_GetDesc(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGISurface_GetDesc_reply(dec, pDesc, &_ret);
+        if (!npt_decode_IDXGISurface_GetDesc_reply(dec, pDesc, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pDesc) memset(pDesc, 0, sizeof(*pDesc));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -206,7 +232,10 @@ npt_sizeof_IDXGISurface_Unmap_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGISurface_Unmap_reply(struct npt_cs_decoder *dec,
                                     HRESULT *ret)
 {
@@ -226,9 +255,26 @@ npt_decode_IDXGISurface_Unmap_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISurface,
                                        NPT_METHOD_IDXGISurface_Unmap));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGISurface_Unmap: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -275,152 +321,12 @@ npt_call_IDXGISurface_Unmap(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGISurface_Unmap_reply(dec, &_ret);
-        npt_ring_free_command_reply(ring, &submit);
-        return _ret;
-    } else {
-        return (HRESULT)0x8007000E /* E_OUTOFMEMORY */;
-    }
-}
-
-/*
- * IDXGISurface1::GetDC
- */
-
-struct npt_command_IDXGISurface1_GetDC {
-    void *_self;
-    BOOL Discard;
-    HDC * phdc;
-    HRESULT ret;
-};
-
-static inline size_t
-npt_sizeof_IDXGISurface1_GetDC(const BOOL Discard,const HDC * phdc)
-{
-    /* Command sizing walks caller-supplied input data, so the active
-     * discriminator picks the union arm -- max_mode=0. */
-    const int max_mode = 0;
-    (void)max_mode;  /* unused when the command has no struct/union inputs */
-    size_t cmd_size = sizeof(struct npt_command_header);
-    cmd_size += npt_sizeof_BOOL(&Discard, max_mode);
-/* skip phdc (output only) */
-    return cmd_size;
-}
-
-static inline void
-npt_encode_IDXGISurface1_GetDC(struct npt_cs_encoder *enc,
-                               uint32_t cmd_flags,
-                               npt_object_id object_id,
-                               BOOL Discard,
-                               HDC * phdc)
-{
-    const uint32_t _cmd_size = (uint32_t)npt_sizeof_IDXGISurface1_GetDC(Discard,phdc);
-    struct npt_command_header _hdr = {
-        .cmd_type = NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISurface1,
-                                 NPT_METHOD_IDXGISurface1_GetDC),
-        .cmd_flags = cmd_flags,
-        .object_id = object_id,
-        .cmd_size = _cmd_size,
-    };
-    npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
-    npt_encode_BOOL(enc, &Discard);
-/* skip phdc (output only) */
-}
-
-static inline size_t
-npt_sizeof_IDXGISurface1_GetDC_reply(const BOOL Discard,const HDC * phdc)
-{
-    /* Reply sizing reserves an upper bound before the host has filled
-     * the data, so union arms size as max-of-arms regardless of the
-     * caller's discriminator -- max_mode=1. */
-    const int max_mode = 1;
-    (void)max_mode;  /* unused when the reply has no struct/union outputs */
-    size_t cmd_size = sizeof(struct npt_reply_header);
-/* skip Discard (input only) */
-    /* ERROR: phdc (HDC) is not serializable */
-    return 0;
-    return cmd_size;
-}
-
-static inline void
-npt_decode_IDXGISurface1_GetDC_reply(struct npt_cs_decoder *dec,
-                                     HDC * phdc,
-                                     HRESULT *ret)
-{
-    struct npt_reply_header _reply;
-    npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
-    if (unlikely(_reply.cmd_type != NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISurface1,
-                                                  NPT_METHOD_IDXGISurface1_GetDC))) {
-        /* Host didn't write a reply (decoder fatal, encoder acquire
-         * failed, or the reply shmem wasn't populated before the ring
-         * head advanced past this command).  Zero reply_type means the
-         * reply slot is still at its init value; any other mismatch
-         * means reply-stream crossover.  Surface the error to the
-         * caller rather than asserting -- the D3D runtime can cope
-         * with a failed call, it can't cope with abort(). */
-        npt_log("IDXGISurface1_GetDC reply mismatch: got 0x%08x expected 0x%08x",
-                (unsigned)_reply.cmd_type,
-                (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISurface1,
-                                       NPT_METHOD_IDXGISurface1_GetDC));
-        if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
-    }
-    if (ret) *ret = (HRESULT)_reply.cmd_return;
-    /* ERROR: phdc (HDC) is not serializable */
-    return;
-}
-
-static inline void
-npt_submit_IDXGISurface1_GetDC(struct npt_ring *ring,
-                               uint32_t cmd_flags,
-                               npt_object_id object_id,
-                               BOOL Discard,
-                               HDC * phdc,
-                               struct npt_ring_submit_command *submit)
-{
-    uint8_t local_cmd_data[NPT_SUBMIT_LOCAL_CMD_SIZE];
-    void *cmd_data = local_cmd_data;
-    size_t cmd_size = npt_sizeof_IDXGISurface1_GetDC(Discard,phdc);
-    if (cmd_size > sizeof(local_cmd_data)) {
-        cmd_data = malloc(cmd_size);
-        if (!cmd_data)
-            cmd_size = 0;
-    }
-    const size_t reply_size = (cmd_flags & NPT_CMD_FLAG_REPLY)
-        ? npt_sizeof_IDXGISurface1_GetDC_reply(Discard,phdc)
-        : 0;
-
-    struct npt_cs_encoder *enc = npt_ring_submit_command_init(ring, submit, cmd_data, cmd_size, reply_size);
-    if (cmd_size) {
-        npt_encode_IDXGISurface1_GetDC(enc, cmd_flags, object_id, Discard, phdc);
-        npt_ring_submit_command(ring, submit);
-        if (cmd_data != local_cmd_data)
-            free(cmd_data);
-    }
-}
-
-static inline void
-npt_async_IDXGISurface1_GetDC(struct npt_ring *ring,
-                              npt_object_id object_id,
-                              BOOL Discard,
-                              HDC * phdc)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_IDXGISurface1_GetDC(ring, 0, object_id, Discard, phdc, &submit);
-}
-
-static inline HRESULT
-npt_call_IDXGISurface1_GetDC(struct npt_ring *ring,
-                             npt_object_id object_id,
-                             BOOL Discard,
-                             HDC * phdc)
-{
-    struct npt_ring_submit_command submit;
-    npt_submit_IDXGISurface1_GetDC(ring, NPT_CMD_FLAG_REPLY, object_id, Discard, phdc, &submit);
-    struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
-    if (dec) {
-        HRESULT _ret;
-        npt_decode_IDXGISurface1_GetDC_reply(dec, phdc, &_ret);
+        if (!npt_decode_IDXGISurface_Unmap_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -484,7 +390,10 @@ npt_sizeof_IDXGISurface1_ReleaseDC_reply(const RECT * pDirtyRect)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGISurface1_ReleaseDC_reply(struct npt_cs_decoder *dec,
                                          HRESULT *ret)
 {
@@ -504,9 +413,26 @@ npt_decode_IDXGISurface1_ReleaseDC_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISurface1,
                                        NPT_METHOD_IDXGISurface1_ReleaseDC));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGISurface1_ReleaseDC: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -556,7 +482,12 @@ npt_call_IDXGISurface1_ReleaseDC(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGISurface1_ReleaseDC_reply(dec, &_ret);
+        if (!npt_decode_IDXGISurface1_ReleaseDC_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -644,7 +575,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppParentResource: registered i
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_IDXGISurface2_GetResource_reply(struct npt_cs_decoder *dec,
                                            void ** ppParentResource,
                                            UINT * pSubresourceIndex,
@@ -672,18 +606,35 @@ npt_decode_IDXGISurface2_GetResource_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_IDXGISurface2,
                                        NPT_METHOD_IDXGISurface2_GetResource));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("IDXGISurface2_GetResource: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
     if (npt_decode_simple_pointer(dec)) {
         if (pSubresourceIndex)
             npt_decode_UINT(dec, (UINT *)pSubresourceIndex);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -730,7 +681,14 @@ npt_call_IDXGISurface2_GetResource(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_IDXGISurface2_GetResource_reply(dec, ppParentResource, pSubresourceIndex, &_ret, _refs, _ref_cap);
+        if (!npt_decode_IDXGISurface2_GetResource_reply(dec, ppParentResource, pSubresourceIndex, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pSubresourceIndex) memset(pSubresourceIndex, 0, sizeof(*pSubresourceIndex));
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

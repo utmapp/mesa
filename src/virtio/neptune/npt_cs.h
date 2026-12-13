@@ -69,6 +69,10 @@ struct npt_cs_decoder {
    const uint8_t *cur;
    const uint8_t *end;
    struct npt_cs_decoder_temp_pool temp_pool;
+   /* The reply was found malformed (a read past its end, a count it
+    * cannot hold): the generated decoder then reports it not whole and
+    * the call fails.  Clear at each npt_ring_get_command_reply. */
+   bool fatal;
 };
 
 /* Caps total temp-pool size; guards against bogus reply length fields. */
@@ -102,6 +106,8 @@ npt_cs_decoder_read(struct npt_cs_decoder *dec,
 {
    assert(val_size <= size);
    if (unlikely(size > (size_t)(dec->end - dec->cur))) {
+      /* A read past the end of the reply: it is malformed. */
+      dec->fatal = true;
       memset(val, 0, val_size);
       return;
    }
@@ -128,7 +134,13 @@ npt_cs_decoder_peek(const struct npt_cs_decoder *dec,
 static inline void
 npt_cs_decoder_set_fatal(const struct npt_cs_decoder *dec)
 {
-   (void)dec;
+   ((struct npt_cs_decoder *)dec)->fatal = true;
+}
+
+static inline bool
+npt_cs_decoder_get_fatal(const struct npt_cs_decoder *dec)
+{
+   return dec->fatal;
 }
 
 /* Hot path is inline; growth path lives in npt_cs.c. */

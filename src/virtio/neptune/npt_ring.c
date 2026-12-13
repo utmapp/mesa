@@ -1812,6 +1812,7 @@ npt_ring_get_command_reply(struct npt_ring *ring,
          (const uint8_t *)submit->reply_shmem->mmap_ptr + submit->reply_offset;
       submit->dec.cur = queued_base;
       submit->dec.end = queued_base + submit->reply_size;
+      submit->dec.fatal = false;
       return &submit->dec;
    }
 
@@ -1847,6 +1848,7 @@ npt_ring_get_command_reply(struct npt_ring *ring,
                                + submit->reply_offset;
    submit->dec.cur = reply_base;
    submit->dec.end = reply_base + submit->reply_size;
+   submit->dec.fatal = false;
    return &submit->dec;
 }
 

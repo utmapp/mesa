@@ -89,7 +89,10 @@ npt_sizeof_ID3D12PipelineLibrary_StorePipeline_reply(const WCHAR * pName,const I
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12PipelineLibrary_StorePipeline_reply(struct npt_cs_decoder *dec,
                                                      HRESULT *ret)
 {
@@ -109,9 +112,26 @@ npt_decode_ID3D12PipelineLibrary_StorePipeline_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12PipelineLibrary,
                                        NPT_METHOD_ID3D12PipelineLibrary_StorePipeline));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12PipelineLibrary_StorePipeline: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -164,7 +184,12 @@ npt_call_ID3D12PipelineLibrary_StorePipeline(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12PipelineLibrary_StorePipeline_reply(dec, &_ret);
+        if (!npt_decode_ID3D12PipelineLibrary_StorePipeline_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -271,7 +296,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppPipelineState: registered id
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12PipelineLibrary_LoadGraphicsPipeline_reply(struct npt_cs_decoder *dec,
                                                             void ** ppPipelineState,
                                                             HRESULT *ret,
@@ -298,14 +326,31 @@ npt_decode_ID3D12PipelineLibrary_LoadGraphicsPipeline_reply(struct npt_cs_decode
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12PipelineLibrary,
                                        NPT_METHOD_ID3D12PipelineLibrary_LoadGraphicsPipeline));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12PipelineLibrary_LoadGraphicsPipeline: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -354,7 +399,13 @@ npt_call_ID3D12PipelineLibrary_LoadGraphicsPipeline(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12PipelineLibrary_LoadGraphicsPipeline_reply(dec, ppPipelineState, &_ret, _refs, _ref_cap);
+        if (!npt_decode_ID3D12PipelineLibrary_LoadGraphicsPipeline_reply(dec, ppPipelineState, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -461,7 +512,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppPipelineState: registered id
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12PipelineLibrary_LoadComputePipeline_reply(struct npt_cs_decoder *dec,
                                                            void ** ppPipelineState,
                                                            HRESULT *ret,
@@ -488,14 +542,31 @@ npt_decode_ID3D12PipelineLibrary_LoadComputePipeline_reply(struct npt_cs_decoder
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12PipelineLibrary,
                                        NPT_METHOD_ID3D12PipelineLibrary_LoadComputePipeline));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12PipelineLibrary_LoadComputePipeline: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -544,7 +615,13 @@ npt_call_ID3D12PipelineLibrary_LoadComputePipeline(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12PipelineLibrary_LoadComputePipeline_reply(dec, ppPipelineState, &_ret, _refs, _ref_cap);
+        if (!npt_decode_ID3D12PipelineLibrary_LoadComputePipeline_reply(dec, ppPipelineState, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -601,7 +678,10 @@ npt_sizeof_ID3D12PipelineLibrary_GetSerializedSize_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12PipelineLibrary_GetSerializedSize_reply(struct npt_cs_decoder *dec,
                                                          SIZE_T *ret)
 {
@@ -621,9 +701,26 @@ npt_decode_ID3D12PipelineLibrary_GetSerializedSize_reply(struct npt_cs_decoder *
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12PipelineLibrary,
                                        NPT_METHOD_ID3D12PipelineLibrary_GetSerializedSize));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12PipelineLibrary_GetSerializedSize: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_SIZE_T(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -670,7 +767,11 @@ npt_call_ID3D12PipelineLibrary_GetSerializedSize(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         SIZE_T _ret;
-        npt_decode_ID3D12PipelineLibrary_GetSerializedSize_reply(dec, &_ret);
+        if (!npt_decode_ID3D12PipelineLibrary_GetSerializedSize_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -686,6 +787,9 @@ struct npt_command_ID3D12PipelineLibrary_Serialize {
     void *_self;
     void * pData;
     SIZE_T DataSizeInBytes;
+    /* Presence word: bit i set when the caller wants the i-th output it
+     * covers (npt_registry.presence_params). */
+    uint32_t _present;
     HRESULT ret;
 };
 
@@ -697,6 +801,7 @@ npt_sizeof_ID3D12PipelineLibrary_Serialize(const void * pData,const SIZE_T DataS
     const int max_mode = 0;
     (void)max_mode;  /* unused when the command has no struct/union inputs */
     size_t cmd_size = sizeof(struct npt_command_header);
+    cmd_size += sizeof(uint32_t);  /* presence word */
 /* skip pData (output only) */
     cmd_size += npt_sizeof_SIZE_T(&DataSizeInBytes, max_mode);
     return cmd_size;
@@ -718,6 +823,12 @@ npt_encode_ID3D12PipelineLibrary_Serialize(struct npt_cs_encoder *enc,
         .cmd_size = _cmd_size,
     };
     npt_cs_encoder_write(enc, sizeof(_hdr), &_hdr, sizeof(_hdr));
+    {
+        /* Which outputs the caller asked for. */
+        const uint32_t _present =
+            (pData ? (1u << 0) : 0u);
+        npt_encode_uint32_t(enc, &_present);
+    }
 /* skip pData (output only) */
     npt_encode_SIZE_T(enc, &DataSizeInBytes);
 }
@@ -732,19 +843,27 @@ npt_sizeof_ID3D12PipelineLibrary_Serialize_reply(const void * pData,const SIZE_T
     (void)max_mode;  /* unused when the reply has no struct/union outputs */
     size_t cmd_size = sizeof(struct npt_reply_header);
     if (pData) {
-        cmd_size += npt_sizeof_array_count(DataSizeInBytes);
-        cmd_size += npt_sizeof_blob_array(pData, DataSizeInBytes);
-    } else {
-        cmd_size += npt_sizeof_array_count(0);
+        if (pData) {
+            cmd_size += npt_sizeof_array_count(DataSizeInBytes);
+            cmd_size += npt_sizeof_blob_array(pData, DataSizeInBytes);
+        } else {
+            cmd_size += npt_sizeof_array_count(0);
+        }
     }
 /* skip DataSizeInBytes (input only) */
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+/* Each _cap_ argument is the room the caller gave that output
+ * (Gen.reply_caps); a reply carrying more is malformed. */
+static inline bool
 npt_decode_ID3D12PipelineLibrary_Serialize_reply(struct npt_cs_decoder *dec,
                                                  void * pData,
-                                                 HRESULT *ret)
+                                                 HRESULT *ret,
+                                                 uint64_t _cap_pData)
 {
     struct npt_reply_header _reply;
     npt_cs_decoder_read(dec, sizeof(_reply), &_reply, sizeof(_reply));
@@ -762,16 +881,37 @@ npt_decode_ID3D12PipelineLibrary_Serialize_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12PipelineLibrary,
                                        NPT_METHOD_ID3D12PipelineLibrary_Serialize));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12PipelineLibrary_Serialize: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
-    {
-        const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
-        if (_blob_size && pData)
-            npt_decode_blob_array(dec, (void *)pData, _blob_size);
-        else if (_blob_size)
-            npt_cs_decoder_read(dec, ((_blob_size + 3) & ~3), NULL, 0);
+    if (pData) {
+        {
+            const uint64_t _blob_size = npt_decode_array_count_unchecked(dec);
+            if (_blob_size > _cap_pData) {
+                npt_cs_decoder_set_fatal(dec); /* more than the caller's buffer holds */
+                return false;
+            }
+            if (_blob_size)
+                npt_decode_blob_array(dec, (void *)pData, _blob_size);
+        }
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -820,11 +960,20 @@ npt_call_ID3D12PipelineLibrary_Serialize(struct npt_ring *ring,
                                          SIZE_T DataSizeInBytes)
 {
     struct npt_ring_submit_command submit;
+    /* The room the caller gave each output, before the reply rewrites a
+     * count (Gen.reply_caps). */
+    const uint64_t _cap_pData = pData ? (uint64_t)(DataSizeInBytes) : 0;
     npt_submit_ID3D12PipelineLibrary_Serialize(ring, NPT_CMD_FLAG_REPLY, object_id, pData, DataSizeInBytes, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12PipelineLibrary_Serialize_reply(dec, pData, &_ret);
+        if (!npt_decode_ID3D12PipelineLibrary_Serialize_reply(dec, pData, &_ret, _cap_pData)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            if (pData) memset(pData, 0, (size_t)(DataSizeInBytes));
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -931,7 +1080,10 @@ cmd_size += npt_sizeof_npt_wire_object_ref();  /* ppPipelineState: registered id
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12PipelineLibrary1_LoadPipeline_reply(struct npt_cs_decoder *dec,
                                                      void ** ppPipelineState,
                                                      HRESULT *ret,
@@ -958,14 +1110,31 @@ npt_decode_ID3D12PipelineLibrary1_LoadPipeline_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12PipelineLibrary1,
                                        NPT_METHOD_ID3D12PipelineLibrary1_LoadPipeline));
         if (ret) *ret = (HRESULT)0x887A0005 /* DXGI_ERROR_DEVICE_REMOVED */;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12PipelineLibrary1_LoadPipeline: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        return false;
     }
     if (ret) *ret = (HRESULT)_reply.cmd_return;
 if (_ref_i >= _ref_cap) {
     npt_cs_decoder_set_fatal(dec);
-    return;
+    return false;
 }
 npt_decode_npt_wire_object_ref(dec, &_refs[_ref_i++]);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -1014,7 +1183,13 @@ npt_call_ID3D12PipelineLibrary1_LoadPipeline(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         HRESULT _ret;
-        npt_decode_ID3D12PipelineLibrary1_LoadPipeline_reply(dec, ppPipelineState, &_ret, _refs, _ref_cap);
+        if (!npt_decode_ID3D12PipelineLibrary1_LoadPipeline_reply(dec, ppPipelineState, &_ret, _refs, _ref_cap)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(_refs, 0, sizeof(*_refs) * _ref_cap);
+            if ((HRESULT)_ret >= 0)
+                _ret = (HRESULT)0x887A0020 /* DXGI_ERROR_DRIVER_INTERNAL_ERROR */;
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

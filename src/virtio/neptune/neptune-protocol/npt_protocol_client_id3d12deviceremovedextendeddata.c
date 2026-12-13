@@ -80,18 +80,36 @@ npt_id3d12deviceremovedextendeddata_default_Release(void *self)
 /* ID3D12DeviceRemovedExtendedData (tier 0)                                  */
 /* ================================================================== */
 
+/* ID3D12DeviceRemovedExtendedData::GetAutoBreadcrumbsOutput has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12deviceremovedextendeddata_default_GetAutoBreadcrumbsOutput(void *self, D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT * pOutput)
 {
-    HRESULT _ret = npt_call_ID3D12DeviceRemovedExtendedData_GetAutoBreadcrumbsOutput(npt_com_self_ring(self),npt_com_self_id(self),pOutput);
-    return _ret;
+    (void)self;
+    if (pOutput)
+        memset(pOutput, 0, sizeof(*pOutput));
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12DeviceRemovedExtendedData::GetAutoBreadcrumbsOutput is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
+/* ID3D12DeviceRemovedExtendedData::GetPageFaultAllocationOutput has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12deviceremovedextendeddata_default_GetPageFaultAllocationOutput(void *self, D3D12_DRED_PAGE_FAULT_OUTPUT * pOutput)
 {
-    HRESULT _ret = npt_call_ID3D12DeviceRemovedExtendedData_GetPageFaultAllocationOutput(npt_com_self_ring(self),npt_com_self_id(self),pOutput);
-    return _ret;
+    (void)self;
+    if (pOutput)
+        memset(pOutput, 0, sizeof(*pOutput));
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12DeviceRemovedExtendedData::GetPageFaultAllocationOutput is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 
@@ -114,18 +132,36 @@ npt_id3d12deviceremovedextendeddata_client_create(struct npt_device *dev, uint64
 /* ID3D12DeviceRemovedExtendedData1 (tier 1)                                  */
 /* ================================================================== */
 
+/* ID3D12DeviceRemovedExtendedData1::GetAutoBreadcrumbsOutput1 has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12deviceremovedextendeddata1_default_GetAutoBreadcrumbsOutput1(void *self, D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 * pOutput)
 {
-    HRESULT _ret = npt_call_ID3D12DeviceRemovedExtendedData1_GetAutoBreadcrumbsOutput1(npt_com_self_ring(self),npt_com_self_id(self),pOutput);
-    return _ret;
+    (void)self;
+    if (pOutput)
+        memset(pOutput, 0, sizeof(*pOutput));
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12DeviceRemovedExtendedData1::GetAutoBreadcrumbsOutput1 is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
+/* ID3D12DeviceRemovedExtendedData1::GetPageFaultAllocationOutput1 has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12deviceremovedextendeddata1_default_GetPageFaultAllocationOutput1(void *self, D3D12_DRED_PAGE_FAULT_OUTPUT1 * pOutput)
 {
-    HRESULT _ret = npt_call_ID3D12DeviceRemovedExtendedData1_GetPageFaultAllocationOutput1(npt_com_self_ring(self),npt_com_self_id(self),pOutput);
-    return _ret;
+    (void)self;
+    if (pOutput)
+        memset(pOutput, 0, sizeof(*pOutput));
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12DeviceRemovedExtendedData1::GetPageFaultAllocationOutput1 is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 
@@ -148,11 +184,20 @@ npt_id3d12deviceremovedextendeddata1_client_create(struct npt_device *dev, uint6
 /* ID3D12DeviceRemovedExtendedData2 (tier 2)                                  */
 /* ================================================================== */
 
+/* ID3D12DeviceRemovedExtendedData2::GetPageFaultAllocationOutput2 has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12deviceremovedextendeddata2_default_GetPageFaultAllocationOutput2(void *self, D3D12_DRED_PAGE_FAULT_OUTPUT2 * pOutput)
 {
-    HRESULT _ret = npt_call_ID3D12DeviceRemovedExtendedData2_GetPageFaultAllocationOutput2(npt_com_self_ring(self),npt_com_self_id(self),pOutput);
-    return _ret;
+    (void)self;
+    if (pOutput)
+        memset(pOutput, 0, sizeof(*pOutput));
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12DeviceRemovedExtendedData2::GetPageFaultAllocationOutput2 is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 D3D12_DRED_DEVICE_STATE NPT_STDMETHODCALLTYPE

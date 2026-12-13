@@ -76,11 +76,21 @@ npt_id3d12versionedrootsignaturedeserializer_default_Release(void *self)
 /* ID3D12VersionedRootSignatureDeserializer (tier 0)                                  */
 /* ================================================================== */
 
+/* ID3D12VersionedRootSignatureDeserializer::GetRootSignatureDescAtVersion has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12versionedrootsignaturedeserializer_default_GetRootSignatureDescAtVersion(void *self, D3D_ROOT_SIGNATURE_VERSION convertToVersion, const D3D12_VERSIONED_ROOT_SIGNATURE_DESC ** ppDesc)
 {
-    HRESULT _ret = npt_call_ID3D12VersionedRootSignatureDeserializer_GetRootSignatureDescAtVersion(npt_com_self_ring(self),npt_com_self_id(self),convertToVersion,ppDesc);
-    return _ret;
+    (void)self;
+    (void)convertToVersion;
+    if (ppDesc)
+        *ppDesc = NULL;
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12VersionedRootSignatureDeserializer::GetRootSignatureDescAtVersion is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 /* ID3D12VersionedRootSignatureDeserializer::GetUnconvertedRootSignatureDesc has no transport (unsupported): fail the

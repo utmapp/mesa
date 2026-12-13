@@ -72,7 +72,10 @@ npt_sizeof_ID3D11Resource_GetType_reply(const D3D11_RESOURCE_DIMENSION * pResour
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11Resource_GetType_reply(struct npt_cs_decoder *dec,
                                         D3D11_RESOURCE_DIMENSION * pResourceDimension)
 {
@@ -91,12 +94,28 @@ npt_decode_ID3D11Resource_GetType_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11Resource,
                                        NPT_METHOD_ID3D11Resource_GetType));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11Resource_GetType: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pResourceDimension)
             npt_decode_D3D11_RESOURCE_DIMENSION(dec, (D3D11_RESOURCE_DIMENSION *)pResourceDimension);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -145,7 +164,11 @@ npt_call_ID3D11Resource_GetType(struct npt_ring *ring,
     npt_submit_ID3D11Resource_GetType(ring, NPT_CMD_FLAG_REPLY, object_id, pResourceDimension, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11Resource_GetType_reply(dec, pResourceDimension);
+        if (!npt_decode_ID3D11Resource_GetType_reply(dec, pResourceDimension)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pResourceDimension) memset(pResourceDimension, 0, sizeof(*pResourceDimension));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -300,7 +323,10 @@ npt_sizeof_ID3D11Resource_GetEvictionPriority_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11Resource_GetEvictionPriority_reply(struct npt_cs_decoder *dec,
                                                     UINT *ret)
 {
@@ -320,9 +346,26 @@ npt_decode_ID3D11Resource_GetEvictionPriority_reply(struct npt_cs_decoder *dec,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11Resource,
                                        NPT_METHOD_ID3D11Resource_GetEvictionPriority));
         if (ret) *ret = (UINT)0;
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11Resource_GetEvictionPriority: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) *ret = (UINT)0;
+        return false;
     }
     if (ret) *ret = (UINT)_reply.cmd_return;
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -369,7 +412,11 @@ npt_call_ID3D11Resource_GetEvictionPriority(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT _ret;
-        npt_decode_ID3D11Resource_GetEvictionPriority_reply(dec, &_ret);
+        if (!npt_decode_ID3D11Resource_GetEvictionPriority_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {

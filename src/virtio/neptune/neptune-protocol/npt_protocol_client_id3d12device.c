@@ -1210,18 +1210,40 @@ npt_id3d12device5_default_RemoveDevice(void *self)
     npt_async_ID3D12Device5_RemoveDevice(npt_com_self_ring(self),npt_com_self_id(self));
 }
 
+/* ID3D12Device5::EnumerateMetaCommands has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12device5_default_EnumerateMetaCommands(void *self, UINT * pNumMetaCommands, D3D12_META_COMMAND_DESC * pDescs)
 {
-    HRESULT _ret = npt_call_ID3D12Device5_EnumerateMetaCommands(npt_com_self_ring(self),npt_com_self_id(self),pNumMetaCommands,pDescs);
-    return _ret;
+    (void)self;
+    (void)pNumMetaCommands;
+    (void)pDescs;
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12Device5::EnumerateMetaCommands is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
+/* ID3D12Device5::EnumerateMetaCommandParameters has no transport (unsupported): fail the
+ * call without touching the wire. */
 HRESULT NPT_STDMETHODCALLTYPE
 npt_id3d12device5_default_EnumerateMetaCommandParameters(void *self, const GUID * CommandId, D3D12_META_COMMAND_PARAMETER_STAGE Stage, UINT * pTotalStructureSizeInBytes, UINT * pParameterCount, D3D12_META_COMMAND_PARAMETER_DESC * pParameterDescs)
 {
-    HRESULT _ret = npt_call_ID3D12Device5_EnumerateMetaCommandParameters(npt_com_self_ring(self),npt_com_self_id(self),CommandId,Stage,pTotalStructureSizeInBytes,pParameterCount,pParameterDescs);
-    return _ret;
+    (void)self;
+    (void)CommandId;
+    (void)Stage;
+    if (pTotalStructureSizeInBytes)
+        memset(pTotalStructureSizeInBytes, 0, sizeof(*pTotalStructureSizeInBytes));
+    (void)pParameterCount;
+    (void)pParameterDescs;
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D12Device5::EnumerateMetaCommandParameters is not supported over Neptune");
+    }
+    return (HRESULT)0x80004001 /* E_NOTIMPL */;
 }
 
 HRESULT NPT_STDMETHODCALLTYPE

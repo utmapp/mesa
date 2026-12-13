@@ -1621,10 +1621,23 @@ npt_id3d11device3_default_WriteToSubresource(void *self, ID3D11Resource * pDstRe
     npt_async_ID3D11Device3_WriteToSubresource(npt_com_self_ring(self),npt_com_self_id(self),pDstResource,DstSubresource,pDstBox,pSrcData,SrcRowPitch,SrcDepthPitch);
 }
 
+/* ID3D11Device3::ReadFromSubresource has no transport (unsupported): fail the
+ * call without touching the wire. */
 void NPT_STDMETHODCALLTYPE
 npt_id3d11device3_default_ReadFromSubresource(void *self, void * pDstData, UINT DstRowPitch, UINT DstDepthPitch, ID3D11Resource * pSrcResource, UINT SrcSubresource, const D3D11_BOX * pSrcBox)
 {
-    npt_call_ID3D11Device3_ReadFromSubresource(npt_com_self_ring(self),npt_com_self_id(self),pDstData,DstRowPitch,DstDepthPitch,pSrcResource,SrcSubresource,pSrcBox);
+    (void)self;
+    (void)pDstData;
+    (void)DstRowPitch;
+    (void)DstDepthPitch;
+    (void)pSrcResource;
+    (void)SrcSubresource;
+    (void)pSrcBox;
+    static bool _logged;
+    if (!_logged) {
+        _logged = true;
+        npt_log("ID3D11Device3::ReadFromSubresource is not supported over Neptune");
+    }
 }
 
 

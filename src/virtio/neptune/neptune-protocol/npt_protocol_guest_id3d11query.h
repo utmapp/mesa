@@ -72,7 +72,10 @@ npt_sizeof_ID3D11Query_GetDesc_reply(const D3D11_QUERY_DESC * pDesc)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11Query_GetDesc_reply(struct npt_cs_decoder *dec,
                                      D3D11_QUERY_DESC * pDesc)
 {
@@ -91,12 +94,28 @@ npt_decode_ID3D11Query_GetDesc_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11Query,
                                        NPT_METHOD_ID3D11Query_GetDesc));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11Query_GetDesc: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pDesc)
             npt_decode_D3D11_QUERY_DESC(dec, (D3D11_QUERY_DESC *)pDesc);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -145,7 +164,11 @@ npt_call_ID3D11Query_GetDesc(struct npt_ring *ring,
     npt_submit_ID3D11Query_GetDesc(ring, NPT_CMD_FLAG_REPLY, object_id, pDesc, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11Query_GetDesc_reply(dec, pDesc);
+        if (!npt_decode_ID3D11Query_GetDesc_reply(dec, pDesc)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pDesc) memset(pDesc, 0, sizeof(*pDesc));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }
@@ -203,7 +226,10 @@ npt_sizeof_ID3D11Query1_GetDesc1_reply(const D3D11_QUERY_DESC1 * pDesc1)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D11Query1_GetDesc1_reply(struct npt_cs_decoder *dec,
                                        D3D11_QUERY_DESC1 * pDesc1)
 {
@@ -222,12 +248,28 @@ npt_decode_ID3D11Query1_GetDesc1_reply(struct npt_cs_decoder *dec,
                 (unsigned)_reply.cmd_type,
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D11Query1,
                                        NPT_METHOD_ID3D11Query1_GetDesc1));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D11Query1_GetDesc1: the reply did not fit its window; "
+                    "failing the call");
+        }
+        return false;
     }
     if (npt_decode_simple_pointer(dec)) {
         if (pDesc1)
             npt_decode_D3D11_QUERY_DESC1(dec, (D3D11_QUERY_DESC1 *)pDesc1);
     }
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -276,7 +318,11 @@ npt_call_ID3D11Query1_GetDesc1(struct npt_ring *ring,
     npt_submit_ID3D11Query1_GetDesc1(ring, NPT_CMD_FLAG_REPLY, object_id, pDesc1, &submit);
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
-        npt_decode_ID3D11Query1_GetDesc1_reply(dec, pDesc1);
+        if (!npt_decode_ID3D11Query1_GetDesc1_reply(dec, pDesc1)) {
+            /* No part of a reply that is not whole reaches the caller
+             * (Gen.call_failed). */
+            if (pDesc1) memset(pDesc1, 0, sizeof(*pDesc1));
+        }
         npt_ring_free_command_reply(ring, &submit);
     }
 }

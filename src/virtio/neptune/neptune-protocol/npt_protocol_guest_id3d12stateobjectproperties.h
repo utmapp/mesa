@@ -85,7 +85,10 @@ npt_sizeof_ID3D12StateObjectProperties_GetShaderStackSize_reply(const WCHAR * pE
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12StateObjectProperties_GetShaderStackSize_reply(struct npt_cs_decoder *dec,
                                                                 UINT64 *ret)
 {
@@ -105,9 +108,26 @@ npt_decode_ID3D12StateObjectProperties_GetShaderStackSize_reply(struct npt_cs_de
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12StateObjectProperties,
                                        NPT_METHOD_ID3D12StateObjectProperties_GetShaderStackSize));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12StateObjectProperties_GetShaderStackSize: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_UINT64(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -157,7 +177,11 @@ npt_call_ID3D12StateObjectProperties_GetShaderStackSize(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT64 _ret;
-        npt_decode_ID3D12StateObjectProperties_GetShaderStackSize_reply(dec, &_ret);
+        if (!npt_decode_ID3D12StateObjectProperties_GetShaderStackSize_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -214,7 +238,10 @@ npt_sizeof_ID3D12StateObjectProperties_GetPipelineStackSize_reply(void)
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12StateObjectProperties_GetPipelineStackSize_reply(struct npt_cs_decoder *dec,
                                                                   UINT64 *ret)
 {
@@ -234,9 +261,26 @@ npt_decode_ID3D12StateObjectProperties_GetPipelineStackSize_reply(struct npt_cs_
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12StateObjectProperties,
                                        NPT_METHOD_ID3D12StateObjectProperties_GetPipelineStackSize));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12StateObjectProperties_GetPipelineStackSize: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_UINT64(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -283,7 +327,11 @@ npt_call_ID3D12StateObjectProperties_GetPipelineStackSize(struct npt_ring *ring,
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         UINT64 _ret;
-        npt_decode_ID3D12StateObjectProperties_GetPipelineStackSize_reply(dec, &_ret);
+        if (!npt_decode_ID3D12StateObjectProperties_GetPipelineStackSize_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
@@ -459,7 +507,10 @@ npt_sizeof_ID3D12StateObjectProperties1_GetProgramIdentifier_reply(const WCHAR *
     return cmd_size;
 }
 
-static inline void
+/* Whether the caller's outputs are whole: false when the reply is not
+ * this call's, was cut at its window, or is malformed (the decoder went
+ * fatal, see npt_cs_decoder_get_fatal). */
+static inline bool
 npt_decode_ID3D12StateObjectProperties1_GetProgramIdentifier_reply(struct npt_cs_decoder *dec,
                                                                    D3D12_PROGRAM_IDENTIFIER *ret)
 {
@@ -479,9 +530,26 @@ npt_decode_ID3D12StateObjectProperties1_GetProgramIdentifier_reply(struct npt_cs
                 (unsigned)NPT_CMD_TYPE(255, NPT_IFACE_ID_ID3D12StateObjectProperties1,
                                        NPT_METHOD_ID3D12StateObjectProperties1_GetProgramIdentifier));
         if (ret) memset(ret, 0, sizeof(*ret));
-        return;
+        return false;
+    }
+    if (unlikely(_reply.reply_flags & NPT_REPLY_FLAG_TRUNCATED)) {
+        /* The host cut the reply at the window this guest reserved for
+         * it, so outputs past the cut are gone: a disagreement between
+         * the two ends over the reply's size.  Fail the call rather than
+         * hand back part of its outputs.  Logged at most once per call in
+         * each translation unit that includes this header; the flag is
+         * not atomic, so racing threads may log it twice. */
+        static bool _logged;
+        if (!_logged) {
+            _logged = true;
+            npt_log("ID3D12StateObjectProperties1_GetProgramIdentifier: the reply did not fit its window; "
+                    "failing the call");
+        }
+        if (ret) memset(ret, 0, sizeof(*ret));
+        return false;
     }
     if (ret) npt_decode_D3D12_PROGRAM_IDENTIFIER(dec, ret);
+    return !npt_cs_decoder_get_fatal(dec);
 }
 
 static inline void
@@ -531,7 +599,11 @@ npt_call_ID3D12StateObjectProperties1_GetProgramIdentifier(struct npt_ring *ring
     struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
     if (dec) {
         D3D12_PROGRAM_IDENTIFIER _ret;
-        npt_decode_ID3D12StateObjectProperties1_GetProgramIdentifier_reply(dec, &_ret);
+        if (!npt_decode_ID3D12StateObjectProperties1_GetProgramIdentifier_reply(dec, &_ret)) {
+            /* No part of a reply that is not whole reaches the caller,
+             * and the call fails (Gen.call_failed). */
+            memset(&_ret, 0, sizeof(_ret));
+        }
         npt_ring_free_command_reply(ring, &submit);
         return _ret;
     } else {
