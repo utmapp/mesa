@@ -37,6 +37,7 @@ tritonKmDestroy(TRITON_KM *km)
      * device. */
     wddm_close_device(km->pWddm);
     km->pWddm = NULL;
+    km->Paging = (struct wddm_paging_queue){0};
 }
 
 void

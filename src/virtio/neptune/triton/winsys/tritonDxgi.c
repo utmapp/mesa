@@ -118,7 +118,7 @@ tritonPresentSync(PTRITON_DEVICE pD)
 
 /* Submit the flip/blit to dxgkrnl under kmCtxLock: DWM's present threads
  * all share pD->hKMContext, and only one thread may drive an HCONTEXT at a
- * time (see kmCtxLock in triton.h). */
+ * time (see kmCtxLock in winsys/tritonDevice.h). */
 static HRESULT
 tritonPresentSubmitCb(PTRITON_DEVICE pD, DXGIDDICB_PRESENT *cb)
 {
@@ -159,12 +159,11 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
    /* The host worker is gone: DXGI hands the app DEVICE_REMOVED. */
    if (npt_device_lost(pD->km.pNptDevice))
       return D3DDDIERR_DEVICEREMOVED;
-   /* Pin the device for the whole present (see presentInFlight in triton.h). */
+   /* Pin the device for the whole present (see presentInFlight in winsys/tritonDevice.h). */
    InterlockedIncrement(&pD->km.presentInFlight);
-   if (!pD->km.hKMContext || !src->km.hKMAllocation) {
+   if (!src->km.hKMAllocation) {
       /* Presents must not be dropped silently in steady state; a burst
-       * here means a device lost its kernel context or an allocation-less
-       * surface is being presented. */
+       * here means an allocation-less surface is being presented. */
       static LONG dropCount;
       LONG n = InterlockedIncrement(&dropCount);
       if (n == 1 || (n & 1023) == 0)
@@ -423,7 +422,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
          return E_INVALIDARG;
    }
 
-   /* Pin the device for the whole blt (see presentInFlight in triton.h): this
+   /* Pin the device for the whole blt (see presentInFlight in winsys/tritonDevice.h): this
     * runs on the DXGI DDI alongside the present threads, and drives the same
     * immediate context DestroyDevice releases. */
    InterlockedIncrement(&pD->km.presentInFlight);
@@ -648,7 +647,7 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
    if (npt_device_lost(pD->km.pNptDevice))
       return D3DDDIERR_DEVICEREMOVED;
    InterlockedIncrement(&pD->km.presentInFlight);   /* see tritonDxgiPresent */
-   if (!pD->km.hKMContext || !src->km.hKMAllocation) {
+   if (!src->km.hKMAllocation) {
       static LONG dropCount1;
       LONG n = InterlockedIncrement(&dropCount1);
       if (n == 1 || (n & 1023) == 0)

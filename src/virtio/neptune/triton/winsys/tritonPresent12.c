@@ -50,20 +50,17 @@ triton12DeallocateKM(PTRITON12_DEVICE p, HANDLE hRTResource,
     if (!p || !phAllocation || !*phAllocation)
         return;
     /* D3DDDICB_DEALLOCATE: a non-NULL hResource releases the allocations
-     * associated with that resource (NumAllocations and HandleList are
-     * ignored); HandleList is for allocations minted without one, which
-     * this driver never makes. */
-    D3D12DDICB_DEALLOCATE_0022 da;
-    memset(&da, 0, sizeof(da));
-    da.hResource = hRTResource;
-    if (!hRTResource) {
-        da.NumAllocations = 1;
-        da.HandleList     = phAllocation;
-    }
-    HRESULT hr = p->core.pUMCallbacks->pfnDeallocateCb(p->core.hRTDevice, &da);
-    if (FAILED(hr))
-        TR_LOG("12.dealloc: pfnDeallocateCb(alloc=0x%x res=%p) failed 0x%08lx",
-               *phAllocation, hRTResource, (unsigned long)hr);
+     * associated with that resource (the allocation itself is ignored); the
+     * allocation alone is for one minted without a resource, which this
+     * driver never makes. */
+    struct wddm_bo bo = {
+        .resource.d3d = (uintptr_t)hRTResource,
+        .allocation = *phAllocation,
+    };
+    const NTSTATUS status = wddm_destroy_bo(p->km.Km.pWddm, &bo);
+    if (!NT_SUCCESS(status))
+        TR_LOG("12.dealloc: alloc=0x%x res=%p failed 0x%08lx",
+               *phAllocation, hRTResource, (unsigned long)status);
     *phAllocation = 0;
 }
 

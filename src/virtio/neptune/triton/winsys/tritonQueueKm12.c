@@ -117,7 +117,7 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
      * KMD accepts a zero-private-data DX12 virtual context (kmprobe). */
     q->core.hRTCommandQueue = pArgs->hRTCommandQueue;
 
-    /* A gate ring (see GateRings in triton12.h), before the mode of the
+    /* A gate ring (see GateRings in winsys/tritonDevice12.h), before the mode of the
      * queue is chosen: the one fewest queues use.  A gate carries its own
      * arm, so queues may share one, but a ring's fences retire in order, so
      * a long batch holds up its ring's other queues. */
@@ -138,54 +138,45 @@ t12CreateCommandQueueWithPriority(D3D12DDI_HDEVICE hDevice,
      * and presents are all it carries, behind the waits of the gate. */
     BOOL hwq = q->km.GateRingPlus1 && t12HwQueueEnabled(p);
     for (;;) {
-        D3DDDICB_CREATECONTEXTVIRTUAL ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        ctx.NodeOrdinal = hwq ? p->km.Km.HwNode : NPT_WDDM_VIRTUAL_NODE;
-        if (hwq)
-            ctx.Flags.HwQueueSupported = 1;
-        HRESULT chr = p->core.pUMCallbacks->pfnCreateContextVirtualCb(
-            pArgs->hRTCommandQueue, &ctx);
-        TR_LOG("12.CreateCommandQueue: CreateContextVirtualCb(%s) -> "
-               "0x%08lx hCtx=%p", hwq ? "hw" : "virtual",
-               (unsigned long)chr, ctx.hContext);
-        if (FAILED(chr)) {
+        /* On the runtime's command queue, which is what the runtime has
+         * the context and the hardware queue made on. */
+        struct wddm_exec_context_virtual ctx;
+        NTSTATUS status = wddm_create_context_virtual_on(
+            p->km.Km.pWddm, (uintptr_t)pArgs->hRTCommandQueue.handle,
+            hwq ? p->km.Km.HwNode : NPT_WDDM_VIRTUAL_NODE, hwq, &ctx);
+        TR_LOG("12.CreateCommandQueue: context (%s) -> 0x%08lx hCtx=%p",
+               hwq ? "hw" : "virtual", (unsigned long)status, (HANDLE)ctx.d3d);
+        if (!NT_SUCCESS(status)) {
             if (hwq) {
                 hwq = FALSE;
                 continue;
             }
-            /* Releases the queue and gives the gate ring back. */
+            /* Releases the queue and gives the gate ring back.  The
+             * runtime's out-of-memory and removal reach the application. */
             t12DestroyCommandQueue(hDevice, pArgs->hDrvCommandQueue);
-            return chr;
+            return status == STATUS_NO_MEMORY ? E_OUTOFMEMORY
+                 : status == STATUS_DEVICE_REMOVED ? DXGI_ERROR_DEVICE_REMOVED
+                 : E_FAIL;
         }
-        q->km.hKMContext = ctx.hContext;
+        q->km.hKMContext = (HANDLE)ctx.d3d;
         if (!hwq)
             break;
 
         /* Without the GPU timeout, as every hardware queue here: the
          * scheduler would take one long submission for a hung node. */
-        D3DDDICB_CREATEHWQUEUE hq;
-        memset(&hq, 0, sizeof(hq));
-        hq.hHwContext = ctx.hContext;
-        hq.Flags.DisableGpuTimeout = 1;
-        chr = p->core.pUMCallbacks50->pfnCreateHwQueueCb(pArgs->hRTCommandQueue,
-                                                    &hq);
-        TR_LOG("12.CreateCommandQueue: CreateHwQueueCb -> 0x%08lx hQueue=%p",
-               (unsigned long)chr, hq.hHwQueue);
-        if (FAILED(chr)) {
+        status = wddm_create_hw_queue_on(
+            p->km.Km.pWddm, (uintptr_t)pArgs->hRTCommandQueue.handle, &ctx,
+            true, &q->km.HwQueue.hw);
+        TR_LOG("12.CreateCommandQueue: hardware queue -> 0x%08lx hQueue=%p",
+               (unsigned long)status, (HANDLE)q->km.HwQueue.hw.d3d);
+        if (!NT_SUCCESS(status)) {
             /* The queue of the gate's own instead: its context goes. */
-            D3DDDICB_DESTROYCONTEXT dc;
-            memset(&dc, 0, sizeof(dc));
-            dc.hContext = ctx.hContext;
-            p->core.pUMCallbacks->pfnDestroyContextCb(pArgs->hRTCommandQueue,
-                                                 &dc);
+            wddm_destroy_context_virtual_on(
+                p->km.Km.pWddm, (uintptr_t)pArgs->hRTCommandQueue.handle, &ctx);
             q->km.hKMContext = NULL;
             hwq = FALSE;
             continue;
         }
-        q->km.HwQueue.hw.d3d = (uintptr_t)hq.hHwQueue;
-        q->km.HwQueue.hw.progress_fence.handle = hq.hHwQueueProgressFence;
-        q->km.HwQueue.hw.progress_fence.value_map =
-            (volatile uint64_t *)hq.HwQueueProgressFenceCPUVirtualAddress;
         q->km.HasHwQueue = TRUE;
         break;
     }
@@ -314,10 +305,11 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
     /* The context which waits on the gate's progress fence first, then the
      * gate queue and its context (a queue before its context). */
     if (q->km.hKMContext) {
-        D3DDDICB_DESTROYCONTEXT dc;
-        memset(&dc, 0, sizeof(dc));
-        dc.hContext = q->km.hKMContext;
-        p->core.pUMCallbacks->pfnDestroyContextCb(q->core.hRTCommandQueue, &dc);
+        struct wddm_exec_context_virtual ctx = {
+            .d3d = (uintptr_t)q->km.hKMContext,
+        };
+        wddm_destroy_context_virtual_on(
+            p->km.Km.pWddm, (uintptr_t)q->core.hRTCommandQueue.handle, &ctx);
         q->km.hKMContext = NULL;
     }
     if (q->km.HasGateQueue)

@@ -29,7 +29,7 @@
 #include "tritonAdapterInfo.h"
 #include "tritonNeptuneKm.h"
 
-/* The core's context lock (triton.h) is the present path's. */
+/* The core's context lock (winsys/tritonDevice.h) is the present path's. */
 static void
 tritonWinsysContextLock(TRITON_DEVICE_CORE *pD)
 {
@@ -51,7 +51,7 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
         TR_LOG("DestroyDevice: hDevice has no driver private");
         return;
     }
-    /* Wait out any present still in flight (see presentInFlight in triton.h)
+    /* Wait out any present still in flight (see presentInFlight in winsys/tritonDevice.h)
      * BEFORE touching anything it uses.  The DDI gives no guarantee that a
      * present has retired by DestroyDevice, and everything below -- the
      * context flush, the kernel-context destroy, the object releases and the
@@ -111,15 +111,15 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     if (p->core.pCtx)
         ID3D11DeviceContext4_Flush(p->core.pCtx);
     /* Tear down the present kernel context before the device goes away, under
-     * the HCONTEXT-domain lock (see kmCtxLock in triton.h) so it cannot run
+     * the HCONTEXT-domain lock (see kmCtxLock in winsys/tritonDevice.h) so it cannot run
      * against a pfnPresentCb on the same handle. */
     if (p->km.hKMContext) {
-        D3DDDICB_DESTROYCONTEXT dc;
-        memset(&dc, 0, sizeof(dc));
-        dc.hContext = p->km.hKMContext;
+        struct wddm_exec_context_virtual ctx = {
+            .d3d = (uintptr_t)p->km.hKMContext,
+        };
         if (p->km.presentLockInit)
             EnterCriticalSection(&p->km.kmCtxLock);
-        p->km.KTCallbacks.pfnDestroyContextCb(p->core.hRTDevice.handle, &dc);
+        wddm_destroy_context_virtual(p->km.Km.pWddm, &ctx);
         p->km.hKMContext = NULL;
         if (p->km.presentLockInit)
             LeaveCriticalSection(&p->km.kmCtxLock);
@@ -415,7 +415,8 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         tritonFillWDDM2_1DeviceFuncs(pArgs->pWDDM2_1DeviceFuncs);
         tritonFillWDDM2_1DeviceFuncsWinsys(pArgs->pWDDM2_1DeviceFuncs);
         break;
-    default:
+    case D3DWDDM2_2_DDI_INTERFACE_VERSION:
+    case D3DWDDM2_3_DDI_INTERFACE_VERSION:
         /* 2.3 has no device-funcs struct of its own -- the
          * D3D10DDIARG_CREATEDEVICE union goes straight from
          * pWDDM2_2DeviceFuncs to pWDDM2_6DeviceFuncs. */
@@ -442,9 +443,9 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
     tritonInstallDXGIFuncs(p, pArgs);
 
     /* Present-path locks; what each covers is documented on presentLock /
-     * kmCtxLock in triton.h.  Created only on the success path: a failed
-     * CreateDevice gets no matching DestroyDevice, so anything initialised
-     * before this point would never be deleted. */
+     * kmCtxLock in winsys/tritonDevice.h.  Created this late because a failed
+     * CreateDevice gets no matching DestroyDevice: the one failure after
+     * this point deletes them itself. */
     InitializeCriticalSection(&p->km.presentLock);
     InitializeCriticalSection(&p->km.kmCtxLock);
     p->km.presentLockInit = TRUE;
@@ -458,6 +459,22 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * no primary; the EOS overlay's in-game D3D11 device is one) fails
      * that with E_INVALIDARG when the context is still missing. */
     tritonPresentCreateKernelContext(p);
+    if (!p->km.hKMContext) {
+        /* The gate orders this context (tritonPresentSync): without it the
+         * device could neither present nor hand a surface on, so it is not
+         * created.  What was made for it goes; the gate rings were only set
+         * aside. */
+        DeleteCriticalSection(&p->km.presentLock);
+        DeleteCriticalSection(&p->km.kmCtxLock);
+        p->km.presentLockInit = FALSE;
+        p->km.Km.pLock = NULL;
+        ID3D11Fence_Release(p->km.pPresentFence); p->km.pPresentFence = NULL;
+        ID3D11DeviceContext4_Release(p->core.pCtx); p->core.pCtx = NULL;
+        ID3D11Device5_Release(p->core.pDev); p->core.pDev = NULL;
+        npt_device_unref_runtime_destroyed(p->km.pNptDevice);
+        p->km.pNptDevice = NULL;
+        return E_FAIL;
+    }
     return S_OK;
 }
 

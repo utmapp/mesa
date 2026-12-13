@@ -52,8 +52,8 @@ typedef struct TRITON_KMD_DEVICE {
     /* Kernel context for present submission, created with the device
      * (tritonPresentCreateKernelContext). pfnPresentCb (recorded from
      * DXGIBaseDDI.pDXGIBaseCallbacks) consumes it to reach the KMD's
-     * DxgkDdiPresent / DxgkDdiSetVidPnSourceAddress. NULL when the create
-     * failed: present is then unavailable but rendering still works. */
+     * DxgkDdiPresent / DxgkDdiSetVidPnSourceAddress.  Made with the device,
+     * which is not created without it. */
     HANDLE                                           hKMContext;
     PFNDDXGIDDI_PRESENTCB                            pfnPresentCb;
 

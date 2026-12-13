@@ -617,7 +617,7 @@ VIEWS = {
 }
 
 # D3D12: whether a view is an array view is asked of the resource, or of the
-# view's own range when there is none (a null view): triton12.h.
+# view's own range when there is none (a null view): triton12ArrayView in translate/tritonCore12.h.
 DIMS12 = {"1D": "D3D12DDI_RD_TEXTURE1D", "2D": "D3D12DDI_RD_TEXTURE2D",
           "3D": "D3D12DDI_RD_TEXTURE3D", "CUBE": "D3D12DDI_RD_TEXTURECUBE"}
 VIEW_PARAMS12 = "const TRITON12_RESOURCE_CORE *r"
@@ -1542,8 +1542,8 @@ LAYER_INCLUDE = {
 }
 
 FAMILIES = [
-    ("", "triton", "tritonWa.h", UNWRAPS, STRUCTS, FUNCS, TABLE),
-    ("12", "t12", "triton12.h", UNWRAPS12, STRUCTS12, FUNCS12, TABLE12),
+    ("", "triton", UNWRAPS, STRUCTS, FUNCS, TABLE),
+    ("12", "t12", UNWRAPS12, STRUCTS12, FUNCS12, TABLE12),
 ]
 
 
@@ -2816,12 +2816,12 @@ def main():
     classes11 = classify(ddi, tables11, generated11, STUBBED, LEFT_NULL)
     classes12 = classify(ddi, tables12, generated12, STUBBED12, {},
                          all_stubbed={TABLE12_DXGI: D3D12_NO_DXGI})
-    families = [(sfx, prefix, include, unwraps, structs,
+    families = [(sfx, prefix, unwraps, structs,
                  typed(ddi, table, funcs, SLOTS12 if sfx else SLOTS))
-                for sfx, prefix, include, unwraps, structs, funcs, table in FAMILIES]
+                for sfx, prefix, unwraps, structs, funcs, table in FAMILIES]
     gen_pfn = {sfx: {prefix + name: {"ret": ret, "params": [t for t, _ in args]}
                      for name, args, _, ret in funcs}
-               for sfx, prefix, _, _, _, funcs in families}
+               for sfx, prefix, _, _, funcs in families}
     def winsys_of(sfx, prefix):
         return WINSYS[sfx] | {prefix + n for n, l in LAYER[sfx].items() if l == "winsys"}
     tables = {
@@ -2832,7 +2832,7 @@ def main():
     }
     with open(os.path.join(a.outdir, "triton_ddi_coverage.txt"), "w") as f:
         f.write(gen_coverage([classes11, classes12]))
-    for sfx, prefix, include, unwraps, structs, funcs in families:
+    for sfx, prefix, unwraps, structs, funcs in families:
         head, body, wbody = tables[sfx]
         outputs = [("tritonUnwrap%s.h" % sfx, gen_unwrap(sfx, unwraps)),
                    ("tritonConvert%s.h" % sfx, gen_convert(ddi, sfx, structs)),

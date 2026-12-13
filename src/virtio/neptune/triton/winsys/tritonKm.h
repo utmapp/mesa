@@ -10,7 +10,7 @@
  * the same runtime device (npt_d3d11_create_device_ddi), so there is nothing
  * to initialise here.
  *
- * Include after the d3dumddi.h family (triton.h does).
+ * Include after the d3dumddi.h family (winsys/tritonDevice.h does).
  */
 
 #ifndef TRITON_KM_H_INCLUDED
@@ -109,6 +109,7 @@ _Static_assert(offsetof(VIRTIO_WDDM_CreateAllocation, res_id) == 56,
 _Static_assert(offsetof(TRITON_ALLOC_PRIVATE, Magic) ==
                   sizeof(VIRTIO_WDDM_CreateAllocation),
                "Triton's private data follows the kernel driver's part");
+
 
 
 #ifdef __cplusplus

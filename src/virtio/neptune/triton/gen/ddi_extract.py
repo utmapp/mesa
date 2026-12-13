@@ -15,9 +15,10 @@ them after the preprocessor has, with the defines the driver is built with:
 
     ddi_extract.py --out ddi.json -- <compiler> <flags to preprocess to stdout>
 
-The compiler is given a translation unit which includes what triton.h and
-triton12.h include, followed by one line per constant macro of the DDI and
-API headers, so the preprocessor evaluates those as well.
+The compiler is given a translation unit which includes what tritonCore.h,
+tritonDevice.h, tritonCore12.h and tritonDevice12.h include, followed by one
+line per constant macro of the DDI and API headers, so the preprocessor
+evaluates those as well.
 
     ddi_extract.py --check ddi.json -- <compiler> ...
 
@@ -45,7 +46,7 @@ import subprocess
 import sys
 import tempfile
 
-# What the driver includes (triton.h, triton12.h), in its order.
+# What the driver includes (tritonCore*.h, tritonDevice*.h), in its order.
 TRANSLATION_UNIT = '''\
 #define COBJMACROS
 #include <windows.h>

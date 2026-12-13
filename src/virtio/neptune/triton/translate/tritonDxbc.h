@@ -66,13 +66,13 @@ const void *tritonDxbcFindPart(const void *pContainer, SIZE_T cbContainer,
 /* Whether a pixel shader program (SM5 token stream) declares the vCoverage
  * input, and a copy of its tritonBuildDxbc container with every vCoverage
  * read replaced by `value`: NULL when there is none, or one sits inside a
- * relative index, where no immediate can go; see tritonDxbc.c for the
+ * relative index, where no immediate can go; see tritonDxbc.cpp for the
  * target-independent-rasterization use. */
 BOOL tritonDxbcReadsInputCoverage(const UINT *pTokens, SIZE_T cbTokens);
 void *tritonDxbcFixInputCoverage(const void *pDxbc, SIZE_T cbDxbc, UINT value,
                                  SIZE_T *pcbOut);
 
-/* VS input-signature reconciler (see tritonDxbc.c for rationale). */
+/* VS input-signature reconciler (see tritonDxbc.cpp for rationale). */
 void *tritonReconcileVsInputSig(const void *pDxbc, SIZE_T cbDxbc,
                                 const unsigned char compReg[32],
                                 SIZE_T *pcbOut);

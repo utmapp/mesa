@@ -77,6 +77,10 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     cb.NumAllocations   = 1;
     cb.pAllocationInfo2 = &ai;
 
+    /* By the callback itself and not wddm_allocate_bo, which takes a
+     * primary's source from a D3D11 create's description: the primary here
+     * is the one the driver chose.  Residency is asked for after (and may
+     * wait for the paging queue). */
     HRESULT hr = pD->km.KTCallbacks.pfnAllocateCb(pD->core.hRTDevice.handle, &cb);
     if (FAILED(hr) || !ai.hAllocation) {
         TR_LOG("shared: pfnAllocateCb failed hr=0x%08lx", hr);
@@ -292,10 +296,9 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
     if (r->km.AllocMinted) {
         /* The allocation was minted against the runtime resource
          * (ALLOCATE.hResource, tritonRegisterSharedBlob), and the runtime
-         * refuses to free those by HandleList (E_INVALIDARG; they stayed
-         * committed until the process exited).  D3DDDICB_DEALLOCATE: a
-         * non-NULL hResource releases the resource's associated
-         * allocations; NumAllocations and HandleList are ignored.
+         * refuses to free those by HandleList.  D3DDDICB_DEALLOCATE with a
+         * non-NULL hResource releases the resource's allocations;
+         * NumAllocations and HandleList are ignored.
          *
          * By this resource's own runtime handle, alive while it is being
          * destroyed, never by another's: identity rotation hands this
@@ -306,13 +309,14 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
          * minted on it (AllocMinted, which does not rotate), so a rotated
          * set is freed once over when all of it goes -- the only way DXGI
          * lets one go -- whether or not every member has an allocation. */
-        D3DDDICB_DEALLOCATE da;
-        memset(&da, 0, sizeof(da));
-        da.hResource = r->core.hRTResource.handle;
-        HRESULT hr = pD->km.KTCallbacks.pfnDeallocateCb(pD->core.hRTDevice.handle, &da);
-        if (FAILED(hr))
-            TR_LOG("dealloc: pfnDeallocateCb(alloc=0x%x) failed 0x%08lx",
-                   r->km.hKMAllocation, (unsigned long)hr);
+        struct wddm_bo bo = {
+            .resource.d3d = (uintptr_t)r->core.hRTResource.handle,
+            .allocation = r->km.hKMAllocation,
+        };
+        const NTSTATUS status = wddm_destroy_bo(pD->km.Km.pWddm, &bo);
+        if (!NT_SUCCESS(status))
+            TR_LOG("dealloc: allocations of resource %p: 0x%08lx",
+                   (void *)r->core.hRTResource.handle, (unsigned long)status);
         r->km.AllocMinted = FALSE;
     }
     r->km.hKMAllocation = 0;
@@ -321,17 +325,17 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
      * device (DxgkDdiOpenAllocation, which attaches the blob to the
      * device's virtio context).  Close it by the runtime resource it was
      * opened as, so the attach and the creator's blob go when the last
-     * opener lets go instead of when this process exits (#20).
+     * opener lets go, not when this process exits.
      * D3DDDICB_DEALLOCATE: a non-NULL hResource releases the resource's
      * associated allocations; NumAllocations and HandleList are ignored. */
     if (r->km.IsOpened) {
-        D3DDDICB_DEALLOCATE da;
-        memset(&da, 0, sizeof(da));
-        da.hResource = r->core.hRTResource.handle;
-        HRESULT hr = pD->km.KTCallbacks.pfnDeallocateCb(pD->core.hRTDevice.handle, &da);
-        if (FAILED(hr))
-            TR_LOG("dealloc: opened resource %p: pfnDeallocateCb failed 0x%08lx",
-                   (void *)r->core.hRTResource.handle, (unsigned long)hr);
+        struct wddm_bo bo = {
+            .resource.d3d = (uintptr_t)r->core.hRTResource.handle,
+        };
+        const NTSTATUS status = wddm_destroy_bo(pD->km.Km.pWddm, &bo);
+        if (!NT_SUCCESS(status))
+            TR_LOG("dealloc: opened resource %p: 0x%08lx",
+                   (void *)r->core.hRTResource.handle, (unsigned long)status);
         r->km.IsOpened = FALSE;
     }
 }

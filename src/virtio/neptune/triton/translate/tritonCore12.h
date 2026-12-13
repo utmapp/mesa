@@ -4,7 +4,9 @@
  *
  * The D3D12 driver's objects as translating a DDI call sees them: the
  * device's core and the cores of its objects, which the runtime's handles
- * point at.  Nothing here is of the kernel side.
+ * point at.  Nothing here is of the kernel side.  The runtime allocates
+ * each object's storage (pfnCalcPrivate*Size) and the kernel side's object
+ * places its core first in it, so a handle's pDrvPrivate is its core.
  */
 
 #ifndef TRITON_CORE12_H
@@ -22,19 +24,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/*
- * Copyright 2026 Turing Software LLC
- * SPDX-License-Identifier: MIT
- *
- * Triton D3D12 DDI: private handle structs behind the D3D12DDI_H*
- * handles.  As in triton.h for D3D11, the runtime allocates
- * the private storage (pfnCalcPrivate*Size), we place our struct in it,
- * and every wrapped Neptune COM pointer is a HOST pointer forwarded
- * verbatim through the wrapper vtbl layer.
- */
-#ifndef TRITON12_H
-#define TRITON12_H
 
 struct triton_host_caps12;
 
@@ -398,7 +387,6 @@ void t12ResourceLayout(TRITON12_DEVICE_CORE *p, TRITON12_RESOURCE_CORE *r,
 void t12ResourceDesc(const D3D12DDIARG_CREATERESOURCE_0003 *pR, D3D12_RESOURCE_DESC *pDesc);
 VOID t12CreateShaderCommon(const struct triton_wa_config *cfg,
                            const D3D12DDIARG_CREATE_SHADER_0010 *pArgs, D3D12DDI_HSHADER hShader, const char *tag, int tessellation);
-#endif /* TRITON12_H */
 
 /* A capability of the adapter which is the back end's to answer
  * (tritonCaps12.c): what its snapshot `hc` says, with the workarounds of

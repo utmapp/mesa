@@ -72,6 +72,39 @@ t12KmDeallocate(void *data, const D3DDDICB_DEALLOCATE *pDealloc)
     return p->core.pUMCallbacks->pfnDeallocateCb(p->core.hRTDevice, &da);
 }
 
+/* A command queue's kernel context and hardware queue are made on the
+ * queue: the core layer's callbacks take its handle. */
+static HRESULT
+t12KmCreateContextOn(void *data, uintptr_t owner,
+                     D3DDDICB_CREATECONTEXTVIRTUAL *pCreate)
+{
+    PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
+    D3D12DDI_HRTCOMMANDQUEUE hQueue;
+    hQueue.handle = (HANDLE)owner;
+    return p->core.pUMCallbacks->pfnCreateContextVirtualCb(hQueue, pCreate);
+}
+
+static HRESULT
+t12KmDestroyContextOn(void *data, uintptr_t owner,
+                      const D3DDDICB_DESTROYCONTEXT *pDestroy)
+{
+    PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
+    D3D12DDI_HRTCOMMANDQUEUE hQueue;
+    hQueue.handle = (HANDLE)owner;
+    return p->core.pUMCallbacks->pfnDestroyContextCb(hQueue, pDestroy);
+}
+
+static HRESULT
+t12KmCreateHwQueueOn(void *data, uintptr_t owner, D3DDDICB_CREATEHWQUEUE *pCreate)
+{
+    PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
+    D3D12DDI_HRTCOMMANDQUEUE hQueue;
+    hQueue.handle = (HANDLE)owner;
+    if (!p->core.pUMCallbacks50)
+        return E_NOTIMPL;
+    return p->core.pUMCallbacks50->pfnCreateHwQueueCb(hQueue, pCreate);
+}
+
 /* ---------- adapter funcs ---------- */
 
 static SIZE_T APIENTRY
@@ -182,9 +215,12 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     if (pArgs->Interface >= D3D12DDI_INTERFACE_VERSION_R5)
         p->core.pUMCallbacks50 = pArgs->p12UMCallbacks_0050;
     p->km.Km.Runtime.hooks = (struct wddm_d3dddi_hooks){
-        .data       = p,
-        .allocate   = t12KmAllocate,
-        .deallocate = t12KmDeallocate,
+        .data                   = p,
+        .allocate               = t12KmAllocate,
+        .deallocate             = t12KmDeallocate,
+        .create_context_virtual = t12KmCreateContextOn,
+        .destroy_context        = t12KmDestroyContextOn,
+        .create_hw_queue        = t12KmCreateHwQueueOn,
     };
 
     /* The host device, on a Neptune transport of its own which runs on the
@@ -248,7 +284,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
     p->core.pDev = dev;
     p->km.pNptDevice = npt_device_ref_of_wrapper(dev);
     /* Before anything on the device arms an event: the queues' gates get
-     * rings of their own (GateRings in triton12.h). */
+     * rings of their own (GateRings in winsys/tritonDevice12.h). */
     p->km.GateRings = npt_d3d12_reserve_gate_rings(dev);
 
     p->core.pfnSerializeVersionedRootSignature =
