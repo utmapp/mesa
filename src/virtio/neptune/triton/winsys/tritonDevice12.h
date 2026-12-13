@@ -353,19 +353,6 @@ UINT64 triton12HwQueueBatchBegin(PTRITON12_QUEUE q);
 void triton12SettleUngated(TRITON12_DEVICE_CORE *pCore);
 UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start,
                                const D3DKMT_HANDLE *pPrimaries, UINT cPrimaries);
-/* Host objects of handles, for the generated list entry points. */
-/* _0033 overrides: only the slots whose DDI signature changed past _0022
- * (the tables share member order, so the _0022 image is copied first). */
-/* _0043: pools/recorders replace allocators; lists create without one. */
-/* _0062: queue create takes a scheduling group (never created), present
- * moves its handles into broadcast arrays / an optional contexts struct,
- * and the meta-command / state-object / raytracing / VRS slots get
- * bodies that report "none" rather than the generic stub. */
-/* _0080/_0074: the PSO args gain the mesh/amplification shader handles
- * (read by the _0075 PSO create), the resource desc a sampler-feedback mip
- * region the handlers never read; DispatchMesh and the mesh shader creates
- * are forwarded and the remaining new slots report "none". */
-
 /* ---- the Neptune client's, for the device core's callbacks ---- */
 
 /* A D3D12 command list's own descriptors (npt_overrides_d3d12_list.c). */
@@ -393,6 +380,29 @@ HRESULT __stdcall
 npt_D3D12SerializeVersionedRootSignature(
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *pRootSignature,
     ID3DBlob **ppBlob, ID3DBlob **ppErrorBlob);
+
+/* What the generated entry points of the _0043 and _0075 slots call: the
+ * one revision of heap-and-resource creation and opening the driver has
+ * (tritonResourceKm12.c). */
+D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
+t12CalcPrivateHeapAndResourceSizes(D3D12DDI_HDEVICE hDevice,
+                                   const D3D12DDIARG_CREATEHEAP_0001 *pHeap,
+                                   const D3D12DDIARG_CREATERESOURCE_0003 *pRes);
+HRESULT APIENTRY
+t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
+                         const D3D12DDIARG_CREATEHEAP_0001 *pHeap,
+                         D3D12DDI_HHEAP hHeap, D3D12DDI_HRTRESOURCE hRTResource,
+                         const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
+                         const D3D12DDI_CLEAR_VALUES *pClearValues,
+                         D3D12DDI_HRESOURCE hResource);
+D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY
+t12CalcPrivateOpenedHeapAndResourceSizes(D3D12DDI_HDEVICE hDevice,
+                                         const D3D12DDIARG_OPENHEAP_0003 *pOpen);
+HRESULT APIENTRY
+t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
+                       const D3D12DDIARG_OPENHEAP_0003 *pOpen,
+                       D3D12DDI_HHEAP hHeap, D3D12DDI_HRTRESOURCE hRTResource,
+                       D3D12DDI_HRESOURCE hResource);
 /* Give a presentable committed resource its shared-blob KM allocation,
  * which the runtime's kernel present needs to flip it.  pSurf is the host
  * surface whose blob backs the allocation: NULL exports r->pResource

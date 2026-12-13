@@ -19,19 +19,7 @@
 
 
 VOID APIENTRY t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice,
-                                            D3D12DDI_HCOMMANDQUEUE hQueue);
-
-SIZE_T APIENTRY
-t12CalcPrivateCommandQueueSize(D3D12DDI_HDEVICE hDevice,
-                               const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs)
-{
-    (void)hDevice; (void)pArgs;
-    return sizeof(TRITON12_QUEUE);
-}
-
-HRESULT APIENTRY
-t12CreateCommandQueue(D3D12DDI_HDEVICE hDevice,
-                      const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs);
+                                     D3D12DDI_HCOMMANDQUEUE hQueue);
 
 /* Whether command queues are hardware queues: the runtime must be at
  * DDI 0050, which has pfnCreateHwQueueCb, and the device have event rings
@@ -959,14 +947,6 @@ t12WaitForFence(D3D12DDI_HCOMMANDQUEUE hQueue, D3D12DDIARG_FENCE_OPERATION *pOp)
     t12FenceOperation(hQueue, pOp, &once, "pfnWaitForFence");
 }
 
-HRESULT APIENTRY
-t12CreateCommandQueue(D3D12DDI_HDEVICE hDevice,
-                      const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *pArgs)
-{
-    return t12CreateCommandQueueWithPriority(
-        hDevice, pArgs, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL);
-}
-
 /* _0023 added QueueCreationFlags: GLOBAL_REALTIME_PRIORITY is only
  * requested for the queue types GetCaps(UMD_BASED_COMMAND_QUEUE_PRIORITY)
  * admitted, and becomes the host queue's priority. */
@@ -978,37 +958,34 @@ t12QueueCreationPriority(D3D12DDI_COMMAND_QUEUE_CREATION_FLAGS flags)
                : D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
 }
 
-/* _0023 and _0050 move the two queue handles out of the arg struct;
- * _0050 adds a scheduling group, which HARDWARE_SCHEDULING_CAPS reports as
- * never used (ComputeQueuesPer3DQueue = 0), so it is always null. */
-#define T12_QUEUE_CREATE_VARIANT(ver)                                          \
-static SIZE_T APIENTRY                                                         \
-t12CalcPrivateCommandQueueSize##ver(D3D12DDI_HDEVICE hDevice,                  \
-                                    const D3D12DDIARG_CREATECOMMANDQUEUE_##ver *pArgs) \
-{                                                                              \
-    (void)hDevice; (void)pArgs;                                                \
-    return sizeof(TRITON12_QUEUE);                                             \
-}                                                                              \
-static HRESULT APIENTRY                                                        \
-t12CreateCommandQueue##ver(D3D12DDI_HDEVICE hDevice,                           \
-                           const D3D12DDIARG_CREATECOMMANDQUEUE_##ver *pArgs,  \
-                           D3D12DDI_HCOMMANDQUEUE hDrvCommandQueue,            \
-                           D3D12DDI_HRTCOMMANDQUEUE hRTCommandQueue)           \
-{                                                                              \
-    if (!pArgs)                                                                \
-        return E_INVALIDARG;                                                   \
-    D3D12DDIARG_CREATECOMMANDQUEUE_0001 a;                                     \
-    memset(&a, 0, sizeof(a));                                                  \
-    a.hDrvCommandQueue = hDrvCommandQueue;                                     \
-    a.hRTCommandQueue  = hRTCommandQueue;                                      \
-    a.QueueFlags       = pArgs->QueueFlags;                                    \
-    a.NodeMask         = pArgs->NodeMask;                                      \
-    return t12CreateCommandQueueWithPriority(                                  \
-        hDevice, &a, t12QueueCreationPriority(pArgs->QueueCreationFlags));     \
+/* _0050 has the two queue handles outside the arg struct, and a
+ * scheduling group, which HARDWARE_SCHEDULING_CAPS reports as never used
+ * (ComputeQueuesPer3DQueue = 0), so it is always null. */
+SIZE_T APIENTRY
+t12CalcPrivateCommandQueueSize0050(D3D12DDI_HDEVICE hDevice,
+                                   const D3D12DDIARG_CREATECOMMANDQUEUE_0050 *pArgs)
+{
+    (void)hDevice; (void)pArgs;
+    return sizeof(TRITON12_QUEUE);
 }
 
-T12_QUEUE_CREATE_VARIANT(0023)
-T12_QUEUE_CREATE_VARIANT(0050)
+HRESULT APIENTRY
+t12CreateCommandQueue0050(D3D12DDI_HDEVICE hDevice,
+                          const D3D12DDIARG_CREATECOMMANDQUEUE_0050 *pArgs,
+                          D3D12DDI_HCOMMANDQUEUE hDrvCommandQueue,
+                          D3D12DDI_HRTCOMMANDQUEUE hRTCommandQueue)
+{
+    if (!pArgs)
+        return E_INVALIDARG;
+    D3D12DDIARG_CREATECOMMANDQUEUE_0001 a;
+    memset(&a, 0, sizeof(a));
+    a.hDrvCommandQueue = hDrvCommandQueue;
+    a.hRTCommandQueue  = hRTCommandQueue;
+    a.QueueFlags       = pArgs->QueueFlags;
+    a.NodeMask         = pArgs->NodeMask;
+    return t12CreateCommandQueueWithPriority(
+        hDevice, &a, t12QueueCreationPriority(pArgs->QueueCreationFlags));
+}
 
 /* Tile mappings.  A reserved resource the host backs sparsely
  * (r->TiledHost, see tritonResourceKm12.c) gets UpdateTileMappings and

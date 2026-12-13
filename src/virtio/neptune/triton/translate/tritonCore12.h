@@ -64,9 +64,9 @@ typedef struct TRITON12_DEVICE_CORE {
      * the application's own fault (triton12SettleUngated).  Set by the
      * layer which owns the queues. */
     void                        (*pfnSettle)(struct TRITON12_DEVICE_CORE *pCore);
-    /* The same table when the runtime speaks 0050 or later, which adds
-     * pfnCreateHwQueueCb; NULL below that version, which a host without
-     * DXIL gets (triton12GetSupportedVersions). */
+    /* The same table at 0050, which adds pfnCreateHwQueueCb: the runtime
+     * speaks 0082, the one version offered (triton12GetSupportedVersions),
+     * so it is always there. */
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0050 *pUMCallbacks50;
 
     /* The D3D12 device under the driver, made by the winsys
@@ -304,11 +304,6 @@ t12Load64(volatile const UINT64 *p)
 #endif
 }
 
-typedef struct TRITON12_ALLOCATOR
-{
-    ID3D12CommandAllocator      *pAlloc;
-} TRITON12_ALLOCATOR, *PTRITON12_ALLOCATOR;
-
 /* DDI R4 (_0040+) replaces command allocators with pools and recorders:
  * a pool owns the command memory, a recorder is the per-thread recording
  * context that targets one pool at a time, and lists reset against a
@@ -504,8 +499,7 @@ typedef struct TRITON12_SHADER
 #define T12_SO_DECL_MAX (D3D12_SO_STREAM_COUNT * D3D12_SO_OUTPUT_COMPONENT_COUNT)
 
 typedef struct TRITON12_BLEND    { D3D12DDI_BLEND_DESC_0010 d; }        TRITON12_BLEND;
-/* _0025 layout: the _0010 desc with DepthBoundsTestEnable appended.  The
- * R3 (_0022) table hands the shorter desc, which leaves the flag clear. */
+/* _0025 layout: the _0010 desc with DepthBoundsTestEnable appended. */
 typedef struct TRITON12_DS       { D3D12DDI_DEPTH_STENCIL_DESC_0025 d; } TRITON12_DS;
 typedef struct TRITON12_RASTER   { D3D12DDI_RASTERIZER_DESC_0010 d; }   TRITON12_RASTER;
 typedef struct TRITON12_ROOTSIG  { ID3D12RootSignature *pRS; }          TRITON12_ROOTSIG;
@@ -520,14 +514,29 @@ typedef struct TRITON12_ELAYOUT
  * and the table fills (generated, gen/triton_ddi_gen.py). */
 #include "tritonDdiGen12.h"
 
+/* _0026 keeps _0010's hRootSignature / pShaderCode / IOSignatures prefix
+ * (the union gains a Mesh member), so the common store reads it as-is. */
+#define T12_SHADER_0010(pArgs) ((const D3D12DDIARG_CREATE_SHADER_0010 *)(pArgs))
+C_ASSERT(offsetof(D3D12DDIARG_CREATE_SHADER_0026, pShaderCode) ==
+         offsetof(D3D12DDIARG_CREATE_SHADER_0010, pShaderCode));
+C_ASSERT(offsetof(D3D12DDIARG_CREATE_SHADER_0026, IOSignatures) ==
+         offsetof(D3D12DDIARG_CREATE_SHADER_0010, IOSignatures));
+
 /* What the generated entry points of the later DDI revisions call
- * (tritonPipeline12.c).  pArgs75 names the mesh and amplification stages,
- * NULL from the 0022 table. */
+ * (tritonPipeline12.c).  pArgs75 names the mesh and amplification stages. */
 HRESULT t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
                                    const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *pArgs,
                                    const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 *pArgs75,
                                    D3D12DDI_HPIPELINESTATE hPipelineState,
                                    D3D12DDI_HRTPIPELINESTATE hRTPipelineState);
+/* The generated entry point of the _0075 slot calls the one revision of
+ * the check the driver has (tritonResourceDesc12.c). */
+void APIENTRY
+t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
+                               const D3D12DDIARG_CREATERESOURCE_0003 *pDesc,
+                               D3D12DDI_RESOURCE_OPTIMIZATION_FLAGS Flags,
+                               UINT32 AlignmentRestriction, UINT VisibleNodeMask,
+                               D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 *pInfo);
 void t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATE_SHADER_0010 *pShader,
                              const D3D12DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pDecl,

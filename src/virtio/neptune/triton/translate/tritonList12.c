@@ -2,7 +2,7 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * D3D12 DDI command allocators + command lists: mostly 1:1 forwards to
+ * D3D12 DDI command pools, recorders and lists: mostly 1:1 forwards to
  * the inner ID3D12GraphicsCommandList wrapper with mechanical struct
  * translation.
  *
@@ -57,45 +57,6 @@ t12ListError(PTRITON12_LIST l, const char *what, HRESULT hr)
         cb->pfnSetCommandListErrorCb(l->hRTList, hr);
     else
         cb->pfnSetErrorCb(l->pDev->hRTDevice, hr);
-}
-
-/* ---------- command allocator ---------- */
-
-HRESULT APIENTRY
-t12CreateCommandAllocator(D3D12DDI_HDEVICE hDevice,
-                          const D3D12DDIARG_CREATECOMMANDALLOCATOR *pArgs)
-{
-    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
-    PTRITON12_ALLOCATOR a =
-        (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
-    memset(a, 0, sizeof(*a));
-    HRESULT hr = ID3D12Device14_CreateCommandAllocator(
-        p->pDev, t12ListApiType(pArgs->Type, pArgs->QueueFlags),
-        &IID_ID3D12CommandAllocator, (void **)&a->pAlloc);
-    TR_LOG_HR(hr, "12.CreateCommandAllocator: type=%d qflags=0x%x -> 0x%08lx",
-           (int)pArgs->Type, (unsigned)pArgs->QueueFlags, (unsigned long)hr);
-    return hr;
-}
-
-VOID APIENTRY
-t12DestroyCommandAllocator(D3D12DDI_HDEVICE hDevice,
-                           D3D12DDI_HCOMMANDALLOCATOR hAllocator)
-{
-    PTRITON12_ALLOCATOR a = (PTRITON12_ALLOCATOR)hAllocator.pDrvPrivate;
-    t12Settle(hDevice);
-    if (a && a->pAlloc) {
-        ID3D12CommandAllocator_Release(a->pAlloc);
-        a->pAlloc = NULL;
-    }
-}
-
-/* Unlike its Destroy sibling this slot takes no device handle. */
-VOID APIENTRY
-t12ResetCommandAllocator(D3D12DDI_HCOMMANDALLOCATOR hAllocator)
-{
-    PTRITON12_ALLOCATOR a = (PTRITON12_ALLOCATOR)hAllocator.pDrvPrivate;
-    if (a && a->pAlloc)
-        ID3D12CommandAllocator_Reset(a->pAlloc);
 }
 
 /* ---------- command pool / recorder (_0040) ---------- */
@@ -196,31 +157,6 @@ t12CommandRecorderSetCommandPoolAsTarget(D3D12DDI_HDEVICE hDevice,
 }
 
 /* ---------- command list ---------- */
-
-HRESULT APIENTRY
-t12CreateCommandList(D3D12DDI_HDEVICE hDevice,
-                     const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *pArgs)
-{
-    TRITON12_DEVICE_CORE *p = triton12Core(hDevice);
-    PTRITON12_LIST l =
-        (PTRITON12_LIST)pArgs->hDrvCommandList.pDrvPrivate;
-    PTRITON12_ALLOCATOR a =
-        (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
-    memset(l, 0, sizeof(*l));
-    l->pDev = p;
-    l->hRTList = pArgs->hRTCommandList;
-
-    HRESULT hr = ID3D12Device14_CreateCommandList(
-        p->pDev, 0, t12ListApiType(pArgs->Type, pArgs->QueueFlags), a->pAlloc,
-        NULL, &IID_ID3D12GraphicsCommandList10, (void **)&l->pList);
-    TR_LOG_HR(hr, "12.CreateCommandList: type=%d qflags=0x%x -> 0x%08lx",
-           (int)pArgs->Type, (unsigned)pArgs->QueueFlags, (unsigned long)hr);
-    if (FAILED(hr))
-        return hr;
-
-    t12ListSetTable(p, pArgs->Type, pArgs->hRTCommandList);
-    return S_OK;
-}
 
 /* No allocator rides the _0040 create: the host list is created against
  * the device's scratch allocator for its type and closed at once, and the
@@ -356,7 +292,7 @@ t12DestroyCommandList(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDLIST hList)
     t12ListScratchRelease(l);
 }
 
-/* ---------- list table (D3D12DDI_COMMAND_LIST_FUNCS_3D_0022) ---------- */
+/* ---------- list table (D3D12DDI_COMMAND_LIST_FUNCS_3D_0074) ---------- */
 
 VOID APIENTRY
 t12CloseCommandList(D3D12DDI_HCOMMANDLIST hList)
@@ -376,20 +312,6 @@ t12CloseCommandList(D3D12DDI_HCOMMANDLIST hList)
     TR_LOG_HOT("12.CloseCommandList -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr))
         t12ListError(l, "CloseCommandList", hr);
-}
-
-VOID APIENTRY
-t12ResetCommandList(D3D12DDI_HCOMMANDLIST hList,
-                    const D3D12DDIARG_RESETCOMMANDLIST *pArgs)
-{
-    PTRITON12_LIST l = (PTRITON12_LIST)hList.pDrvPrivate;
-    PTRITON12_ALLOCATOR a =
-        (PTRITON12_ALLOCATOR)pArgs->hDrvCommandAllocator.pDrvPrivate;
-    t12ListScratchRewind(l);
-    HRESULT hr = ID3D12GraphicsCommandList10_Reset(l->pList, a->pAlloc, NULL);
-    TR_LOG_HOT("12.ResetCommandList -> 0x%08lx", (unsigned long)hr);
-    if (FAILED(hr))
-        t12ListError(l, "ResetCommandList", hr);
 }
 
 /* ID3D12GraphicsCommandList1::AtomicCopyBufferUINT{,64} arrive here, with

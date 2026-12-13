@@ -24,14 +24,6 @@ TRITON = re.compile(r"(triton|t12)", re.I)
 # and its device cores' callbacks are its business, not the libraries'.
 SEAMS = {"triton_log_raw"}
 
-# The fills of the 0022 tables, which the translation still makes whole,
-# name these entry points of the winsys; they go with the 0022 interface.
-SEAMS_0022 = {"t12CalcPrivateCommandQueueSize",
-              "t12CalcPrivateHeapAndResourceSizes",
-              "t12CalcPrivateOpenedHeapAndResourceSizes",
-              "t12CreateCommandQueue", "t12CreateHeapAndResource",
-              "t12OpenHeapAndResource", "t12Present"}
-
 
 def name_of(raw):
     """The C name of a symbol: x86 decoration and a C++ mangling's name."""
@@ -57,10 +49,10 @@ def main():
     left = sorted(undefined - defined)
     bad = [s for s in left if NEPTUNE.search(s)]
     ours = [s for s in left if TRITON.match(s) and s not in bad]
-    extra = [s for s in ours if s not in SEAMS | SEAMS_0022]
+    extra = [s for s in ours if s not in SEAMS]
     for s in ours:
         print("triton-generic: left to the winsys: " + s +
-              ("" if s in SEAMS | SEAMS_0022 else "  <- not a seam"))
+              ("" if s in SEAMS else "  <- not a seam"))
     for s in bad:
         print("triton-generic: the Neptune client's, unresolved: " + s)
     print("triton-generic: %d symbols unresolved, %d of them Triton's (%d not a "

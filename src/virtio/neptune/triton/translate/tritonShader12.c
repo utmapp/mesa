@@ -190,10 +190,11 @@ t12AddDxilInputSigPart(PTRITON12_SHADER s)
 
 VOID APIENTRY
 t12CreateVertexShader(D3D12DDI_HDEVICE hDevice,
-                      const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
+                      const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                       D3D12DDI_HSHADER hShader)
 {
-    t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "vs", 0);
+    t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs),
+                          hShader, "vs", 0);
     PTRITON12_SHADER s = (PTRITON12_SHADER)hShader.pDrvPrivate;
     if (!s || !s->IsDxil)
         return;

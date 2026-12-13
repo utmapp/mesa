@@ -100,8 +100,6 @@ t12KmCreateHwQueueOn(void *data, uintptr_t owner, D3DDDICB_CREATEHWQUEUE *pCreat
     PTRITON12_DEVICE p = (PTRITON12_DEVICE)data;
     D3D12DDI_HRTCOMMANDQUEUE hQueue;
     hQueue.handle = (HANDLE)owner;
-    if (!p->core.pUMCallbacks50)
-        return E_NOTIMPL;
     return p->core.pUMCallbacks50->pfnCreateHwQueueCb(hQueue, pCreate);
 }
 
@@ -187,7 +185,8 @@ static const struct triton_required_callback kTriton12UMCallbacks[] = {
 };
 #undef UM
 
-/* A command queue is a hardware queue from DDI 0050 on (tritonQueueKm12.c). */
+/* A command queue is a hardware queue (tritonQueueKm12.c), made with the
+ * callback DDI 0050 adds. */
 static const struct triton_required_callback kTriton12UMCallbacks50[] = {
     TRITON_REQUIRED_CALLBACK(D3D12DDI_CORELAYER_DEVICECALLBACKS_0050,
                              pfnCreateHwQueueCb),
@@ -196,7 +195,6 @@ static const struct triton_required_callback kTriton12UMCallbacks50[] = {
 static BOOL
 triton12CheckCallbacks(const D3D12DDIARG_CREATEDEVICE_0003 *pArgs)
 {
-    const BOOL r5 = pArgs->Interface >= D3D12DDI_INTERFACE_VERSION_R5;
     const struct {
         const char *name;
         const void *table;
@@ -208,7 +206,7 @@ triton12CheckCallbacks(const D3D12DDIARG_CREATEDEVICE_0003 *pArgs)
         { "UMCallbacks", pArgs->p12UMCallbacks_0022,
           kTriton12UMCallbacks, ARRAYSIZE(kTriton12UMCallbacks) },
         { "UMCallbacks", pArgs->p12UMCallbacks_0050,
-          kTriton12UMCallbacks50, r5 ? ARRAYSIZE(kTriton12UMCallbacks50) : 0 },
+          kTriton12UMCallbacks50, ARRAYSIZE(kTriton12UMCallbacks50) },
     };
     for (size_t i = 0; i < ARRAYSIZE(tables); i++) {
         const char *missing = tables[i].table
@@ -251,8 +249,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
                  pAdapter->pAdapterCallbacks, &p->km.KTCallbacks);
     p->core.pUMCallbacks = pArgs->p12UMCallbacks_0022;
     p->core.pfnSettle = triton12SettleUngated;
-    if (pArgs->Interface >= D3D12DDI_INTERFACE_VERSION_R5)
-        p->core.pUMCallbacks50 = pArgs->p12UMCallbacks_0050;
+    p->core.pUMCallbacks50 = pArgs->p12UMCallbacks_0050;
     p->km.Km.Runtime.hooks = (struct wddm_d3dddi_hooks){
         .data                   = p,
         .allocate               = t12KmAllocate,
@@ -600,7 +597,7 @@ triton12GetCaps(D3D12DDI_HADAPTER hAdapter, const D3D12DDIARG_GETCAPS *pArgs)
         ZeroMemory(pArgs->pData, pArgs->DataSize);
         /* The runtime answers D3D12_FEATURE_COMMAND_QUEUE_PRIORITY for
          * GLOBAL_REALTIME from this mask; the host queue takes the
-         * priority at create (t12CreateCommandQueue0023). */
+         * priority at create (t12CreateCommandQueue0050). */
         if (pArgs->DataSize >= sizeof(D3D12DDICAPS_UMD_BASED_COMMAND_QUEUE_PRIORITY_DATA_0023)) {
             D3D12DDICAPS_UMD_BASED_COMMAND_QUEUE_PRIORITY_DATA_0023 *o =
                 (D3D12DDICAPS_UMD_BASED_COMMAND_QUEUE_PRIORITY_DATA_0023 *)pArgs->pData;
@@ -658,11 +655,9 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
      * implemented, a stub with the slot's prototype, so that an entry the
      * runtime reaches is a named log line and not a jump through garbage.
      *
-     * Two interface versions are offered (triton12GetSupportedVersions),
-     * and with them two revisions of the device and the command list
-     * tables: 0022 to a host without DXIL, the newest otherwise.  The size
-     * the runtime gives says which; a table too small for either is left
-     * zeroed. */
+     * One interface version is offered (triton12GetSupportedVersions), and
+     * with it one revision of the device and the command list tables; a
+     * table too small for it is left zeroed. */
     memset(pTable, 0, tableSize);
 
     switch ((int)tableType) {
@@ -673,24 +668,15 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
             triton12FillDeviceFuncs0080((D3D12DDI_DEVICE_FUNCS_CORE_0080 *)pTable);
             triton12FillDeviceFuncs0080Winsys((D3D12DDI_DEVICE_FUNCS_CORE_0080 *)pTable);
         }
-        else if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0022))
-        {
-            triton12FillDeviceFuncs0022((D3D12DDI_DEVICE_FUNCS_CORE_0022 *)pTable);
-            triton12FillDeviceFuncs0022Winsys((D3D12DDI_DEVICE_FUNCS_CORE_0022 *)pTable);
-        }
         break;
     case D3D12DDI_TABLE_TYPE_COMMAND_LIST_3D: {
         PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
-        if (tableSize < sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022))
+        if (tableSize < sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074))
             break;
         if (pAdapter && tableNum < 2)
             pAdapter->hRTTableCmdList[tableNum] = hRTTable;
-        if (tableSize >= sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074)) {
-            triton12FillListFuncs0074((D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
-            triton12FillListFuncs0074Winsys((D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
-        } else {
-            triton12FillListFuncs0022((D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *)pTable);
-        }
+        triton12FillListFuncs0074((D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
+        triton12FillListFuncs0074Winsys((D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
         break;
     }
     case D3D12DDI_TABLE_TYPE_COMMAND_QUEUE_3D:

@@ -495,7 +495,9 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src,
     }
 }
 
-VOID APIENTRY
+/* The present, with the handles in the _0003 out struct; the entry point of
+ * the table is t12Present0051 below. */
+static VOID
 t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
            const D3D12DDIARG_PRESENT_0001 *pArgs, D3D12DDI_PRESENT_0003 *pOut)
 {

@@ -27,36 +27,35 @@
 
 /* ---------- shaders ---------- */
 
-
 VOID APIENTRY
 t12CreatePixelShader(D3D12DDI_HDEVICE hDevice,
-                     const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
+                     const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                      D3D12DDI_HSHADER hShader)
-{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "ps", 0); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs), hShader, "ps", 0); }
 
 VOID APIENTRY
 t12CreateGeometryShader(D3D12DDI_HDEVICE hDevice,
-                        const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
+                        const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                         D3D12DDI_HSHADER hShader)
-{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "gs", 0); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs), hShader, "gs", 0); }
 
 VOID APIENTRY
 t12CreateComputeShader(D3D12DDI_HDEVICE hDevice,
-                       const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
+                       const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                        D3D12DDI_HSHADER hShader)
-{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "cs", 0); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs), hShader, "cs", 0); }
 
 VOID APIENTRY
 t12CreateHullShader(D3D12DDI_HDEVICE hDevice,
-                    const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
+                    const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                     D3D12DDI_HSHADER hShader)
-{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "hs", 1); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs), hShader, "hs", 1); }
 
 VOID APIENTRY
 t12CreateDomainShader(D3D12DDI_HDEVICE hDevice,
-                      const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
+                      const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                       D3D12DDI_HSHADER hShader)
-{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, pArgs, hShader, "ds", 1); }
+{ t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs), hShader, "ds", 1); }
 
 
 /* ---------- fixed-function state objects (desc stores) ---------- */
@@ -101,21 +100,6 @@ t12CreateBlendState(D3D12DDI_HDEVICE hDevice,
 VOID APIENTRY
 t12DestroyBlendState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HBLENDSTATE h)
 { (void)hDevice; (void)h; }
-
-
-VOID APIENTRY
-t12CreateDepthStencilState(D3D12DDI_HDEVICE hDevice,
-                           const D3D12DDI_DEPTH_STENCIL_DESC_0010 *pDesc,
-                           D3D12DDI_HDEPTHSTENCILSTATE hState)
-{
-    TRITON12_DS *s = (TRITON12_DS *)hState.pDrvPrivate;
-    (void)hDevice;
-    if (!s)
-        return;
-    memset(s, 0, sizeof(*s));
-    if (pDesc)
-        upconvert_DEPTH_STENCIL_DESC_0025(pDesc, &s->d);
-}
 
 
 VOID APIENTRY
@@ -405,8 +389,8 @@ t12CreateStreamPipelineState(TRITON12_DEVICE_CORE *p,
 }
 
 
-/* pArgs75 names the mesh/amplification stages when the runtime asked
- * through the _0075 slot; NULL from the _0022 table. */
+/* pArgs75: the _0075 arguments pArgs begins, which name the mesh and
+ * amplification stages. */
 HRESULT
 t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
                            const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *pArgs,
@@ -582,16 +566,6 @@ t12CreatePipelineStateImpl(D3D12DDI_HDEVICE hDevice,
     return hr;
 }
 
-HRESULT APIENTRY
-t12CreatePipelineState(D3D12DDI_HDEVICE hDevice,
-                       const D3D12DDIARG_CREATE_PIPELINE_STATE_0010 *pArgs,
-                       D3D12DDI_HPIPELINESTATE hPipelineState,
-                       D3D12DDI_HRTPIPELINESTATE hRTPipelineState)
-{
-    return t12CreatePipelineStateImpl(hDevice, pArgs, NULL, hPipelineState,
-                                      hRTPipelineState);
-}
-
 VOID APIENTRY
 t12DestroyPipelineState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINESTATE h)
 {
@@ -603,17 +577,14 @@ t12DestroyPipelineState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HPIPELINESTATE h)
     }
 }
 
-/* _0026 keeps _0010's hRootSignature / pShaderCode / IOSignatures prefix
- * (the union gains a Mesh member), so the common store reads it as-is.
- * Mesh stages are DXIL-only, which the host takes verbatim; no
- * signature rebuild is involved. */
+/* Mesh stages are DXIL-only, which the host takes verbatim; no signature
+ * rebuild is involved. */
 VOID APIENTRY
 t12CreateMeshShader(D3D12DDI_HDEVICE hDevice,
                     const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                     D3D12DDI_HSHADER hShader)
 {
-    t12CreateShaderCommon(&triton12Core(hDevice)->Wa,
-                          (const D3D12DDIARG_CREATE_SHADER_0010 *)pArgs,
+    t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs),
                           hShader, "ms", 0);
 }
 
@@ -622,8 +593,7 @@ t12CreateAmplificationShader(D3D12DDI_HDEVICE hDevice,
                              const D3D12DDIARG_CREATE_SHADER_0026 *pArgs,
                              D3D12DDI_HSHADER hShader)
 {
-    t12CreateShaderCommon(&triton12Core(hDevice)->Wa,
-                          (const D3D12DDIARG_CREATE_SHADER_0010 *)pArgs,
+    t12CreateShaderCommon(&triton12Core(hDevice)->Wa, T12_SHADER_0010(pArgs),
                           hShader, "as", 0);
 }
 
@@ -671,18 +641,6 @@ t12CreateGsWithSoCommon(D3D12DDI_HDEVICE hDevice,
     s->SoRasterizedStream = RasterizedStream;
     s->HasSo = TRUE;
 }
-
-
-VOID APIENTRY
-t12CreateGsWithSo(D3D12DDI_HDEVICE hDevice,
-                  const D3D12DDIARG_CREATE_GEOMETRY_SHADER_WITH_STREAM_OUTPUT_0010 *pArgs,
-                  D3D12DDI_HSHADER hShader)
-{
-    t12CreateGsWithSoCommon(hDevice, &pArgs->CreateShader, pArgs->pOutputStreamDecl,
-                            pArgs->NumEntries, pArgs->BufferStridesInBytes,
-                            pArgs->NumStrides, pArgs->RasterizedStream, hShader);
-}
-
 
 
 /* Pipeline libraries.  The runtime keeps a library's pipeline descriptions

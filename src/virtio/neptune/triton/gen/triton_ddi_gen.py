@@ -1307,10 +1307,7 @@ FUNCS12 += [
       ("call", "t12CheckResourceAllocationInfo(hDevice, Res, Flags, AlignmentRestriction,\n"
                "                                   VisibleNodeMask, pInfo)")]),
     # 0075 adds the mesh and amplification shaders, which the creation reads
-    # from the later structure when it is given one.
-    ("CalcPrivatePipelineStateSize0075", ["hDevice", "pArgs"],
-     [("prefix", "D3D12DDIARG_CREATE_PIPELINE_STATE_0010", "pArgs", "Args"),
-      ("return", "t12CalcPrivatePipelineStateSize(hDevice, Args)")]),
+    # from the later structure.
     ("CreatePipelineState0075", ["hDevice", "pArgs", "hPipelineState", "hRTPipelineState"],
      [("prefix", "D3D12DDIARG_CREATE_PIPELINE_STATE_0010", "pArgs", "Args"),
       ("return", "t12CreatePipelineStateImpl(hDevice, Args, pArgs, hPipelineState,\n"
@@ -1383,19 +1380,15 @@ FUNCS12 += [
 
     size_of("CalcPrivateShaderSize", "TRITON12_SHADER"),
     size_of("CalcPrivateMeshShaderSize", "TRITON12_SHADER"),
-    size_of("CalcPrivateGsWithSoSize", "TRITON12_SHADER"),
     size_of("CalcPrivateGsWithSoSize0026", "TRITON12_SHADER"),
     size_of("CalcPrivateElementLayoutSize", "TRITON12_ELAYOUT"),
     size_of("CalcPrivateBlendStateSize", "TRITON12_BLEND"),
-    size_of("CalcPrivateDepthStencilStateSize", "TRITON12_DS"),
     size_of("CalcPrivateDepthStencilStateSize0025", "TRITON12_DS"),
     size_of("CalcPrivateRasterizerStateSize", "TRITON12_RASTER"),
     size_of("CalcPrivateRootSignatureSize", "TRITON12_ROOTSIG"),
-    size_of("CalcPrivatePipelineStateSize", "TRITON12_PSO"),
-    size_of("CalcPrivateCommandAllocatorSize", "TRITON12_ALLOCATOR"),
+    size_of("CalcPrivatePipelineStateSize0075", "TRITON12_PSO"),
     size_of("CalcPrivateCommandPoolSize", "TRITON12_POOL"),
     size_of("CalcPrivateCommandRecorderSize", "TRITON12_RECORDER"),
-    size_of("CalcPrivateCommandListSize", "TRITON12_LIST"),
     size_of("CalcPrivateCommandListSize0040", "TRITON12_LIST"),
     size_of("CalcPrivateQueryHeapSize", "TRITON12_QUERYHEAP"),
     ("CreateQueryHeap", ["hDevice", "pArgs", "hQueryHeap"],
@@ -1436,13 +1429,6 @@ FUNCS12 += [
     ("DestroyFence", ["hDevice", "hFence"],
      [("unused", "hDevice"), ("unused", "hFence")]),
 ]
-
-# A depth stencil state of the 0022 table has no depth bounds test.
-UPCONVERTS12 = {
-    "DEPTH_STENCIL_DESC_0025": ("D3D12DDI_DEPTH_STENCIL_DESC_0010",
-                                "D3D12DDI_DEPTH_STENCIL_DESC_0025",
-                                {"DepthBoundsTestEnable": "FALSE"}),
-}
 
 for kind in ("Compute", "Graphics"):
     FUNCS12.append((
@@ -1497,25 +1483,17 @@ SLOTS.update({
     "CalcPrivateRasterizerStateSize_WDDM2_0": (None, "pfnCalcPrivateRasterizerStateSize"),
     "CreateRasterizerState_WDDM2_0": (None, "pfnCreateRasterizerState"),
 })
-OLD12 = "D3D12DDI_DEVICE_FUNCS_CORE_0022"
 SLOTS12.update({
-    "CalcPrivateShaderSize": (OLD12, "pfnCalcPrivateShaderSize"),
+    "CalcPrivateShaderSize": (TABLE12_DEVICE, "pfnCalcPrivateShaderSize"),
     "CalcPrivateMeshShaderSize": (TABLE12_DEVICE, "pfnCalcPrivateMeshShaderSize"),
-    "CalcPrivateGsWithSoSize": (OLD12, "pfnCalcPrivateGeometryShaderWithStreamOutput"),
     "CalcPrivateGsWithSoSize0026": (TABLE12_DEVICE,
                                     "pfnCalcPrivateGeometryShaderWithStreamOutput"),
     "CalcPrivateElementLayoutSize": (TABLE12_DEVICE, "pfnCalcPrivateElementLayoutSize"),
     "CalcPrivateBlendStateSize": (TABLE12_DEVICE, "pfnCalcPrivateBlendStateSize"),
-    "CalcPrivateDepthStencilStateSize": (OLD12, "pfnCalcPrivateDepthStencilStateSize"),
     "CalcPrivateDepthStencilStateSize0025": (TABLE12_DEVICE,
                                              "pfnCalcPrivateDepthStencilStateSize"),
     "CalcPrivateRasterizerStateSize": (TABLE12_DEVICE, "pfnCalcPrivateRasterizerStateSize"),
     "CalcPrivateRootSignatureSize": (TABLE12_DEVICE, "pfnCalcPrivateRootSignatureSize"),
-    "CalcPrivatePipelineStateSize": (OLD12, "pfnCalcPrivatePipelineStateSize"),
-    "CalcPrivateCommandAllocatorSize": ("D3D12DDI_DEVICE_FUNCS_CORE_0022",
-                                        "pfnCalcPrivateCommandAllocatorSize"),
-    "CalcPrivateCommandListSize": ("D3D12DDI_DEVICE_FUNCS_CORE_0022",
-                                   "pfnCalcPrivateCommandListSize"),
     "CalcPrivateCommandListSize0040": (TABLE12_DEVICE, "pfnCalcPrivateCommandListSize"),
     "CalcPrivateCommandPoolSize": (TABLE12_DEVICE, "pfnCalcPrivateCommandPoolSize"),
     "CalcPrivateCommandRecorderSize": (TABLE12_DEVICE, "pfnCalcPrivateCommandRecorderSize"),
@@ -1634,11 +1612,10 @@ STUBBED = {
 }
 LEFT_NULL = {}
 
-# The D3D12 tables, at the two interface versions the driver offers (0022 to
-# a host without DXIL, the newest otherwise), and the DXGI table the D3D12
-# runtime also asks for.
-TABLES12 = ["D3D12DDI_DEVICE_FUNCS_CORE_0022", "D3D12DDI_DEVICE_FUNCS_CORE_0080",
-            "D3D12DDI_COMMAND_LIST_FUNCS_3D_0022", "D3D12DDI_COMMAND_LIST_FUNCS_3D_0074",
+# The D3D12 tables, at the one interface version the driver offers
+# (triton12GetSupportedVersions), and the DXGI table the D3D12 runtime also
+# asks for.
+TABLES12 = ["D3D12DDI_DEVICE_FUNCS_CORE_0080", "D3D12DDI_COMMAND_LIST_FUNCS_3D_0074",
             "D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001",
             "D3D12DDI_EXTENDED_FEATURES_FUNCS_0021"]
 TABLE12_DXGI = "DXGI1_6_1_DDI_BASE_FUNCTIONS"
@@ -1651,10 +1628,9 @@ STUBBED12 = {
 
 # ---------------------------------------------------------------------------
 # The entry points written by hand, by the slot each goes in.  HAND is the
-# D3D10/11 device table; the D3D12 ones are the newest revision of each table
-# and, for the 0022 revision a host without DXIL is offered, what differs
-# from it (None: 0022 has no such slot).  The generated entry points of the
-# D3D12 command list are in these too, under the names they are generated
+# D3D10/11 device table; the D3D12 ones are the revision of each table the
+# driver offers.  The generated entry points of the D3D12 command list are
+# in these too, under the names they are generated
 # with.  Their prototypes are not written anywhere by hand: tritonDdiGen*.h
 # declares each from the type of its slot, so one which does not match its
 # slot does not compile.
@@ -1885,28 +1861,6 @@ HAND12_DEVICE = {
     "pfnImplicitShaderCacheControl": "t12ImplicitShaderCacheControl",
 }
 
-HAND12_DEVICE_0022 = {
-    "pfnCalcPrivateDepthStencilStateSize": "t12CalcPrivateDepthStencilStateSize",
-    "pfnCreateDepthStencilState": "t12CreateDepthStencilState",
-    "pfnCalcPrivateGeometryShaderWithStreamOutput": "t12CalcPrivateGsWithSoSize",
-    "pfnCreateGeometryShaderWithStreamOutput": "t12CreateGsWithSo",
-    "pfnCalcPrivateCommandQueueSize": "t12CalcPrivateCommandQueueSize",
-    "pfnCreateCommandQueue": "t12CreateCommandQueue",
-    "pfnCalcPrivateCommandAllocatorSize": "t12CalcPrivateCommandAllocatorSize",
-    "pfnCreateCommandAllocator": "t12CreateCommandAllocator",
-    "pfnDestroyCommandAllocator": "t12DestroyCommandAllocator",
-    "pfnResetCommandAllocator": "t12ResetCommandAllocator",
-    "pfnCalcPrivatePipelineStateSize": "t12CalcPrivatePipelineStateSize",
-    "pfnCreatePipelineState": "t12CreatePipelineState",
-    "pfnCalcPrivateCommandListSize": "t12CalcPrivateCommandListSize",
-    "pfnCreateCommandList": "t12CreateCommandList",
-    "pfnCalcPrivateHeapAndResourceSizes": "t12CalcPrivateHeapAndResourceSizes",
-    "pfnCreateHeapAndResource": "t12CreateHeapAndResource",
-    "pfnCalcPrivateOpenedHeapAndResourceSizes": "t12CalcPrivateOpenedHeapAndResourceSizes",
-    "pfnOpenHeapAndResource": "t12OpenHeapAndResource",
-    "pfnCheckResourceAllocationInfo": "t12CheckResourceAllocationInfo",
-}
-
 HAND12_LIST = {
     "pfnCloseCommandList": "t12CloseCommandList",
     "pfnResetCommandList": "t12ResetCommandList0040",
@@ -1977,11 +1931,6 @@ HAND12_LIST = {
     "pfnDispatchMesh": "t12DispatchMesh",
 }
 
-HAND12_LIST_0022 = {
-    "pfnResetCommandList": "t12ResetCommandList",
-    "pfnPresent": "t12Present",
-}
-
 HAND12_QUEUE = {
     "pfnExecuteCommandLists": "t12ExecuteCommandLists",
     "pfnUpdateTileMappings": "t12UpdateTileMappings",
@@ -2008,12 +1957,6 @@ def tables_of(ddi):
                 raise SystemExit("triton_ddi_gen: %s has no slot %s" % (table, slot))
         return dict(entries)
 
-    def older(table, newest, changes):
-        slots = {s for s, _ in ddi["tables"][table]}
-        entries = {s: v for s, v in newest.items() if s in slots}
-        entries.update(changes)
-        return present(table, {s: v for s, v in entries.items() if v})
-
     gen11 = {}
     for name, _, _ in FUNCS:
         table, slot = SLOTS.get(name, (None, "pfn" + name))
@@ -2026,12 +1969,8 @@ def tables_of(ddi):
         d3d11.append((table, "tritonFill" + table[3:].replace("DDI_DEVICEFUNCS", "") +
                       "DeviceFuncs", entries))
     d3d12 = [
-        ("D3D12DDI_DEVICE_FUNCS_CORE_0022", "triton12FillDeviceFuncs0022",
-         older("D3D12DDI_DEVICE_FUNCS_CORE_0022", HAND12_DEVICE, HAND12_DEVICE_0022)),
         ("D3D12DDI_DEVICE_FUNCS_CORE_0080", "triton12FillDeviceFuncs0080",
          present("D3D12DDI_DEVICE_FUNCS_CORE_0080", HAND12_DEVICE)),
-        ("D3D12DDI_COMMAND_LIST_FUNCS_3D_0022", "triton12FillListFuncs0022",
-         older("D3D12DDI_COMMAND_LIST_FUNCS_3D_0022", HAND12_LIST, HAND12_LIST_0022)),
         ("D3D12DDI_COMMAND_LIST_FUNCS_3D_0074", "triton12FillListFuncs0074",
          present("D3D12DDI_COMMAND_LIST_FUNCS_3D_0074", HAND12_LIST)),
         ("D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001", "triton12FillQueueFuncs",
@@ -2467,38 +2406,6 @@ def gen_descs(ddi, enums, descs, flag_pairs=None):
     return out
 
 
-def gen_upconverts(ddi, ups):
-    """An older revision of a DDI structure to a later one: the members they
-    share copied, those the later one adds given what the table says."""
-    out = []
-    for suffix, (old, new, added) in ups.items():
-        have = {name: (typ, n) for name, typ, n in ddi["structs"][old]}
-        body = []
-        for name, typ, n in ddi["structs"][new]:
-            if name in have:
-                if have[name] != (typ, n):
-                    raise SystemExit("triton_ddi_gen: %s.%s changed type since %s"
-                                     % (new, name, old))
-                if n:
-                    body.append("    memcpy(out->%s, in->%s, sizeof(out->%s));"
-                                % (name, name, name))
-                else:
-                    body.append("    out->%s = in->%s;" % (name, name))
-            elif name in added:
-                body.append("    out->%s = %s;" % (name, added[name]))
-            else:
-                raise SystemExit("triton_ddi_gen: %s.%s is not in %s and has no value"
-                                 % (new, name, old))
-        for name in list(have) + list(added):
-            if (name in have) == (name in added) or \
-                    name not in {f for f, _, _ in ddi["structs"][new]}:
-                raise SystemExit("triton_ddi_gen: %s: %s of %s is not accounted for"
-                                 % (suffix, name, old))
-        out.append("static inline void\nupconvert_%s(const %s *in, %s *out)\n{\n%s\n}\n"
-                   % (suffix, old, new, "\n".join(body)))
-    return out
-
-
 def flat_fields(ddi, struct):
     """A structure's members by name, those of its anonymous unions with them."""
     out = {}
@@ -2666,7 +2573,6 @@ def gen_convert(ddi, sfx, structs):
             raise SystemExit("triton_ddi_gen: %s and %s do not have the same members" % (a, b))
         out.append("C_ASSERT(sizeof(%s) == sizeof(%s));" % (a, b))
     out.append("")
-    out += gen_upconverts(ddi, UPCONVERTS12 if sfx else {})
     typed_pairs = {how["types"]: sfx_ for sfx_, (_, _, how) in flag_sets.items()
                    if "types" in how}
     typed_pairs.update({(tin, tout): sfx_ for sfx_, (tin, tout, _, _, _) in maps.items()
