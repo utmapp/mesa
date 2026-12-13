@@ -8,7 +8,8 @@ between them, from `dumpbin /symbols`: fails when one is the Neptune
 client's (npt_*, triton_npt_*, a name with neptune in it), and when one of
 Triton's own (triton*, t12*) is not a seam of SEAMS -- what any winsys
 linking the two provides, and nothing else of the driver.  The rest are
-the C runtime's, Windows' and dxbc-spirv's.
+the C runtime's, Windows' and dxbc-spirv's.  The stub-winsys test
+(triton-stub-winsys) links the two against SEAMS alone.
 """
 
 import re

@@ -183,6 +183,24 @@ if with_tests
     ),
     suite : ['neptune'],
   )
+  # The two libraries linked whole against a winsys of their seams alone
+  # (gen/check_symbols.py SEAMS): an object of either which needed more of
+  # the driver would not link.  It also asks them what a winsys would: the
+  # caps with and without the Neptune hosts' workaround keys, a family's
+  # multisample answers, a create's description and an open's fields.
+  test(
+    'triton-stub-winsys',
+    executable(
+      'triton_stub_winsys',
+      [files('translate/tests/tritonStubWinsys.c'), triton_gen_headers],
+      include_directories : triton_layer_incs,
+      c_args : triton_layer_args,
+      link_whole : [libtriton_translate, libtriton_workaround],
+      dependencies : dep_dxbc_spv_bytecode,
+      link_args : ['dxguid.lib', '/FORCE:MULTIPLE', '/IGNORE:4006'],
+    ),
+    suite : ['neptune'],
+  )
 endif
 
 # What the two upper layers include, followed from their sources and their
