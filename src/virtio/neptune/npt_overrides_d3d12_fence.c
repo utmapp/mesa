@@ -306,19 +306,6 @@ dev12_CreateFence_override(void *self, UINT64 InitialValue,
 }
 
 /* For the D3D12 DDI (npt_driver.h). */
-BOOL
-npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
-                       bool (*submit)(void *data, uint32_t ring_idx,
-                                      const void *cmd, size_t size),
-                       void *data)
-{
-   struct npt_device *dev = npt_com_self_device(fence_wrapper);
-   if (!dev)
-      return 0;
-   return npt_event_gate_arm(dev, gate_ring, npt_com_self_id(fence_wrapper),
-                             value, submit, data);
-}
-
 UINT
 npt_d3d12_reserve_gate_rings(void *device_wrapper)
 {

@@ -38,7 +38,6 @@
 #include "virtio/wddm/wddm_virtgpu.h"
 #include "npt_wddm.h"
 #include "util/u_atomic.h"
-#include "npt_wddm_node.h"
 
 #define NPT_VIRTGPU_PCI_VENDOR_ID 0x1af4
 #define NPT_VIRTGPU_PCI_DEVICE_ID 0x1050

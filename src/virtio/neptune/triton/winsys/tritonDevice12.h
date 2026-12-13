@@ -46,9 +46,8 @@ typedef struct TRITON12_ADAPTER
     volatile LONG           HostHasList10;
 } TRITON12_ADAPTER, *PTRITON12_ADAPTER;
 
-/* Command queues per device tracked for cross-queue ordering.  The cap only
- * bounds the registry walk; overflow degrades to "not ordered against the
- * extras", never to incorrect behaviour. */
+/* Queues a settle waits for at a time (triton12SettleUngated): more are
+ * waited for in more rounds. */
 #define TRITON12_MAX_QUEUES 16
 /* At most this many of the device's event rings are its gate rings. */
 #define TRITON12_MAX_GATE_RINGS 32
@@ -57,9 +56,6 @@ typedef struct TRITON12_ADAPTER
 typedef struct TRITON12_DEVICE_KM {
     PTRITON12_ADAPTER            pAdapter;
     D3DDDI_DEVICECALLBACKS       KTCallbacks;
-    /* Rings set aside for hardware-queue submissions: 0 not asked yet,
-     * 1 yes, -1 the host has none to spare (t12HwQueueEnabled). */
-    int                          HwQueueRings;
     /* The host queue which lets the batches of every command queue start,
      * one after the other has ended (npt_d3d12_queue_gate_submit).  Made
      * with the first texture made for simultaneous access, under QueueLock
@@ -88,25 +84,13 @@ typedef struct TRITON12_DEVICE_KM {
      * runtime's kernel device (tritonKm.h); its lock is QueueLock. */
     TRITON_KM                    Km;
 
-    /* ---- cross-queue submission ordering (see t12OrderAgainstSiblings) ----
-     *
-     * Registry of this device's command queues.  Needed because the app's
-     * cross-queue GPU waits never reach the host: the D3D12 runtime services
-     * fences through dxgkrnl monitored-fence packets and never calls
-     * pfnWaitForFence, while t12ExecuteCommandLists forwards the real work to
-     * the host over the ring in user mode.  dxgkrnl parks only the kernel
-     * packets, so the host sees two independent Vulkan queues with no
-     * ordering at all.
-     *
-     * Guarded by QueueLock, which is only ever taken around the (tiny)
-     * registry walk -- never while calling into the inner device. */
+    /* The device's queues and their gate rings.  QueueLock is only ever
+     * taken around a short walk or count -- never while calling into the
+     * inner device. */
     CRITICAL_SECTION             QueueLock;
     BOOL                         QueueLockInit;
-    struct TRITON12_QUEUE       *Queues[TRITON12_MAX_QUEUES];
-    UINT                         QueueCount;
-    /* Every queue with a drain fence, in the registry or past its end,
-     * linked through TRITON12_QUEUE_KM.pNextQueue under QueueLock: the
-     * queues triton12SettleUngated waits for. */
+    /* Every queue of the device, linked through TRITON12_QUEUE_KM.pNextQueue
+     * under QueueLock: the queues triton12SettleUngated waits for. */
     struct TRITON12_QUEUE       *pAllQueues;
     /* The last TRITON12_QUEUE_KM.Serial given, under QueueLock. */
     UINT64                       LastQueueSerial;
@@ -218,27 +202,26 @@ _Static_assert(offsetof(TRITON12_RESOURCE, core) == 0, "core first");
 typedef struct TRITON12_QUEUE_CORE {
     ID3D12CommandQueue          *pQueue;
     PTRITON12_DEVICE             pDev;
-    /* Per-queue kernel context (pfnCreateContextVirtualCb): the runtime
-     * binds it to hRTCommandQueue and performs its kernel-side fence
-     * signals/waits against it -- without one, Queue::Signal throws
-     * STATUS_INVALID_PARAMETER. */
+    /* Per-queue kernel context (pfnCreateContextVirtualCb, on the hardware
+     * node): the runtime binds it to hRTCommandQueue and performs its
+     * kernel-side fence signals/waits against it -- without one,
+     * Queue::Signal throws STATUS_INVALID_PARAMETER. */
     D3D12DDI_HRTCOMMANDQUEUE     hRTCommandQueue;
 } TRITON12_QUEUE_CORE;
 
 /* TRITON12_QUEUE: the kernel side. */
 typedef struct TRITON12_QUEUE_KM {
     HANDLE                       hKMContext;
-    /* With a runtime of DDI 0050 or later, hKMContext is a context of the
-     * scheduler's hardware node and HwQueue its hardware queue: the fence
-     * packets and presents of the runtime go through it, and so does each
-     * ExecuteCommandLists, as one submission (t12HwQueueSubmit).  The host
-     * queue waits for StartValue on pStartFence ahead of the lists and the
-     * submission's payload signals it, so the lists start when the scheduler
-     * says so; the submission completes when the drain fence has the value
-     * signalled behind them.  SubmitLock keeps what goes on the wire and
-     * what goes to the scheduler in one order.  Without HasHwQueue the gate
-     * below does the completion half on a queue of its own and nothing does
-     * the start half. */
+    /* hKMContext is a context of the scheduler's hardware node and HwQueue
+     * its hardware queue: the fence packets and presents of the runtime go
+     * through it, and so does each ExecuteCommandLists, as one submission
+     * (t12HwQueueSubmit).  The host queue waits for StartValue on
+     * pStartFence ahead of the lists and the submission's payload signals
+     * it, so the lists start when the scheduler says so; the submission
+     * completes when the drain fence has the value signalled behind them.
+     * SubmitLock keeps what goes on the wire and what goes to the scheduler
+     * in one order.  HasHwQueue: HwQueue was made (a queue whose create
+     * failed is torn down without one). */
     struct wddm_virtgpu_hw_queue HwQueue;
     BOOL                         HasHwQueue;
     /* The drain value the host was last waited for outside the scheduler
@@ -247,39 +230,18 @@ typedef struct TRITON12_QUEUE_KM {
     ID3D12Fence                 *pStartFence;
     UINT64                       StartValue;
     SRWLOCK                      SubmitLock;
-    /* Without HasHwQueue only.  Monitored-fence gate state: the runtime
-     * services app fences through dxgkrnl packets on hKMContext, which run
-     * when the context is not waiting.  Per ECL batch we Signal pDrainFence
-     * on the inner host queue, submit the GATE_WAIT to GateQueue (the
-     * payload of a submission the host answers when the GPU truly reached
-     * DrainValue; GateLock keeps the queue's submissions in order), and have
-     * hKMContext wait for that queue's progress fence -- making every fence
-     * the app observes GPU-true.  The gates of a queue complete in order, so
-     * each queue has a hardware queue of its own (and the context that one
-     * is on).  See tritonQueueKm12.c. */
-    struct wddm_exec_context_virtual            GateCtx;
-    struct wddm_virtgpu_hw_queue   GateQueue;
-    BOOL                         HasGateCtx;
-    BOOL                         HasGateQueue;
-    SRWLOCK                      GateLock;
-    /* The queue's gate ring + 1; 0: none, the queue is not gated. */
+    /* The queue's gate ring + 1, which its submissions carry their gate on;
+     * 0 only while the create has not given it one. */
     UINT                         GateRingPlus1;
     ID3D12Fence                 *pDrainFence;
     /* Guards DrainValue and the Signal that publishes it (t12DrainSignal). */
     SRWLOCK                      DrainLock;
     UINT64                       DrainValue;
     /* Highest drain value whose Signal is already encoded into the wire
-     * ring.  Cross-queue ordering must wait only on values a sibling has
-     * actually sent: a Wait on a value whose Signal is not yet in the
-     * ring is never resolved by the host's in-order submission. */
+     * ring.  A settle waits only on values the queue has actually sent: a
+     * wait on a value whose Signal is not yet in the ring is never resolved
+     * by the host's in-order submission. */
     UINT64                       DrainVisible;
-    /* Slot in pDev->Queues, and the highest drain value this queue has already
-     * ordered itself behind for each sibling slot.  Keeping the high-water
-     * mark stops us re-emitting a Wait for work we are already ordered after,
-     * which would otherwise add one wait per sibling per ECL for the whole
-     * run. */
-    UINT                         Slot;
-    UINT64                       XQueueSeen[TRITON12_MAX_QUEUES];
     /* The next of the device's queues (TRITON12_DEVICE_KM.pAllQueues), and
      * which queue this is among them: the runtime may give a new queue the
      * memory of a destroyed one. */
@@ -328,13 +290,13 @@ t12DrainSignal(PTRITON12_QUEUE q, UINT64 *pValue)
 
 /* Each object family installs its own slots into the tables the runtime
  * hands to pfnFillDDITable. */
-/* Park the queue's kernel context behind the GPU completion of everything
- * submitted to its host queue so far (see tritonQueueKm12.c).  FALSE when the
- * gate could not be submitted, which means the host or the kernel device is
- * gone: the caller loses the device.  A queue with nothing to gate it, or a
- * context the kernel would not park, runs its fences early and gets TRUE.
- * pPrimaries: the allocations of the surfaces the kernel can show which the
- * queue's work wrote since its last submission, named in this one. */
+/* A submission of the queue's hardware queue with no lists: what the runtime
+ * queues behind it runs once the host has run everything submitted to the
+ * host queue so far (see tritonQueueKm12.c).  FALSE when it could not be
+ * submitted, which means the host or the kernel device is gone: the caller
+ * loses the device.  pPrimaries: the allocations of the surfaces the kernel
+ * can show which the queue's work wrote since its last submission, named in
+ * this one. */
 BOOL triton12QueueGate(PTRITON12_QUEUE q, const D3DKMT_HANDLE *pPrimaries,
                        UINT cPrimaries);
 

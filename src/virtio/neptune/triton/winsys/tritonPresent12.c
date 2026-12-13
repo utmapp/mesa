@@ -330,8 +330,8 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
  * Companion-backed back buffers (tritonResourceKm12.c) render into a NATIVE
  * host texture; the KM allocation the runtime's kernel present names is the
  * shared linear companion.  Copy the finished frame into it here, on the
- * presenting queue, BEFORE the present's GPU-done gate -- the drain-fence
- * arm for a flip, the queue gate for a blt -- whose signal is then queued
+ * presenting queue, BEFORE the present's GPU-done gate -- the gate
+ * submission of a flip, the list batch of a blt -- whose signal is then queued
  * behind this copy, so the waits and KMD packet gates that key on it stay
  * GPU-true for the copy too: the compositor must never sample a mid-copy
  * companion.
@@ -464,34 +464,21 @@ t12PresentCompanionCopy(PTRITON12_QUEUE q, PTRITON12_RESOURCE src,
     if (FAILED(ID3D12GraphicsCommandList10_Close(q->km.pCopyList)))
         return;
     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)q->km.pCopyList };
-    if (q->km.HasHwQueue) {
-        /* A batch of the hardware queue: behind the application's waits,
-         * and stamped with the drain value it ends with. */
-        const UINT64 start = triton12HwQueueBatchBegin(q);
-        ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
-        /* The copy writes the companion, which is what the surface's
-         * allocation names. */
-        const D3DKMT_HANDLE written = src->km.hKMAllocation;
-        const UINT64 v = triton12HwQueueBatchEnd(q, start, &written, written ? 1 : 0);
-        /* No value: the batch could not be submitted, which lost the
-         * device; the allocator is then never reused, and the frame, which
-         * nothing gates, is not shown. */
-        q->km.CopyAllocValue[idx] = v ? v : UINT64_MAX;
-        if (!v) {
-            pOut->hSrcAllocation = 0;
-            pOut->hDstAllocation = 0;
-        }
-        return;
-    }
+    /* A batch of the hardware queue: behind the application's waits, and
+     * stamped with the drain value it ends with. */
+    const UINT64 start = triton12HwQueueBatchBegin(q);
     ID3D12CommandQueue_ExecuteCommandLists(q->core.pQueue, 1, lists);
-    /* Stamp the allocator with its own drain value so the reuse gate above
-     * has something to key on.  This signal also floors the present arm's
-     * value: the arm increments past it, keeping values monotonic. */
-    q->km.CopyAllocValue[idx] = UINT64_MAX;
-    if (q->km.pDrainFence) {
-        UINT64 v;
-        if (SUCCEEDED(t12DrainSignal(q, &v)))
-            q->km.CopyAllocValue[idx] = v;
+    /* The copy writes the companion, which is what the surface's allocation
+     * names. */
+    const D3DKMT_HANDLE written = src->km.hKMAllocation;
+    const UINT64 v = triton12HwQueueBatchEnd(q, start, &written, written ? 1 : 0);
+    /* No value: the batch could not be submitted, which lost the device;
+     * the allocator is then never reused, and the frame, which nothing
+     * gates, is not shown. */
+    q->km.CopyAllocValue[idx] = v ? v : UINT64_MAX;
+    if (!v) {
+        pOut->hSrcAllocation = 0;
+        pOut->hDstAllocation = 0;
     }
 }
 
@@ -597,16 +584,10 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
             t12ListWrote(l, &src->core, TRUE);
             pOut->AddedGpuWork = TRUE;
         } else if (q->core.pQueue) {
+            /* A blt present's copy goes to the host queue directly, as a
+             * batch of the hardware queue, which is a submission with its
+             * own gate: the kernel present is queued behind that. */
             t12PresentCompanionCopy(q, src, pOut);
-            /* A blt present's copy went to the host queue directly.  On a
-             * hardware queue it went as a batch, which is a submission with
-             * its own gate, and the kernel present is queued behind that.
-             * Without one the gate ExecuteCommandLists would have submitted
-             * behind it is submitted here. */
-            if (blt && !q->km.HasHwQueue &&
-                !triton12QueueGate(q, &pOut->hSrcAllocation,
-                                   pOut->hSrcAllocation ? 1 : 0))
-                t12PresentUngated(q, pOut, "blt copy");
         }
     }
 
@@ -641,7 +622,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
 
 /* _0051 drops hSrc/hDst/hContext from the out struct: the allocations go
  * to slot 0 of the broadcast arrays and the context to the optional
- * contexts struct, with the queue's hardware queue when it has one. */
+ * contexts struct, with the queue's hardware queue. */
 VOID APIENTRY
 t12Present0051(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
                const D3D12DDIARG_PRESENT_0001 *pArgs, D3D12DDI_PRESENT_0051 *pOut,
@@ -667,7 +648,7 @@ t12Present0051(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
         pContexts->BroadcastContextCount = 0;
     }
     PTRITON12_QUEUE q = (PTRITON12_QUEUE)hQueue.pDrvPrivate;
-    if (pHwQueues && q && q->km.HasHwQueue) {
+    if (pHwQueues && q) {
         /* The count is of all queues, this one included (the context
          * count above is of the others). */
         pHwQueues->hHwQueues[0] = (HANDLE)q->km.HwQueue.hw.d3d;

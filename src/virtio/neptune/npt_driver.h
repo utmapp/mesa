@@ -51,16 +51,6 @@ BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
 
 /* npt_overrides_d3d12_fence.c: the gates of a D3D12 device's queues */
 
-/* Arm a GPU-true gate on `fence_wrapper` (an ID3D12Fence wrapper, the
- * queue's drain fence) reaching `value`.  `submit` sends the fenced
- * submission, the GATE_WAIT as its payload, on the ring it is given, on a
- * hardware queue of the caller; the host answers it when the drain value
- * completes on the GPU (npt_event_gate_arm).  `gate_ring` is the caller's
- * own (npt_d3d12_reserve_gate_rings). */
-BOOL npt_d3d12_ecl_gate_arm(void *fence_wrapper, UINT gate_ring, UINT64 value,
-                            bool (*submit)(void *data, uint32_t ring_idx,
-                                           const void *cmd, size_t size),
-                            void *data);
 /* Sets the gate rings of the device behind `device_wrapper` aside, before
  * any arm on it; returns how many there are (0: no gates).  Command queues
  * share them. */

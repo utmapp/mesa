@@ -359,8 +359,8 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
                                 : "committed-backing shim");
     }
 
-    /* Queue registry lock, for cross-queue submission ordering.  Initialised
-     * here rather than lazily on first queue create: CreateCommandQueue is
+    /* The queues' lock (TRITON12_DEVICE_KM.QueueLock).  Initialised here
+     * rather than lazily on first queue create: CreateCommandQueue is
      * free-threaded, so a lazy init would race two queues into two locks. */
     InitializeCriticalSection(&p->km.QueueLock);
     InitializeCriticalSection(&p->core.ScratchLock);
@@ -406,7 +406,6 @@ triton12DestroyDevice(D3D12DDI_HDEVICE hDevice)
     tritonKmDestroy(&p->km.Km);
     if (p->km.QueueLockInit) {
         p->km.QueueLockInit = FALSE;
-        p->km.QueueCount = 0;
         DeleteCriticalSection(&p->km.QueueLock);
         DeleteCriticalSection(&p->core.ScratchLock);
     }
