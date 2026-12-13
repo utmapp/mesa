@@ -64,6 +64,50 @@ npt_dispatch_com_query_interface(struct npt_ring *ring, uint64_t src_id,
 }
 
 /* ==========================================================================
+ * EVENT
+ * ========================================================================== */
+
+HRESULT
+npt_dispatch_fence11_ask(struct npt_ring *ring, uint64_t fence_id)
+{
+   if (!ring || !fence_id)
+      return NPT_E_FAIL;
+
+   struct npt_cmd_fence11_signal cmd;
+   memset(&cmd, 0, sizeof(cmd));
+   cmd.header.cmd_type =
+      NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_EVENT,
+                             NPT_TRANSPORT_EVENT_FENCE11_SIGNAL);
+   cmd.header.cmd_flags = NPT_CMD_FLAG_REPLY;
+   cmd.header.cmd_size = sizeof(cmd);
+   cmd.header.object_id = fence_id;
+
+   struct npt_ring_submit_command submit;
+   memset(&submit, 0, sizeof(submit));
+   struct npt_cs_encoder *enc = npt_ring_submit_command_init(
+      ring, &submit, &cmd, sizeof(cmd),
+      sizeof(struct npt_cmd_fence11_signal_reply));
+   if (enc)
+      enc->cur = (uint8_t *)&cmd + sizeof(cmd);
+   npt_ring_submit_command(ring, &submit);
+
+   struct npt_cs_decoder *dec = npt_ring_get_command_reply(ring, &submit);
+   HRESULT hr = NPT_E_FAIL;
+   if (dec && dec->cur && dec->end &&
+       (size_t)(dec->end - dec->cur) >=
+          sizeof(struct npt_cmd_fence11_signal_reply)) {
+      const struct npt_cmd_fence11_signal_reply *reply =
+         (const struct npt_cmd_fence11_signal_reply *)dec->cur;
+      if (reply->header.cmd_type == cmd.header.cmd_type)
+         hr = (HRESULT)reply->header.cmd_return;
+   }
+   if (dec)
+      npt_ring_free_command_reply(ring, &submit);
+
+   return hr;
+}
+
+/* ==========================================================================
  * RESOURCE
  * ========================================================================== */
 

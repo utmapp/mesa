@@ -11,6 +11,7 @@
 #include "npt_overrides_d3d11_feedback.h"
 #include "npt_device.h"
 #include "npt_dispatch.h"
+#include "npt_driver.h"
 #include "npt_overrides.h"
 #include "npt_resource.h"
 #include "npt_ring.h"
@@ -721,6 +722,13 @@ ctx_Flush_override(void *self)
 {
    npt_id3d11devicecontext_default_Flush(self);
    npt_ring_flush(npt_com_self_device(self)->ring);
+}
+
+void
+npt_d3d11_flush_for_gate(void *context_wrapper)
+{
+   npt_id3d11devicecontext_default_Flush(context_wrapper);
+   npt_ring_publish_for_gate(npt_com_self_device(context_wrapper)->ring);
 }
 
 /* CopyFlags hints (DISCARD, NO_OVERWRITE) are advisory in the host

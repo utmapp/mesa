@@ -37,8 +37,8 @@
 #include "neptune-protocol/npt_protocol_defs.h"
 #include "neptune-protocol/npt_protocol_transport.h"
 #include "virtio/wddm/wddm_virtgpu.h"
-#include "npt_wddm.h"
 #include "util/u_atomic.h"
+#include "npt_wddm.h"
 
 #define NPT_VIRTGPU_PCI_VENDOR_ID 0x1af4
 #define NPT_VIRTGPU_PCI_DEVICE_ID 0x1050
@@ -58,6 +58,8 @@ struct npt_vgw32_queue {
    /* Submissions take it: their ids go up by one in the order they reach
     * the kernel. */
    CRITICAL_SECTION cs;
+   /* The last order point the queue was made to wait for (under cs). */
+   uint64_t ordered;
 };
 
 struct npt_virtgpu {
@@ -88,6 +90,17 @@ struct npt_virtgpu {
    bool queued;
    /* submit_gate: commands the host holds until the GPU is done. */
    struct npt_vgw32_queue frame;
+
+   /* order_point: the context the runtime queues its waits on, the lock
+    * its kernel calls take, the fence it signals and the last value it
+    * was given; all under order_cs.  The fence is made with the first
+    * context and lives as long as the renderer, so a queue's wait for a
+    * value of it needs no lock. */
+   CRITICAL_SECTION order_cs;
+   struct wddm_exec_context_virtual order_ctx;
+   CRITICAL_SECTION *order_lock;
+   struct wddm_sync order_fence;
+   uint64_t order_next;
 };
 
 struct npt_virtgpu_shmem {
@@ -171,19 +184,28 @@ npt_vgw32_queue_fini(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue)
 
 /* Submit a command on a ring; *id is the value the queue's progress fence
  * takes when the host has signalled the fence the kernel driver sent it
- * with. */
+ * with.  order: an order point (npt_vgw32_order_point) the queue waits for
+ * first, unless it has already; 0 for none. */
 static NTSTATUS
 npt_vgw32_queue_submit(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
                        uint8_t ring_idx, const void *data, size_t size,
                        const D3DKMT_HANDLE *primaries, unsigned primary_count,
-                       uint64_t *id)
+                       uint64_t order, uint64_t *id)
 {
    if (npt_renderer_runtime_gone(&gpu->base))
       return STATUS_DEVICE_REMOVED;
    EnterCriticalSection(&queue->cs);
-   NTSTATUS status = wddm_virtgpu_submit_hw(gpu->wddm, &queue->q, true,
-                                            ring_idx, data, size, primaries,
-                                            primary_count, id);
+   NTSTATUS status = 0;
+   if (order > queue->ordered) {
+      status = wddm_submit_wait_syncs_to_hw_queue(gpu->wddm, &queue->q.hw, 1,
+                                                  &gpu->order_fence.handle, &order);
+      if (NT_SUCCESS(status))
+         queue->ordered = order;
+   }
+   if (NT_SUCCESS(status))
+      status = wddm_virtgpu_submit_hw(gpu->wddm, &queue->q, true, ring_idx,
+                                      data, size, primaries, primary_count,
+                                      id);
    LeaveCriticalSection(&queue->cs);
    return status;
 }
@@ -234,6 +256,33 @@ npt_vgw32_submit_refused(struct npt_virtgpu *gpu, const char *what,
 {
    npt_log("virtgpu: %s failed 0x%lx; the device is lost", what, status);
    npt_renderer_set_lost(&gpu->base);
+}
+
+/* renderer order_point: the order context signals the next value of the
+ * order fence once everything queued on it so far has run. */
+static uint64_t
+npt_vgw32_order_point(struct npt_renderer *r)
+{
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   if (npt_renderer_runtime_gone(r))
+      return 0;
+   uint64_t value = 0;
+   EnterCriticalSection(&gpu->order_cs);
+   if (gpu->order_ctx.d3d) {
+      const uint64_t next = gpu->order_next + 1;
+      EnterCriticalSection(gpu->order_lock);
+      const NTSTATUS status =
+         wddm_signal_syncs_from_gpu(gpu->wddm, &gpu->order_ctx, 1,
+                                    &gpu->order_fence.handle, &next, false,
+                                    false);
+      LeaveCriticalSection(gpu->order_lock);
+      if (NT_SUCCESS(status))
+         value = gpu->order_next = next;
+      else
+         npt_vgw32_submit_refused(gpu, "order point", status);
+   }
+   LeaveCriticalSection(&gpu->order_cs);
+   return value;
 }
 
 /* Make an allocation resident and wait for the paging operation.  Without
@@ -469,7 +518,7 @@ npt_vgw32_submit_cmd_sync(struct npt_renderer *r, const void *data,
    NTSTATUS status =
       npt_vgw32_queue_submit(gpu, &gpu->sync,
                              gpu->queued ? NPT_RING_TIMELINE_SYNC : 0, data,
-                             size, NULL, 0, &id);
+                             size, NULL, 0, 0, &id);
    if (!NT_SUCCESS(status)) {
       npt_vgw32_submit_refused(gpu, "submit_cmd_sync", status);
       return false;
@@ -505,7 +554,7 @@ npt_vgw32_submit_ring(struct npt_renderer *r, enum npt_ring_submit_kind kind,
    NTSTATUS status =
       npt_vgw32_queue_submit(gpu, npt_vgw32_ring_queue(gpu, kind), ring_idx,
                              payload, size, (const D3DKMT_HANDLE *)primaries,
-                             primary_count, &id);
+                             primary_count, 0, &id);
    if (!NT_SUCCESS(status)) {
       npt_vgw32_submit_refused(gpu, kind == NPT_RING_SUBMIT_SYNC
                                        ? "submit_ring (sync)"
@@ -560,7 +609,7 @@ static bool
 npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
                       const void *cmd, size_t size,
                       const uint32_t *primaries, unsigned primary_count,
-                      uint32_t *out_sync, uint64_t *out_value)
+                      uint64_t order, uint32_t *out_sync, uint64_t *out_value)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
 
@@ -568,7 +617,7 @@ npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
    NTSTATUS status =
       npt_vgw32_queue_submit(gpu, &gpu->frame, (uint8_t)ring_idx, cmd, size,
                              (const D3DKMT_HANDLE *)primaries, primary_count,
-                             &id);
+                             order, &id);
    if (!NT_SUCCESS(status)) {
       npt_vgw32_submit_refused(gpu, "submit_gate", status);
       return false;
@@ -599,6 +648,8 @@ npt_vgw32_destroy(struct npt_renderer *r)
       npt_vgw32_queue_fini(gpu, &gpu->frame);
       npt_vgw32_queue_fini(gpu, &gpu->async);
       npt_vgw32_queue_fini(gpu, &gpu->sync);
+      if (gpu->order_fence.handle)
+         wddm_destroy_sync(gpu->wddm, &gpu->order_fence);
       if (gpu->paging.handle)
          wddm_destroy_paging_queue(gpu->wddm, &gpu->paging);
    }
@@ -608,6 +659,7 @@ npt_vgw32_destroy(struct npt_renderer *r)
    DeleteCriticalSection(&gpu->frame.cs);
    DeleteCriticalSection(&gpu->async.cs);
    DeleteCriticalSection(&gpu->sync.cs);
+   DeleteCriticalSection(&gpu->order_cs);
    free(gpu);
 }
 
@@ -644,7 +696,8 @@ npt_vgw32_open(struct npt_virtgpu *gpu, const struct npt_wddm_runtime *rt,
 
    memset(capset, 0, sizeof(*capset));
    NTSTATUS status = wddm_virtgpu_get_caps(gpu->wddm, NPT_CAPSET_ID, 0,
-                                           capset, sizeof(*capset));
+                                           capset,
+                                  sizeof(*capset));
    if (!NT_SUCCESS(status)) {
       npt_log("virtgpu: reading the Neptune capset failed 0x%lx", status);
       return false;
@@ -668,6 +721,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
    InitializeCriticalSection(&gpu->sync.cs);
    InitializeCriticalSection(&gpu->async.cs);
    InitializeCriticalSection(&gpu->frame.cs);
+   InitializeCriticalSection(&gpu->order_cs);
 
    struct npt_capset capset;
    if (!npt_vgw32_open(gpu, rt, &capset))
@@ -750,6 +804,7 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
       gpu->base.ops.submit_ring = npt_vgw32_submit_ring;
       gpu->base.ops.ring_wait = npt_vgw32_ring_wait;
       gpu->base.ops.ring_progress = npt_vgw32_ring_progress;
+      gpu->base.ops.order_point = npt_vgw32_order_point;
    }
    if (gpu->frame.has_queue) {
       gpu->base.ops.submit_gate = npt_vgw32_submit_gate;
@@ -791,6 +846,33 @@ npt_renderer_virtgpu_paging_queue(struct npt_renderer *renderer)
    if (!renderer || renderer->ops.destroy != npt_vgw32_destroy)
       return NULL;
    return &((struct npt_virtgpu *)renderer)->paging;
+}
+
+bool
+npt_renderer_set_order_context(struct npt_renderer *renderer, HANDLE ctx,
+                               CRITICAL_SECTION *lock)
+{
+   if (!renderer || renderer->ops.destroy != npt_vgw32_destroy)
+      return false;
+   struct npt_virtgpu *gpu = (struct npt_virtgpu *)renderer;
+   if (!gpu->queued)
+      return false;
+   EnterCriticalSection(&gpu->order_cs);
+   /* The fence order_point signals, made with the first context. */
+   NTSTATUS status = 0;
+   if (ctx && !gpu->order_fence.handle) {
+      /* Signalled from the order context, waited on by the queues: packet
+       * signals and waits, which a fence without GPU access takes. */
+      status = wddm_create_sync(gpu->wddm, 0, false, &gpu->order_fence);
+      if (!NT_SUCCESS(status)) {
+         npt_log("virtgpu: creating the order fence failed 0x%lx", status);
+         memset(&gpu->order_fence, 0, sizeof(gpu->order_fence));
+      }
+   }
+   gpu->order_ctx.d3d = (uintptr_t)(NT_SUCCESS(status) ? ctx : NULL);
+   gpu->order_lock = lock;
+   LeaveCriticalSection(&gpu->order_cs);
+   return NT_SUCCESS(status);
 }
 
 struct npt_renderer *

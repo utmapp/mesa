@@ -627,6 +627,7 @@ npt_event_release_token(struct npt_device *dev, uint64_t token)
 
 struct d3d11_gate_submit {
    struct npt_renderer *renderer;
+   uint64_t order;
    const uint32_t *primaries;
    unsigned primary_count;
    uint32_t *out_sync;
@@ -638,8 +639,28 @@ d3d11_gate_submit(void *data, uint32_t ring_idx, const void *cmd, size_t size)
 {
    const struct d3d11_gate_submit *g = data;
    return npt_renderer_submit_gate(g->renderer, ring_idx, cmd, size,
-                                   g->primaries, g->primary_count,
+                                   g->primaries, g->primary_count, g->order,
                                    g->out_sync, g->out_sync_value);
+}
+
+struct d3d11_gate {
+   struct npt_device *dev;
+   uint64_t fence_id;
+   uint64_t value;
+   struct d3d11_gate_submit g;
+};
+
+/* npt_ring_order_gate's submit: the gate, with the raise as its start. */
+static bool
+d3d11_gate_with_raise(void *data, const void *raise, size_t raise_size,
+                      uint64_t order)
+{
+   struct d3d11_gate *gate = data;
+   gate->g.order = order;
+   /* The device's frames' gate ring: a gate carries its own arm. */
+   return npt_event_gate_submit(gate->dev, 0, raise, raise_size,
+                                gate->fence_id, gate->value,
+                                d3d11_gate_submit, &gate->g);
 }
 
 bool
@@ -651,17 +672,51 @@ npt_event_d3d11_gate(struct npt_device *dev, void *fence, uint64_t value,
        !(dev->renderer->info.caps_flags & NPT_CAPSET_CAP_GATE_D3D11))
       return false;
 
-   struct d3d11_gate_submit g = {
-      .renderer = dev->renderer,
-      .primaries = primaries,
-      .primary_count = primary_count,
-      .out_sync = out_sync,
-      .out_sync_value = out_sync_value,
+   /* The frame closes the stream's open segment: its raise is the gate's
+    * start, and the gate goes behind the order point the raise needs. */
+   struct d3d11_gate gate = {
+      .dev = dev,
+      .fence_id = npt_com_self_id(fence),
+      .value = value,
+      .g = {
+         .renderer = dev->renderer,
+         .primaries = primaries,
+         .primary_count = primary_count,
+         .out_sync = out_sync,
+         .out_sync_value = out_sync_value,
+      },
    };
-   /* One gate ring for the device's frames: they are submitted one at a
-    * time, by the caller's lock, and a gate carries its own arm. */
-   return npt_event_gate_arm(dev, 0, npt_com_self_id(fence), value,
-                             d3d11_gate_submit, &g);
+   return npt_ring_order_gate(dev->ring, d3d11_gate_with_raise, &gate);
+}
+
+bool
+npt_event_d3d11_raise(struct npt_device *dev, void *fence, uint64_t value,
+                      const void *raise, size_t raise_size, uint64_t order)
+{
+   if (!dev || !dev->event || !fence ||
+       !(dev->renderer->info.caps_flags & NPT_CAPSET_CAP_GATE_D3D11))
+      return false;
+   /* The raise alone, on the CPU timeline: the host retires it as soon as
+    * it has run, and nothing waits for it.  Not a gate on the frames' ring,
+    * whose submissions the host retires in order, a frame's gate when the
+    * GPU is done with the frame: there it would retire only after the
+    * frames ahead of it.
+    *
+    * It shares the frame queue with those gates, so the host answers the
+    * queue's submissions out of order: a raise before the gates ahead of
+    * it.  The kernel driver still moves the queue's progress fence only
+    * over answered submissions with nothing unanswered before them (its
+    * ids are consecutive per queue, Adapter::submit_command_to_hw_queue,
+    * and answers are reordered into a contiguous run, HwQueue::
+    * signal_progress_fence_value and ReorderingQueue::pop_range), so a
+    * raise answered first neither passes an earlier gate's value nor moves
+    * the fence back.  Its own value shows only once those gates are done,
+    * which is why nothing waits for it. */
+   (void)value;
+   uint32_t sync = 0;
+   uint64_t sync_value = 0;
+   return npt_renderer_submit_gate(dev->renderer, 0, raise, raise_size, NULL,
+                                   0, order, &sync, &sync_value);
 }
 
 uint32_t

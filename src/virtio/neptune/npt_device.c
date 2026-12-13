@@ -605,6 +605,67 @@ npt_device_paging_queue(struct npt_device *dev)
 {
    return dev ? npt_renderer_virtgpu_paging_queue(dev->renderer) : NULL;
 }
+
+bool
+npt_device_set_order_context(struct npt_device *dev, HANDLE ctx,
+                             CRITICAL_SECTION *lock)
+{
+   return dev && npt_renderer_set_order_context(dev->renderer, ctx, lock);
+}
+
+bool
+npt_device_order_init(struct npt_device *dev, uint64_t context_id,
+                      void *fence)
+{
+   /* A raise travels to the frame queue (npt_event_d3d11_raise), which a
+    * device with a frame gate has: without one, nothing could let held work
+    * go.  And the renderer is queued: its flushes and synchronous commands
+    * are the kernel submissions which close a segment (npt_ring_flush,
+    * npt_ring_sync_submit_locked); on any other a segment would stay open
+    * under a command the host answers only once the GPU has run what came
+    * before it. */
+   if (!dev || !dev->ring || !fence || !dev->renderer->ops.submit_gate ||
+       !npt_renderer_queued(dev->renderer) ||
+       !(dev->renderer->info.caps_flags & NPT_CAPSET_CAP_GATE_D3D11))
+      return false;
+   const HRESULT hr =
+      npt_dispatch_fence11_ask(dev->ring, npt_com_self_id(fence));
+   if (hr != NPT_S_OK) {
+      npt_log("order: the host cannot raise a D3D11 fence (0x%08lx); the "
+              "runtime's waits do not hold the device's work",
+              (unsigned long)hr);
+      return false;
+   }
+   return npt_ring_order_init(dev->ring, dev, context_id, fence);
+}
+
+void
+npt_device_order_fini(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_fini(dev->ring);
+}
+
+void
+npt_device_order_shared(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_shared(dev->ring);
+}
+
+void
+npt_device_order_acquire(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_acquire(dev->ring);
+}
+
+void
+npt_device_order_acquired(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_acquired(dev->ring);
+}
 #endif
 
 void

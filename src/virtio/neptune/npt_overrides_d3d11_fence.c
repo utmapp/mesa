@@ -272,6 +272,17 @@ npt_d3d11_fence_roundtrip(void *fence_wrapper)
       npt_com_self_ring(fence_wrapper), npt_com_self_id(fence_wrapper));
 }
 
+#if defined(_WIN32) && !defined(__WINE__)
+BOOL
+npt_d3d11_order_init(void *context_wrapper, void *fence_wrapper)
+{
+   struct npt_device *dev = npt_com_self_device(fence_wrapper);
+   return dev && context_wrapper &&
+          npt_device_order_init(dev, npt_com_self_id(context_wrapper),
+                                fence_wrapper);
+}
+#endif
+
 BOOL
 npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
                      const UINT *primaries, UINT primary_count,
@@ -280,9 +291,10 @@ npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
    struct npt_device *dev = npt_com_self_device(fence_wrapper);
    uint32_t sync = 0;
    uint64_t sync_value = 0;
-   /* The gate is answered when the host has run the Signal of value. */
+   /* The gate is answered when the host has run the Signal of value; it
+    * raises the open segment itself. */
    if (dev)
-      npt_ring_flush(dev->ring);
+      npt_ring_publish_for_gate(dev->ring);
    if (!dev ||
        !npt_event_d3d11_gate(dev, fence_wrapper, value,
                              (const uint32_t *)primaries, primary_count,

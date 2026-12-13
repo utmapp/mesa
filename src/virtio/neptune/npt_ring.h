@@ -224,6 +224,54 @@ struct npt_ring_edge {
    uint32_t seqno;
 };
 
+/* What a D3D11 device's ring needs to put its GPU work behind the waits its
+ * runtime queues on the kernel, which the driver never sees (a keyed
+ * mutex's acquire, a fence's Wait).  The stream is cut into segments; the
+ * first command recorded in one is preceded by an
+ * ID3D11DeviceContext4::Wait(fence, value), and the segment is closed by a
+ * raise of the fence to that value (EVENT_FENCE11_SIGNAL) carried in a
+ * kernel submission, which the kernel lets through only behind those
+ * waits.  The host decodes the stream as it comes; the GPU runs a
+ * segment's work when the raise arrives.  A segment is closed by the frame
+ * gate, which carries its raise (npt_ring_order_gate; the flush before it
+ * leaves the segment open, npt_ring_publish_for_gate), and, by a
+ * submission of its own, at any other flush (npt_ring_flush: the caller
+ * then waits for progress, in an event, a query or a fence's value) and
+ * before anything that waits for the host (a synchronous command, a full
+ * ring): the host could be waiting for the work it holds. */
+/* How long a segment which waits for an acquire alone records before it is
+ * raised by itself, rather than by the frame gate which closes it: a frame
+ * which presents within this of its swap chain's buffer acquire raises it
+ * with its gate, at no submission of its own; longer work starts on the
+ * GPU this long after the acquire at the latest. */
+#define NPT_RING_ORDER_RAISE_AFTER_US 500
+
+struct npt_ring_order {
+   struct npt_device *dev;
+   uint64_t context_id;   /* the immediate context's host id */
+   void *fence;           /* the fence's wrapper, which the device keeps */
+   uint64_t value;        /* of the last Wait recorded */
+   uint64_t raised;       /* of the last raise taken */
+   uint32_t open_end;     /* the ring's position after that Wait */
+   uint64_t open_tick;    /* when a segment waiting for an acquire alone
+                           * opened (npt_ring_ticks; 0: none open) */
+   uint64_t raise_after_ticks; /* NPT_RING_ORDER_RAISE_AFTER_US */
+   bool always;           /* every segment waits (a shared resource) */
+   bool acquired;         /* an acquire since the last raise: the next one
+                           * waits for an order point */
+   bool recording;        /* the Wait itself is being recorded */
+   /* The fields above are under the ring's lock.  A raise is taken under
+    * it and submitted after it, by the thread which took it, under
+    * raise_mutex: the frame queue gets the raises in the order of their
+    * values.  due: the last raise taken (written under the ring's lock);
+    * point_due: one taken since the last submission waits for an order
+    * point; sent: the last submitted (written under raise_mutex). */
+   mtx_t raise_mutex;
+   _Atomic uint64_t due;
+   _Atomic bool point_due;
+   _Atomic uint64_t sent;
+};
+
 struct npt_ring {
    uint64_t id;
    struct npt_renderer *renderer;
@@ -264,6 +312,10 @@ struct npt_ring {
     * Under lock. */
    bool deferred;
    uint32_t published;
+   /* A D3D11 device's ring whose GPU work runs behind the waits its
+    * runtime queues on the kernel (npt_ring_order_init); NULL on any other.
+    * Under lock. */
+   struct npt_ring_order *order;
    /* Non-NULL: not a ring but a D3D12 command list's recorder
     * (npt_recorder.h); only id, renderer and this field are set.  Every
     * entry point which may be given one checks this first.  Under no
@@ -438,6 +490,12 @@ npt_ring_set_deferred(struct npt_ring *ring);
 void
 npt_ring_flush(struct npt_ring *ring);
 
+/* npt_ring_flush right before a frame gate (npt_ring_order_gate) on the
+ * same thread: the open segment of the ring's order is left for the gate
+ * to raise. */
+void
+npt_ring_publish_for_gate(struct npt_ring *ring);
+
 /* npt_ring_flush as a submission to the kernel, on a queued renderer: the
  * stream recorded so far, with the allocation handles of the primaries it
  * wrote, on the asynchronous queue; the host answers it when it has read
@@ -455,6 +513,46 @@ npt_ring_flush_submit(struct npt_ring *ring, const uint32_t *primaries,
 /* The ring's position, which every command recorded on it moves. */
 uint32_t
 npt_ring_position(struct npt_ring *ring);
+
+/* Put the GPU work of the ring's stream behind the runtime's waits from
+ * now on (struct npt_ring_order): `context_id` is the immediate context's
+ * host id, `fence` a fence the host can raise (EVENT_FENCE11_SIGNAL),
+ * kept by the caller until npt_ring_order_fini.  Segments wait only when
+ * there is something to wait for (npt_ring_order_shared,
+ * npt_ring_order_acquired).  False without memory. */
+bool
+npt_ring_order_init(struct npt_ring *ring, struct npt_device *dev,
+                    uint64_t context_id, void *fence);
+
+/* No more of it; the stream recorded so far is raised past first. */
+void
+npt_ring_order_fini(struct npt_ring *ring);
+
+/* Every segment waits from now on: the device shares a resource, whose
+ * keyed mutex holds the device's kernel queues where the driver does not
+ * see it. */
+void
+npt_ring_order_shared(struct npt_ring *ring);
+
+/* Before the runtime acquires a sync token for the device (a fence's Wait):
+ * what was recorded so far is raised past first, so it is not held behind
+ * the token.  After: the next segment waits, and its raise waits for an
+ * order point (npt_renderer_order_point). */
+void
+npt_ring_order_acquire(struct npt_ring *ring);
+void
+npt_ring_order_acquired(struct npt_ring *ring);
+
+/* For the frame gate: `submit` is called with the raise which closes the
+ * open segment (an EVENT_FENCE11_SIGNAL; NULL and 0 when no segment is
+ * open) and the order point its submission waits for (0: none), and
+ * submits the gate with it, in the order of the stream's other raises.
+ * Returns what `submit` does. */
+bool
+npt_ring_order_gate(struct npt_ring *ring,
+                    bool (*submit)(void *data, const void *raise,
+                                   size_t raise_size, uint64_t order),
+                    void *data);
 
 /* True once the host's head is past seqno (it has run everything
  * recorded before it). */

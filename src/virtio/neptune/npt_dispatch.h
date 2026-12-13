@@ -47,6 +47,15 @@ HRESULT npt_dispatch_com_query_interface(struct npt_ring *ring,
                                          struct npt_wire_object_ref *ref);
 
 /* ==========================================================================
+ * EVENT
+ * ========================================================================== */
+
+/* Sync: whether the host can raise the D3D11 fence `fence_id` from the CPU
+ * (EVENT_FENCE11_SIGNAL of value 0).  S_OK, or E_NOTIMPL for a back end
+ * which cannot. */
+HRESULT npt_dispatch_fence11_ask(struct npt_ring *ring, uint64_t fence_id);
+
+/* ==========================================================================
  * RESOURCE
  * ========================================================================== */
 

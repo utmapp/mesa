@@ -254,7 +254,17 @@ struct npt_renderer_ops {
    bool (*submit_gate)(struct npt_renderer *renderer, uint32_t ring_idx,
                        const void *cmd, size_t size,
                        const uint32_t *primaries, unsigned primary_count,
-                       uint32_t *out_sync, uint64_t *out_value);
+                       uint64_t order, uint32_t *out_sync,
+                       uint64_t *out_value);
+
+   /* Windows kernel driver, on a device of the runtime: a point in the
+    * order of the kernel context the runtime queues its own waits on
+    * (npt_renderer_set_order_context) -- the value of a fence that context
+    * signals once everything queued on it before has run, the runtime's
+    * waits among it.  A submission made with that value as its `order`
+    * then reaches the host no earlier.  0 when there is no such context;
+    * the renderer is lost when the kernel refuses the signal. */
+   uint64_t (*order_point)(struct npt_renderer *renderer);
 
    /* Windows kernel driver: whether the kernel device the renderer runs on
     * still executes (false: removed), as Venus asks while it waits
@@ -356,6 +366,17 @@ struct wddm_device *
 npt_renderer_virtgpu_wddm(struct npt_renderer *renderer);
 struct wddm_paging_queue *
 npt_renderer_virtgpu_paging_queue(struct npt_renderer *renderer);
+
+/* The kernel context the D3D runtime queues the waits it makes for the
+ * driver on, which the driver does not see (a keyed mutex's acquire, a
+ * fence's Wait): order_point is taken there.  `lock` serialises the
+ * context's kernel calls with the driver's own.  NULL for none, which
+ * the driver sets before it destroys the context.  False when the
+ * renderer cannot order its submissions so (it does not submit to the
+ * kernel, or the kernel refused its fence). */
+bool
+npt_renderer_set_order_context(struct npt_renderer *renderer, HANDLE ctx,
+                               CRITICAL_SECTION *lock);
 #endif
 
 #ifdef _WIN32
@@ -600,6 +621,12 @@ npt_renderer_submit_ring(struct npt_renderer *renderer,
                                     primary_count, out_id);
 }
 
+static inline uint64_t
+npt_renderer_order_point(struct npt_renderer *renderer)
+{
+   return renderer->ops.order_point ? renderer->ops.order_point(renderer) : 0;
+}
+
 static inline bool
 npt_renderer_ring_wait(struct npt_renderer *renderer,
                        enum npt_ring_submit_kind kind, uint64_t id)
@@ -621,12 +648,13 @@ static inline bool
 npt_renderer_submit_gate(struct npt_renderer *renderer, uint32_t ring_idx,
                          const void *cmd, size_t size,
                          const uint32_t *primaries, unsigned primary_count,
-                         uint32_t *out_sync, uint64_t *out_value)
+                         uint64_t order, uint32_t *out_sync,
+                         uint64_t *out_value)
 {
    if (renderer->ops.submit_gate) {
       return renderer->ops.submit_gate(renderer, ring_idx, cmd, size,
-                                       primaries, primary_count, out_sync,
-                                       out_value);
+                                       primaries, primary_count, order,
+                                       out_sync, out_value);
    }
    return false;
 }

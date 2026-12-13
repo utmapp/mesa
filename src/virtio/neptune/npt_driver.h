@@ -44,10 +44,20 @@ UINT npt_d3d11_reserve_gate_rings(void *device_wrapper);
 /* The host knows the fence once this returns: a gate's payload names it
  * and does not travel on the fence's ring. */
 void npt_d3d11_fence_roundtrip(void *fence_wrapper);
+/* ID3D11DeviceContext::Flush of `context_wrapper` right before its frame
+ * gate (npt_d3d11_fence_gate), on the same thread: what the device's order
+ * holds is raised by the gate rather than by a submission of its own. */
+void npt_d3d11_flush_for_gate(void *context_wrapper);
 /* Gate on `fence_wrapper` reaching `value` (npt_event_d3d11_gate). */
 BOOL npt_d3d11_fence_gate(void *fence_wrapper, UINT64 value,
                           const UINT *primaries, UINT primary_count,
                           UINT *out_sync, UINT64 *out_sync_value);
+/* Put the device's GPU work behind its runtime's waits, on `fence_wrapper`
+ * (npt_device_order_init).  Windows only, as the kernel queue it orders on;
+ * only the Windows driver calls it. */
+#if defined(_WIN32) && !defined(__WINE__)
+BOOL npt_d3d11_order_init(void *context_wrapper, void *fence_wrapper);
+#endif
 
 /* npt_overrides_d3d12_fence.c: the gates of a D3D12 device's queues */
 

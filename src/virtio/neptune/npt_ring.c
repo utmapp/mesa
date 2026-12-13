@@ -8,6 +8,9 @@
 #include "npt_device.h"
 #include "npt_profile.h"
 #include "npt_recorder.h"
+#include "npt_com.h"
+#include "npt_event.h"
+#include "neptune-protocol/npt_protocol_guest_id3d11devicecontext.h"
 
 #include "util/os_misc.h"
 #ifndef _WIN32
@@ -412,6 +415,14 @@ npt_ring_flush_notify_locked(struct npt_ring *ring)
    }
 }
 
+static struct npt_ring_order *
+npt_ring_order_due_locked(struct npt_ring *ring);
+static bool
+npt_ring_order_submit(struct npt_ring_order *o, struct npt_renderer *renderer,
+                      bool (*gate)(void *data, const void *raise,
+                                   size_t raise_size, uint64_t order),
+                      void *data);
+
 /* Drop ring->lock, then deliver any deferred doorbell.  Late delivery
  * is safe: the host re-reads the tail before it parks and takes
  * ring->mutex to do so, so a doorbell that lands after its decision
@@ -421,9 +432,15 @@ npt_ring_unlock_and_notify(struct npt_ring *ring)
 {
    const bool notify = ring->notify_pending;
    ring->notify_pending = false;
+   struct npt_ring_order *raise = npt_ring_order_due_locked(ring);
    npt_ring_lock_release(&ring->lock);
    if (notify)
       npt_ring_notify(ring);
+   /* A raise taken under the lock (npt_ring_order_raise_locked) goes now:
+    * its kernel calls are not made under the lock the stream's recording
+    * takes. */
+   if (unlikely(raise))
+      npt_ring_order_submit(raise, ring->renderer, NULL, NULL);
 }
 
 /* ---------- per-thread staging (npt_ring.h, "Per-thread staging") ---------- */
@@ -496,7 +513,9 @@ npt_ring_lock_try_strong(struct npt_ring_lock *l)
 /* Process exit: publish what the thread staged, where nothing has to wait
  * for it -- both locks free, and room in the ring now.  A lock still held
  * belongs to a thread ExitProcess killed, and the host may never make
- * room.  The stage itself goes with the process. */
+ * room.  The stage itself goes with the process.  What it writes is the
+ * stage alone: no Wait of the device's order goes before it, outside a
+ * call of the driver (npt_ring_order_open_locked). */
 static void
 npt_ring_stage_exit_flush(struct npt_ring_stage *stage)
 {
@@ -540,15 +559,16 @@ static void
 npt_ring_stage_thread_exit(void *data)
 {
    struct npt_ring_stage *stage = data;
+   /* Under the loader's lock, in no call of the driver: no segment of the
+    * stream is opened or raised from here (npt_ring_order_open_locked). */
+   npt_tl_outside_call = true;
    if (npt_process_exiting()) {
       npt_ring_stage_exit_flush(stage);
       return;
    }
    npt_ring_lock_acquire(&stage->lock);
    if (stage->ring) {
-      npt_tl_outside_call = true;
       npt_ring_stage_flush_locked(stage);
-      npt_tl_outside_call = false;
       stage->live = false;
       npt_ring_lock_release(&stage->lock);
    } else {
@@ -556,6 +576,7 @@ npt_ring_stage_thread_exit(void *data)
       free(stage);
    }
    npt_tl_stage = NULL;
+   npt_tl_outside_call = false;
 }
 
 /* Dynamic unload of the driver: the stage key's destructor is code in this
@@ -897,11 +918,20 @@ npt_ring_write_buffer(struct npt_ring *ring,
    ring->cur += size;
 }
 
+static void
+npt_ring_order_open_locked(struct npt_ring *ring);
+static void
+npt_ring_order_close_locked(struct npt_ring *ring);
+static void
+npt_ring_order_raise_locked(struct npt_ring *ring);
+
 /* Caller holds ring->lock. */
 static bool
 npt_ring_submit_locked(struct npt_ring *ring,
                        const void *data, uint32_t size)
 {
+   if (unlikely(ring->order))
+      npt_ring_order_open_locked(ring);
    if (!npt_ring_wait_space(ring, size))
       return false;
    npt_ring_write_buffer(ring, data, size);
@@ -1170,6 +1200,8 @@ npt_ring_sync_submit_locked(struct npt_ring *ring, uint32_t seqno,
                             uint64_t *out_id)
 {
    if (ring->renderer && npt_renderer_queued(ring->renderer)) {
+      if (unlikely(ring->order))
+         npt_ring_order_close_locked(ring);
       npt_ring_publish_locked(ring, false);
 
       struct npt_cmd_submit_ring cmd;
@@ -1206,6 +1238,11 @@ npt_ring_sync_to_locked(struct npt_ring *ring, uint32_t seqno)
    const bool submitted =
       npt_ring_sync_submit_locked(ring, seqno, NULL, 0, &id);
    npt_ring_flush_notify_locked(ring);
+   /* The host may be held behind a raise taken and not yet submitted: it
+    * goes before the wait, which keeps the lock. */
+   struct npt_ring_order *raise = npt_ring_order_due_locked(ring);
+   if (unlikely(raise))
+      npt_ring_order_submit(raise, ring->renderer, NULL, NULL);
    if (submitted)
       npt_renderer_ring_wait(ring->renderer, NPT_RING_SUBMIT_ASYNC, id);
    /* The answer says the head was there; this also ends on a ring or a
@@ -1245,6 +1282,24 @@ npt_ring_flush(struct npt_ring *ring)
       return;
    npt_ring_stage_flush_self(ring);
    npt_ring_lock_acquire(&ring->lock);
+   /* A flush is how the caller has the host make progress it then waits
+    * for, in an event, a query or a fence's value: what was recorded is
+    * not to stay held for a raise. */
+   if (unlikely(ring->order))
+      npt_ring_order_close_locked(ring);
+   npt_ring_publish_locked(ring, true);
+   npt_ring_unlock_and_notify(ring);
+}
+
+void
+npt_ring_publish_for_gate(struct npt_ring *ring)
+{
+   if (!ring)
+      return;
+   npt_ring_stage_flush_self(ring);
+   npt_ring_lock_acquire(&ring->lock);
+   /* The open segment stays open: the gate which follows raises it, so
+    * the raise costs no submission of its own (npt_ring_order_gate). */
    npt_ring_publish_locked(ring, true);
    npt_ring_unlock_and_notify(ring);
 }
@@ -1478,6 +1533,8 @@ npt_ring_submit_locked_split(struct npt_ring *ring,
                              uint32_t payload_padded_size)
 {
    const uint32_t total = header_size + payload_padded_size;
+   if (unlikely(ring->order))
+      npt_ring_order_open_locked(ring);
    if (!npt_ring_wait_space(ring, total))
       return false;
    const uint32_t cur = ring->cur;
@@ -1698,6 +1755,10 @@ npt_ring_submit_command_queued(struct npt_ring *ring,
        * the queue are taken together, so the host is handed the ring's
        * submissions in the order of their positions. */
       npt_ring_lock_acquire(&ring->lock);
+      /* The host may wait for the GPU in this command: the work it would
+       * wait for is not to be held for a raise that has not left. */
+      if (unlikely(ring->order))
+         npt_ring_order_close_locked(ring);
       /* The command runs when the host has read the ring to here, so the
        * ring is shown to it that far; the submission wakes it. */
       npt_ring_publish_locked(ring, false);
@@ -1706,7 +1767,11 @@ npt_ring_submit_command_queued(struct npt_ring *ring,
       ok = npt_renderer_submit_ring(ring->renderer, NPT_RING_SUBMIT_SYNC, buf,
                                     size, NULL, 0, &submit->queued_id);
       submit->seqno = ring->cur;
+      struct npt_ring_order *raise = npt_ring_order_due_locked(ring);
       npt_ring_lock_release(&ring->lock);
+      /* Before the caller waits for the reply. */
+      if (unlikely(raise))
+         npt_ring_order_submit(raise, ring->renderer, NULL, NULL);
    }
    if (!ok) {
       npt_log("submit_command: ring submission failed (%zu bytes)",
@@ -1920,6 +1985,276 @@ npt_ring_free_command_reply(struct npt_ring *ring,
    }
 }
 
+/* ---- Ordering behind the runtime's waits (struct npt_ring_order) -------- */
+
+/* Caller holds ring->lock, before recording: the segment's Wait first, when
+ * one is due and none is open.
+ *
+ * Not on a thread outside a call of the driver -- the event thread writing
+ * a token's release, a thread flushing its stage at exit, under the
+ * loader's lock: a raise is made with the runtime's callbacks, under the
+ * device's kernel-context lock, which the runtime allows only inside a
+ * call, and the exit flush counts the room it needs before it writes.
+ * What such a thread writes has no GPU work of its own (a release), or was
+ * recorded in a call that ended without a flush: it goes into the open
+ * segment, held as the rest of it, or, when none is open, unordered. */
+static void
+npt_ring_order_open_locked(struct npt_ring *ring)
+{
+   struct npt_ring_order *o = ring->order;
+   if (o->recording || npt_tl_outside_call)
+      return;
+   if (o->value > o->raised) {
+      /* A segment which waits for an acquire alone and is still recording
+       * NPT_RING_ORDER_RAISE_AFTER_US after it opened is raised now, with
+       * its next command: its GPU work need not wait for the frame's gate
+       * to start. */
+      if (o->open_tick &&
+          npt_ring_ticks() - o->open_tick >= o->raise_after_ticks)
+         npt_ring_order_raise_locked(ring);
+      return;
+   }
+   if (!(o->always || o->acquired))
+      return;
+   uint8_t buf[64];
+   struct npt_cs_encoder enc = { buf, buf + sizeof(buf) };
+   npt_encode_ID3D11DeviceContext4_Wait(&enc, 0, o->context_id,
+                                        (ID3D11Fence *)o->fence,
+                                        o->value + 1);
+   o->recording = true;
+   const bool recorded =
+      npt_ring_submit_locked(ring, buf, (uint32_t)(enc.cur - buf));
+   o->recording = false;
+   if (!recorded)
+      return;
+   o->value++;
+   o->open_end = ring->cur;
+   /* Raised when it closes, or, waiting for an acquire alone, once it has
+    * been recording for NPT_RING_ORDER_RAISE_AFTER_US: a raise as it opens
+    * would be a kernel submission of its own in every frame of a flip-model
+    * swap chain, whose buffer acquire opens a segment in each, where the
+    * frame's gate carries it at no cost (npt_ring_publish_for_gate).  A
+    * device which shares a resource raises only as it closes: a keyed
+    * mutex's acquire may come in between, unseen. */
+   if (!o->always)
+      o->open_tick = npt_ring_ticks();
+}
+
+/* Caller holds ring->lock.  Takes the raise which closes the open segment:
+ * the caller's unlock submits it (npt_ring_order_submit).  After an
+ * acquire its submission waits for an order point first, so that the
+ * kernel lets it through behind the runtime's wait. */
+static void
+npt_ring_order_raise_locked(struct npt_ring *ring)
+{
+   struct npt_ring_order *o = ring->order;
+   if (o->value <= o->raised)
+      return;
+   /* Before the value: a submitter which reads the value sees the need,
+    * unless an earlier submission took a point after this one's acquire
+    * already, which the frame queue's later submissions are behind. */
+   if (o->acquired)
+      atomic_store_explicit(&o->point_due, true, memory_order_relaxed);
+   o->acquired = false;
+   o->open_tick = 0;
+   o->raised = o->value;
+   atomic_store_explicit(&o->due, o->value, memory_order_release);
+}
+
+/* Caller holds ring->lock.  The ring's order when the caller, inside a call
+ * of the driver, has a raise to submit: npt_ring_order_submit then, after
+ * the lock, or before a wait the caller makes under it. */
+static struct npt_ring_order *
+npt_ring_order_due_locked(struct npt_ring *ring)
+{
+   struct npt_ring_order *o = ring->order;
+   if (likely(!o) || npt_tl_outside_call)
+      return NULL;
+   return atomic_load_explicit(&o->due, memory_order_relaxed) >
+             atomic_load_explicit(&o->sent, memory_order_relaxed)
+          ? o : NULL;
+}
+
+/* Submit the last raise taken, unless one as high has gone, behind an order
+ * point when a raise taken since the last submission needs one; or, with
+ * `gate`, the frame gate, carrying that raise as its start.  Under
+ * raise_mutex, whose holder takes no ring lock: the frame queue gets the
+ * stream's raises in the order of their values, and one taken later cannot
+ * overtake the order point an earlier one waits for.  The kernel calls are
+ * made after the ring's lock, but where the caller then waits for the host
+ * under it (npt_ring_sync_to_locked). */
+static bool
+npt_ring_order_submit(struct npt_ring_order *o, struct npt_renderer *renderer,
+                      bool (*gate)(void *data, const void *raise,
+                                   size_t raise_size, uint64_t order),
+                      void *data)
+{
+   mtx_lock(&o->raise_mutex);
+   const uint64_t value = atomic_load_explicit(&o->due, memory_order_acquire);
+   struct npt_cmd_fence11_signal cmd;
+   size_t size = 0;
+   uint64_t point = 0;
+   if (value > atomic_load_explicit(&o->sent, memory_order_relaxed)) {
+      if (atomic_exchange_explicit(&o->point_due, false, memory_order_relaxed))
+         point = npt_renderer_order_point(renderer);
+      memset(&cmd, 0, sizeof(cmd));
+      cmd.header.cmd_type = NPT_TRANSPORT_CMD_TYPE(
+         NPT_TRANSPORT_SUBGROUP_EVENT, NPT_TRANSPORT_EVENT_FENCE11_SIGNAL);
+      cmd.header.cmd_size = sizeof(cmd);
+      cmd.header.object_id = npt_com_self_id(o->fence);
+      cmd.value = value;
+      size = sizeof(cmd);
+   }
+   bool ok = true;
+   if (gate)
+      ok = gate(data, size ? &cmd : NULL, size, point);
+   else if (size)
+      ok = npt_event_d3d11_raise(o->dev, o->fence, value, &cmd, size, point);
+   /* A raise not submitted leaves its held work behind a Wait nothing
+    * will end: the renderer is lost, and nothing is resent. */
+   if (size) {
+      if (!ok)
+         npt_renderer_set_lost(renderer);
+      atomic_store_explicit(&o->sent, value, memory_order_relaxed);
+   }
+   mtx_unlock(&o->raise_mutex);
+   return ok;
+}
+
+/* Caller holds ring->lock, before something the host may answer only when
+ * the GPU has run what was recorded: the open segment is closed by a raise
+ * of its own, unless nothing was recorded in it.  Not waited for.  Not
+ * outside a call of the driver (npt_ring_order_open_locked): the segment
+ * stays open for the next call's close, or the host's let-go. */
+static void
+npt_ring_order_close_locked(struct npt_ring *ring)
+{
+   struct npt_ring_order *o = ring->order;
+   if (o->recording || o->value <= o->raised || ring->cur == o->open_end ||
+       npt_tl_outside_call)
+      return;
+   npt_ring_order_raise_locked(ring);
+}
+
+bool
+npt_ring_order_init(struct npt_ring *ring, struct npt_device *dev,
+                    uint64_t context_id, void *fence)
+{
+   struct npt_ring_order *o = npt_alloc(sizeof(*o));
+   if (!o)
+      return false;
+   memset(o, 0, sizeof(*o));
+   o->dev = dev;
+   o->context_id = context_id;
+   o->fence = fence;
+   o->raise_after_ticks =
+      NPT_RING_ORDER_RAISE_AFTER_US * npt_ring_tick_hz() / 1000000;
+   if (mtx_init(&o->raise_mutex, mtx_plain) != thrd_success) {
+      free(o);
+      return false;
+   }
+   atomic_init(&o->due, 0);
+   atomic_init(&o->sent, 0);
+   atomic_init(&o->point_due, false);
+   npt_ring_lock_acquire(&ring->lock);
+   ring->order = o;
+   npt_ring_lock_release(&ring->lock);
+   return true;
+}
+
+static void
+npt_ring_order_free(struct npt_ring_order *o)
+{
+   if (!o)
+      return;
+   mtx_destroy(&o->raise_mutex);
+   free(o);
+}
+
+void
+npt_ring_order_fini(struct npt_ring *ring)
+{
+   if (!ring)
+      return;
+   npt_ring_stage_flush_self(ring);
+   npt_ring_lock_acquire(&ring->lock);
+   struct npt_ring_order *o = ring->order;
+   if (o) {
+      /* The raise takes the order point an acquire asks for, and clears
+       * the acquire itself. */
+      o->always = false;
+      npt_ring_order_raise_locked(ring);
+   }
+   /* Submits the raise; the order goes once it has (the device's calls
+    * have ended, and the event thread submits none). */
+   npt_ring_unlock_and_notify(ring);
+   if (!o)
+      return;
+   npt_ring_lock_acquire(&ring->lock);
+   ring->order = NULL;
+   npt_ring_lock_release(&ring->lock);
+   npt_ring_order_free(o);
+}
+
+void
+npt_ring_order_shared(struct npt_ring *ring)
+{
+   if (!ring)
+      return;
+   npt_ring_lock_acquire(&ring->lock);
+   /* The open segment, too, is now raised only as it closes: a keyed
+    * mutex's acquire may come in between. */
+   if (ring->order) {
+      ring->order->always = true;
+      ring->order->open_tick = 0;
+   }
+   npt_ring_lock_release(&ring->lock);
+}
+
+void
+npt_ring_order_acquire(struct npt_ring *ring)
+{
+   if (!ring)
+      return;
+   npt_ring_stage_flush_self(ring);
+   npt_ring_lock_acquire(&ring->lock);
+   if (ring->order)
+      npt_ring_order_close_locked(ring);
+   npt_ring_publish_locked(ring, true);
+   /* Submits the raise of what was recorded before, ahead of the token. */
+   npt_ring_unlock_and_notify(ring);
+}
+
+void
+npt_ring_order_acquired(struct npt_ring *ring)
+{
+   if (!ring)
+      return;
+   npt_ring_lock_acquire(&ring->lock);
+   if (ring->order)
+      ring->order->acquired = true;
+   npt_ring_lock_release(&ring->lock);
+}
+
+bool
+npt_ring_order_gate(struct npt_ring *ring,
+                    bool (*submit)(void *data, const void *raise,
+                                   size_t raise_size, uint64_t order),
+                    void *data)
+{
+   if (!ring)
+      return submit(data, NULL, 0, 0);
+   npt_ring_lock_acquire(&ring->lock);
+   struct npt_ring_order *o = ring->order;
+   if (o)
+      npt_ring_order_raise_locked(ring);
+   npt_ring_lock_release(&ring->lock);
+   /* With whatever raise is due, the frame's among it, in the order of the
+    * stream's raises. */
+   return o ? npt_ring_order_submit(o, ring->renderer, submit, data)
+            : submit(data, NULL, 0, 0);
+}
+
 struct npt_ring *
 npt_ring_create(struct npt_device *device,
                 const struct npt_ring_layout *layout,
@@ -2024,6 +2359,8 @@ npt_ring_destroy(struct npt_ring *ring)
    /* First: a thread flushing its stage at exit writes into the ring
     * buffer, which must still be mapped then. */
    npt_ring_stages_destroy(ring);
+   npt_ring_order_free(ring->order);
+   ring->order = NULL;
 
    /* What was recorded and never flushed -- the releases of a device
     * going away -- is shown to the host, which at DESTROY_RING decodes the

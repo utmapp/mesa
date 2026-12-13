@@ -65,6 +65,15 @@ bool npt_event_d3d11_gate(struct npt_device *dev, void *fence, uint64_t value,
                           const uint32_t *primaries, unsigned primary_count,
                           uint32_t *out_sync, uint64_t *out_sync_value);
 
+/* A raise of a D3D11 fence the host can raise from the CPU (`raise`, an
+ * EVENT_FENCE11_SIGNAL of `fence` to `value`) as a submission of its own to
+ * the transport's frame queue, made to wait for the order point `order`
+ * first (0: none), on the CPU timeline.  Not waited for.  False where there
+ * is no gate (npt_event_d3d11_gate). */
+bool npt_event_d3d11_raise(struct npt_device *dev, void *fence,
+                           uint64_t value, const void *raise,
+                           size_t raise_size, uint64_t order);
+
 /* Sets the upper half of the device's event rings aside for gates, before
  * its first arm, and returns how many there are (0: no gates).  Callers may
  * share a gate ring: a gate carries its own arm. */

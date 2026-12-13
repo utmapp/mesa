@@ -176,6 +176,32 @@ struct wddm_device *
 npt_device_wddm(struct npt_device *dev);
 struct wddm_paging_queue *
 npt_device_paging_queue(struct npt_device *dev);
+
+/* npt_renderer_set_order_context for the device's renderer. */
+bool
+npt_device_set_order_context(struct npt_device *dev, HANDLE ctx,
+                             CRITICAL_SECTION *lock);
+
+/* Put the GPU work of the device's stream behind the waits the runtime
+ * queues for it on the kernel (struct npt_ring_order): `context_id` is
+ * its immediate context's host id, `fence` a D3D11 fence of the device,
+ * kept by the caller until npt_device_order_fini.  False when the host
+ * cannot raise the fence, or the device has no frame gate to raise it
+ * with: then nothing is held. */
+bool
+npt_device_order_init(struct npt_device *dev, uint64_t context_id,
+                      void *fence);
+
+/* npt_ring_order_fini, _shared, _acquire and _acquired for the device's
+ * stream. */
+void
+npt_device_order_fini(struct npt_device *dev);
+void
+npt_device_order_shared(struct npt_device *dev);
+void
+npt_device_order_acquire(struct npt_device *dev);
+void
+npt_device_order_acquired(struct npt_device *dev);
 #endif
 
 /* The host back end's workaround flags (NPT_WA_*, without
