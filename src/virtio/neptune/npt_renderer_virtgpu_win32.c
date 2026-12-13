@@ -438,18 +438,6 @@ npt_vgw32_ring_progress(struct npt_renderer *r, enum npt_ring_submit_kind kind,
 }
 
 static bool
-npt_vgw32_ring_context(struct npt_renderer *r, enum npt_ring_submit_kind kind,
-                       void **out_context)
-{
-   struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
-   struct npt_vgw32_queue *queue = npt_vgw32_ring_queue(gpu, kind);
-   if (npt_renderer_runtime_gone(r) || !queue->has_ctx || !wddm_device_is_d3dddi(gpu->wddm))
-      return false;
-   *out_context = (HANDLE)queue->ctx.d3d;
-   return true;
-}
-
-static bool
 npt_vgw32_submit_gate(struct npt_renderer *r, uint32_t ring_idx,
                       const void *cmd, size_t size,
                       const uint32_t *primaries, unsigned primary_count,
@@ -632,7 +620,6 @@ npt_vgw32_create(const struct npt_wddm_runtime *rt, bool frames)
       gpu->base.ops.submit_ring = npt_vgw32_submit_ring;
       gpu->base.ops.ring_wait = npt_vgw32_ring_wait;
       gpu->base.ops.ring_progress = npt_vgw32_ring_progress;
-      gpu->base.ops.ring_context = npt_vgw32_ring_context;
    }
    if (gpu->frame.has_queue) {
       gpu->base.ops.submit_gate = npt_vgw32_submit_gate;

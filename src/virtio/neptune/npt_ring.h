@@ -440,6 +440,10 @@ npt_ring_flush_submit(struct npt_ring *ring, const uint32_t *primaries,
                       unsigned primary_count, uint32_t *out_sync,
                       uint64_t *out_value);
 
+/* The ring's position, which every command recorded on it moves. */
+uint32_t
+npt_ring_position(struct npt_ring *ring);
+
 /* True once the host's head is past seqno (it has run everything
  * recorded before it). */
 bool

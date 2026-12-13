@@ -36,6 +36,9 @@ BOOL tritonSubmitFlush(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type, UINT *pSync,
 void tritonFlushOrdered(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type);
 void tritonSubmitFlushWritten(TRITON_DEVICE_CORE *pCore);
 
+/* Whether the host back end's own blit takes the pair (tritonBltExt.c). */
+BOOL triton_blt_back_end_takes(const TRITON_RESOURCE_CORE *dst,
+                               const TRITON_RESOURCE_CORE *src);
 
 void tritonPresentLock(PTRITON_DEVICE pD);
 void tritonPresentUnlock(PTRITON_DEVICE pD);

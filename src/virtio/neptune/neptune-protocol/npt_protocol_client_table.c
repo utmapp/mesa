@@ -39,6 +39,7 @@
 #include "npt_protocol_client_id3d11hullshader.h"
 #include "npt_protocol_client_id3d11inputlayout.h"
 #include "npt_protocol_client_id3d11multithread.h"
+#include "npt_protocol_client_id3d11neptuneextcontext.h"
 #include "npt_protocol_client_id3d11on12device.h"
 #include "npt_protocol_client_id3d11pixelshader.h"
 #include "npt_protocol_client_id3d11predicate.h"
@@ -143,6 +144,7 @@ const struct npt_com_family *const npt_com_families[NPT_IFACE_FAMILY_COUNT] = {
     [NPT_IFACE_FAMILY_ID3D11HULLSHADER] = &npt_com_family_id3d11hullshader,
     [NPT_IFACE_FAMILY_ID3D11INPUTLAYOUT] = &npt_com_family_id3d11inputlayout,
     [NPT_IFACE_FAMILY_ID3D11MULTITHREAD] = &npt_com_family_id3d11multithread,
+    [NPT_IFACE_FAMILY_ID3D11NEPTUNEEXTCONTEXT] = &npt_com_family_id3d11neptuneextcontext,
     [NPT_IFACE_FAMILY_ID3D11ON12DEVICE] = &npt_com_family_id3d11on12device,
     [NPT_IFACE_FAMILY_ID3D11PIXELSHADER] = &npt_com_family_id3d11pixelshader,
     [NPT_IFACE_FAMILY_ID3D11PREDICATE] = &npt_com_family_id3d11predicate,
@@ -251,6 +253,7 @@ npt_com_init_default_ctors(void)
     npt_com_family_id3d11hullshader.vtbl_install();
     npt_com_family_id3d11inputlayout.vtbl_install();
     npt_com_family_id3d11multithread.vtbl_install();
+    npt_com_family_id3d11neptuneextcontext.vtbl_install();
     npt_com_family_id3d11on12device.vtbl_install();
     npt_com_family_id3d11pixelshader.vtbl_install();
     npt_com_family_id3d11predicate.vtbl_install();
@@ -396,6 +399,8 @@ npt_com_init_default_ctors(void)
                                   npt_id3d11inputlayout_client_create);
     npt_com_register_default_ctor(&NPT_IID_ID3D11Multithread,
                                   npt_id3d11multithread_client_create);
+    npt_com_register_default_ctor(&NPT_IID_ID3D11NeptuneExtContext,
+                                  npt_id3d11neptuneextcontext_client_create);
     npt_com_register_default_ctor(&NPT_IID_ID3D11On12Device,
                                   npt_id3d11on12device_client_create);
     npt_com_register_default_ctor(&NPT_IID_ID3D11On12Device1,

@@ -135,6 +135,7 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     if (p->km.presentLockInit) {
         EnterCriticalSection(&p->km.presentLock);
         if (p->km.pPresentFence) { ID3D11Fence_Release(p->km.pPresentFence);  p->km.pPresentFence = NULL; }
+        if (p->km.pBltExt)      { npt_d3d11_ext_release(p->km.pBltExt);           p->km.pBltExt = NULL; }
         if (p->core.pBlitVS)      { ID3D11VertexShader_Release(p->core.pBlitVS);      p->core.pBlitVS = NULL; }
         if (p->core.pBlitPS)      { ID3D11PixelShader_Release(p->core.pBlitPS);       p->core.pBlitPS = NULL; }
         if (p->core.pBlitSampler) { ID3D11SamplerState_Release(p->core.pBlitSampler); p->core.pBlitSampler = NULL; }
@@ -398,6 +399,10 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         }
         npt_d3d11_fence_roundtrip(pFence);
         p->km.pPresentFence = pFence;
+        /* Which blit the device presents with is the host's to say. */
+        p->km.pBltExt = npt_d3d11_context_blt_ext(p->core.pCtx);
+        TR_LOG("CreateDevice: blits %s", p->km.pBltExt ? "through the host's back end"
+                                                       : "drawn by the driver");
         p->km.presentFenceValue = 0;
     }
 
@@ -469,6 +474,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         DeleteCriticalSection(&p->km.kmCtxLock);
         p->km.presentLockInit = FALSE;
         p->km.Km.pLock = NULL;
+        if (p->km.pBltExt) { npt_d3d11_ext_release(p->km.pBltExt); p->km.pBltExt = NULL; }
         ID3D11Fence_Release(p->km.pPresentFence); p->km.pPresentFence = NULL;
         ID3D11DeviceContext4_Release(p->core.pCtx); p->core.pCtx = NULL;
         ID3D11Device5_Release(p->core.pDev); p->core.pDev = NULL;
@@ -707,9 +713,14 @@ HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
 BOOL APIENTRY
 tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
 {
-    (void)FlushFlags;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
     if (tritonReportLost(pD))
+        return FALSE;
+    /* The runtime's opportunistic flushes: nothing to submit when nothing
+     * was recorded since the last flush. */
+    if ((FlushFlags & D3D11_1DDI_FLUSH_UNLESS_NO_COMMANDS) && pD->core.pCtx &&
+        !pD->core.cWritten &&
+        npt_d3d11_context_position(pD->core.pCtx) == pD->km.flushedPosition)
         return FALSE;
     D3D11_CONTEXT_TYPE type;
     CONVERT_DISPATCH(CONTEXT_TYPE, D3DWDDM2_0DDI, D3D11, &ContextType, &type);

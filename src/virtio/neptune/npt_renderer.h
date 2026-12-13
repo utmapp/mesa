@@ -240,12 +240,6 @@ struct npt_renderer_ops {
                          enum npt_ring_submit_kind kind, uint32_t *out_sync,
                          uint64_t *out_value);
 
-   /* The kernel context a submit_ring queue is on, as the handle the
-    * runtime's callbacks take: for a call which names every context of the
-    * device a stream is submitted on. */
-   bool (*ring_context)(struct npt_renderer *renderer,
-                        enum npt_ring_submit_kind kind, void **out_context);
-
    /* Windows kernel driver: a command to the frame queue -- a hardware
     * queue of the kernel device the renderer runs on, of its own, so a
     * command the host holds does not hold up submit_cmd_sync -- with a
@@ -594,14 +588,6 @@ npt_renderer_ring_wait(struct npt_renderer *renderer,
 {
    return renderer->ops.ring_wait &&
           renderer->ops.ring_wait(renderer, kind, id);
-}
-
-static inline bool
-npt_renderer_ring_context(struct npt_renderer *renderer,
-                          enum npt_ring_submit_kind kind, void **out_context)
-{
-   return renderer->ops.ring_context &&
-          renderer->ops.ring_context(renderer, kind, out_context);
 }
 
 static inline bool

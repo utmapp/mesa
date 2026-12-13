@@ -410,6 +410,9 @@ npt_com_iid_needs_instance_ring(const struct npt_device *dev,
       &NPT_IID_ID3D11DeviceContext2,
       &NPT_IID_ID3D11DeviceContext3,
       &NPT_IID_ID3D11DeviceContext4,
+      /* A method of the context in all but name: its calls are ordered
+       * with the context's. */
+      &NPT_IID_ID3D11NeptuneExtContext,
       &NPT_IID_IDXGISwapChain,
       &NPT_IID_IDXGISwapChain1,
       &NPT_IID_IDXGISwapChain2,

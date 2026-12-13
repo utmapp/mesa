@@ -90,6 +90,7 @@ tritonFlushOrdered(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type)
     UINT64 value = 0;
     if (!tritonSubmitFlush(pD, Type, &sync, &value) || !pD->km.hKMContext)
         return;
+    const UINT position = npt_d3d11_context_position(pD->core.pCtx);
     const struct wddm_exec_context_virtual ctx = {
         .d3d = (uintptr_t)pD->km.hKMContext,
     };
@@ -98,7 +99,9 @@ tritonFlushOrdered(PTRITON_DEVICE pD, D3D11_CONTEXT_TYPE Type)
     const NTSTATUS status =
         wddm_wait_syncs_from_gpu(pD->km.Km.pWddm, &ctx, 1, &hSync, &value);
     LeaveCriticalSection(&pD->km.kmCtxLock);
-    if (!NT_SUCCESS(status)) {
+    if (NT_SUCCESS(status)) {
+        pD->km.flushedPosition = position;
+    } else {
         static LONG once;
         if (!InterlockedExchange(&once, 1))
             TR_LOG("flush: the kernel context can not wait for the stream "

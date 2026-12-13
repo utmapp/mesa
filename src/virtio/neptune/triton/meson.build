@@ -47,6 +47,7 @@ triton_winsys_src = files(
   'winsys/tritonResourceKm.c',
   'winsys/tritonResourceNpt.c',
   'winsys/tritonDxgi.c',
+  'winsys/tritonBltExt.c',
   'winsys/tritonHostCapsList.c',
   'winsys/tritonLog.c',
   'winsys/tritonPresent.c',

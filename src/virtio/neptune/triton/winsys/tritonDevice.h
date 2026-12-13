@@ -70,6 +70,15 @@ typedef struct TRITON_KMD_DEVICE {
      * gate (tritonPresentSync). */
     ID3D11Fence                    *pPresentFence;
     UINT64                          presentFenceValue;
+    /* The stream's position (npt_d3d11_context_position) when the last
+     * flush ordered the kernel context behind it: a flush the runtime
+     * asks for only if there are commands is not made while the stream
+     * has not moved from it. */
+    UINT                            flushedPosition;
+    /* The host back end's blit, where it has one (ID3D11NeptuneExtContext,
+     * asked for once when the device is made); NULL: the driver draws its
+     * blits itself. */
+    void                           *pBltExt;
     /* Serialises the present fence's values and every use of the shared
      * internal immediate context from the present path (the fence-value
      * increment, Signal, Flush and the gate's submission, which go out in

@@ -36,7 +36,7 @@
  * stream-output declarations named by semantic and the stream-output-only
  * geometry shader (tritonShader.c, tritonShader12.c), the input layout
  * resolved against the bound vertex shader, the DXGI Blt's drawn blit
- * (tritonBlt.c: a copy cannot stretch or convert on any back end), the
+ * (tritonBlt.c: a copy cannot stretch, convert or turn on any back end), the
  * 11.0 level of a back end which rasterizes 11.1's forced sample counts
  * neither itself nor through the coverage patch (a capability, which the
  * winsys's caps snapshot carries), and the

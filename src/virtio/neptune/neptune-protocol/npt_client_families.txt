@@ -20,6 +20,7 @@ id3d11geometryshader
 id3d11hullshader
 id3d11inputlayout
 id3d11multithread
+id3d11neptuneextcontext
 id3d11on12device
 id3d11pixelshader
 id3d11predicate

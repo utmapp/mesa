@@ -5,7 +5,8 @@
  * The blit the DXGI Blt DDI needs where a copy will not do: a different size
  * or a different format, drawn: a full-target triangle with a shader which
  * samples the source.  Plain D3D11 on the device under the driver, for any
- * winsys.
+ * winsys; one whose back end has a blit of its own may use that instead
+ * where it takes the pair (Neptune's context blit extension, tritonDxgi.c).
  */
 
 #include "tritonCore.h"
@@ -57,7 +58,7 @@ tritonBlitEnsureLocked(TRITON_DEVICE_CORE *pD)
    }
    D3D11_BUFFER_DESC bd;
    memset(&bd, 0, sizeof(bd));
-   bd.ByteWidth = 16;
+   bd.ByteWidth = 32;
    bd.Usage     = D3D11_USAGE_DEFAULT;
    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
    hr = ID3D11Device5_CreateBuffer(pD->pDev, &bd, NULL, &pD->pBlitCB);
@@ -115,6 +116,21 @@ tritonBltHostFormat(const TRITON_DEVICE_CORE *pD, const TRITON_RESOURCE_CORE *r,
                                         : r->Format;
 }
 
+/* Whether triton_blt_stretch would write through another format than the
+ * destination's own (the gamma rules above).  A blit which makes its views
+ * in the textures' own formats gives the same picture only when not. */
+BOOL
+triton_blt_reencodes(const TRITON_DEVICE_CORE *pD, const TRITON_RESOURCE_CORE *dst,
+                     const TRITON_RESOURCE_CORE *src, UINT flags)
+{
+   return (flags & TRITON_BLT_DST_MUTABLE) &&
+          tritonBltEncodeFormat(
+             tritonBltHostFormat(pD, src, flags & TRITON_BLT_SRC_SHARED_FORMAT),
+             tritonBltHostFormat(pD, dst, flags & TRITON_BLT_DST_SHARED_FORMAT)) !=
+             DXGI_FORMAT_UNKNOWN;
+}
+
+
 /* GPU stretch/convert blit: draw the source box into the dst rect through a
  * fullscreen triangle.  CopySubresourceRegion cannot stretch, and the host
  * D3D stack silently copies ZEROS across format families -- the runtime's
@@ -134,7 +150,7 @@ triton_blt_stretch(TRITON_DEVICE_CORE *pD,
                    TRITON_RESOURCE_CORE *dst, UINT DstSubresource,
                    const RECT *pDst,
                    TRITON_RESOURCE_CORE *src, UINT SrcSubresource,
-                   const RECT *box, UINT flags)
+                   const RECT *box, UINT Rotation, UINT flags)
 {
    const UINT DstLeft = pDst->left, DstTop = pDst->top;
    const UINT DstRight = pDst->right, DstBottom = pDst->bottom;
@@ -222,11 +238,33 @@ triton_blt_stretch(TRITON_DEVICE_CORE *pD,
    /* Quad UV [0,1]^2 -> source box in normalised source-texture coords. */
    UINT sw = src->Width  >> srcMip;  if (!sw) sw = 1;
    UINT sh = src->Height >> srcMip;  if (!sh) sh = 1;
-   FLOAT consts[4];
-   consts[0] = (FLOAT)(box->right - box->left) / (FLOAT)sw;
-   consts[1] = (FLOAT)(box->bottom - box->top) / (FLOAT)sh;
-   consts[2] = (FLOAT)box->left / (FLOAT)sw;
-   consts[3] = (FLOAT)box->top  / (FLOAT)sh;
+   const FLOAT du = (FLOAT)(box->right - box->left) / (FLOAT)sw;
+   const FLOAT dv = (FLOAT)(box->bottom - box->top) / (FLOAT)sh;
+   const FLOAT u0 = (FLOAT)box->left / (FLOAT)sw;
+   const FLOAT v0 = (FLOAT)box->top  / (FLOAT)sh;
+   /* m (the rows of a 2x2 matrix) and o of tritonBlit.hlsl.  A rotated
+    * display mode turns the picture as its pictures are turned, which is
+    * counter-clockwise by the mode's angle (DEVMODE.dmDisplayOrientation;
+    * the same convention as the host's own blit, dxn_embedder.h):
+    * ROTATE90 puts the source's top left corner at the destination's
+    * bottom left. */
+   FLOAT consts[8] = { du, 0.f, 0.f, dv, u0, v0, 0.f, 0.f };
+   switch (Rotation) {
+   case DXGI_DDI_MODE_ROTATION_ROTATE90:   /* u = 1 - y, v = x */
+      consts[0] = 0.f; consts[1] = -du; consts[2] = dv; consts[3] = 0.f;
+      consts[4] = u0 + du; consts[5] = v0;
+      break;
+   case DXGI_DDI_MODE_ROTATION_ROTATE180:  /* u = 1 - x, v = 1 - y */
+      consts[0] = -du; consts[3] = -dv;
+      consts[4] = u0 + du; consts[5] = v0 + dv;
+      break;
+   case DXGI_DDI_MODE_ROTATION_ROTATE270:  /* u = y, v = 1 - x */
+      consts[0] = 0.f; consts[1] = du; consts[2] = -dv; consts[3] = 0.f;
+      consts[4] = u0; consts[5] = v0 + dv;
+      break;
+   default:
+      break;
+   }
 
    tritonContextLock(pD);
    if (!tritonBlitEnsureLocked(pD)) {

@@ -411,7 +411,8 @@ typedef struct TRITON_SHADER {
 } TRITON_SHADER, *PTRITON_SHADER;
 
 /* A blit which a copy cannot do: the source box drawn into the destination
- * rectangle, stretched and converted (tritonBlt.c), drawn on the device's
+ * rectangle, stretched, converted and turned by Rotation, a
+ * DXGI_DDI_MODE_ROTATION (tritonBlt.c), drawn on the device's
  * immediate context under its lock (pfnContextLock).  What the caller knows of the
  * two textures and the description does not say: */
 /* its host texture has the host's format of a shared texture, not its own */
@@ -424,7 +425,11 @@ HRESULT triton_blt_stretch(TRITON_DEVICE_CORE *pD,
                            TRITON_RESOURCE_CORE *dst, UINT DstSubresource,
                            const RECT *pDst,
                            TRITON_RESOURCE_CORE *src, UINT SrcSubresource,
-                           const RECT *pSrc, UINT flags);
+                           const RECT *pSrc, UINT Rotation, UINT flags);
+
+BOOL triton_blt_reencodes(const TRITON_DEVICE_CORE *pD,
+                          const TRITON_RESOURCE_CORE *dst,
+                          const TRITON_RESOURCE_CORE *src, UINT flags);
 
 /* Binds the geometry shader the host makes of the bound vertex or domain
  * shader when stream output is bound with none (tritonShader.c). */

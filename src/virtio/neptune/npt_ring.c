@@ -1162,6 +1162,15 @@ npt_ring_flush(struct npt_ring *ring)
    npt_ring_unlock_and_notify(ring);
 }
 
+uint32_t
+npt_ring_position(struct npt_ring *ring)
+{
+   npt_ring_lock_acquire(&ring->lock);
+   const uint32_t cur = ring->cur;
+   npt_ring_lock_release(&ring->lock);
+   return cur;
+}
+
 bool
 npt_ring_flush_submit(struct npt_ring *ring, const uint32_t *primaries,
                       unsigned primary_count, uint32_t *out_sync,

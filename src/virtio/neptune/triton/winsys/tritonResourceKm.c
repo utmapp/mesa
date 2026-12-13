@@ -538,22 +538,22 @@ tritonAcquireResource(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes, HANDLE h)
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDev.pDrvPrivate);
     (void)hRes;
     /* The runtime's sync token for the surface, on the context this device
-     * presents and hands surfaces on with and on the one its flushes are
-     * submitted on: the kernel then holds what is queued on them behind
-     * what the other devices rendered before they released the surface.
-     * That orders kernel packets.  The stream itself the host reads from
-     * the ring as soon as it is published, whenever the kernel lets the
-     * flush's submission through; what orders the rendering is that the
-     * other device's release waited for its own. */
+     * presents, flushes and hands surfaces on with: the kernel then holds
+     * what is queued there behind what the other devices rendered before
+     * they released the surface.  This orders the kernel's packets on that
+     * context only.  The host reads the stream from the ring as soon as it
+     * is published; ordering the rendering itself behind the other
+     * device's is left to the host.  The transport's queues are not named:
+     * nothing on them is what another device waits for, and holding them
+     * would hold this device's waits for the host behind the other
+     * device's frame. */
     if (pD && h && pD->km.hKMContext) {
-        struct wddm_exec_context_virtual ctx[2] = { { .d3d = (uintptr_t)pD->km.hKMContext } };
-        unsigned count = 1;
-        HANDLE flushContext = NULL;
-        if (npt_d3d11_flush_kernel_context(pD->core.pCtx, &flushContext))
-            ctx[count++].d3d = (uintptr_t)flushContext;
+        const struct wddm_exec_context_virtual ctx = {
+            .d3d = (uintptr_t)pD->km.hKMContext,
+        };
         EnterCriticalSection(&pD->km.kmCtxLock);
         const NTSTATUS status =
-            wddm_acquire_sync_token(pD->km.Km.pWddm, (uintptr_t)h, count, ctx);
+            wddm_acquire_sync_token(pD->km.Km.pWddm, (uintptr_t)h, 1, &ctx);
         LeaveCriticalSection(&pD->km.kmCtxLock);
         if (!NT_SUCCESS(status) && status != STATUS_NOT_SUPPORTED)
             TR_LOG("AcquireResource: sync token 0x%08lx", (unsigned long)status);

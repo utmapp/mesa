@@ -72,9 +72,22 @@ BOOL npt_d3d11_context_flush(void *context_wrapper,
                              D3D11_CONTEXT_TYPE ContextType,
                              const UINT *primaries, UINT primary_count,
                              UINT *out_sync, UINT64 *out_sync_value);
+/* The stream's position, which every command recorded on it moves. */
+UINT npt_d3d11_context_position(void *context_wrapper);
 
-/* The kernel context those submissions are made on. */
-BOOL npt_d3d11_flush_kernel_context(void *context_wrapper, HANDLE *out_context);
+/* ---- the host back end's own blit (npt_overrides_event_handles.c) ---- */
+
+/* The extension interface of the immediate context, one reference, or NULL
+ * when the host's back end has no blit of its own. */
+void *npt_d3d11_context_blt_ext(void *context_wrapper);
+/* One subresource rectangle onto another through it, scaled, converted and
+ * turned (rotation: a DXGI_MODE_ROTATION; filter: 0 point, 1 linear); NULL
+ * rectangles are whole subresources.  The context's state is untouched. */
+void npt_d3d11_ext_blt(void *ext, void *dst_resource, UINT dst_subresource,
+                       const RECT *dst_rect, void *src_resource,
+                       UINT src_subresource, const RECT *src_rect, UINT filter,
+                       UINT rotation);
+void npt_d3d11_ext_release(void *ext);
 
 /* ---- D3D12 (npt_overrides_d3d12_*.c) ---- */
 

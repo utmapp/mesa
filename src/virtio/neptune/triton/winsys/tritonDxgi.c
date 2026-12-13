@@ -422,7 +422,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
                     UINT DstLeft, UINT DstTop, UINT DstRight, UINT DstBottom,
                     DXGI_DDI_HRESOURCE hSrc, UINT SrcSubresource,
                     UINT SrcLeft, UINT SrcTop, UINT SrcRight, UINT SrcBottom,
-                    DXGI_DDI_ARG_BLT_FLAGS Flags)
+                    DXGI_DDI_ARG_BLT_FLAGS Flags, DXGI_DDI_MODE_ROTATION Rotate)
 {
    PTRITON_DEVICE   pD  = (PTRITON_DEVICE)(uintptr_t)hDevice;
    PTRITON_RESOURCE dst = (PTRITON_RESOURCE)(uintptr_t)hDst;
@@ -466,6 +466,23 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
       }
    }
 
+   /* A blt with no destination rectangle which has to be drawn -- a rotated
+    * display mode, a stretch or a conversion, which a copy cannot do (it
+    * copies zeros across format families) -- draws into the whole
+    * destination. */
+   if ((Rotate == DXGI_DDI_MODE_ROTATION_ROTATE90 ||
+        Rotate == DXGI_DDI_MODE_ROTATION_ROTATE180 ||
+        Rotate == DXGI_DDI_MODE_ROTATION_ROTATE270 ||
+        Flags.Stretch || Flags.Convert ||
+        src->core.Format != dst->core.Format) &&
+       (DstRight <= DstLeft || DstBottom <= DstTop)) {
+      UINT dw, dh;
+      tritonDxgiSubresourceExtent(dst, DstSubresource, &dw, &dh);
+      DstLeft = DstTop = 0;
+      DstRight = dw;
+      DstBottom = dh;
+   }
+
    const UINT dstW = (DstRight  > DstLeft) ? DstRight  - DstLeft : 0;
    const UINT dstH = (DstBottom > DstTop)  ? DstBottom - DstTop  : 0;
 
@@ -481,12 +498,17 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
     * it has no stretch semantics, and the host silently copies ZEROS
     * between different format families (the blt-model exclusive-fullscreen
     * present is exactly such a blt -- see triton_blt_stretch).  Route
-    * them through the draw-based blit; same-format 1:1 blts (DWM's
-    * redirection copies) keep the plain copy below. */
+    * them through the back end's blit or the driver's draw; same-format
+    * 1:1 blts (DWM's redirection copies) keep the plain copy below. */
    {
       const UINT bw = box.right  - box.left;
       const UINT bh = box.bottom - box.top;
-      const BOOL needStretch = Flags.Stretch || Flags.Convert ||
+      /* A rotated display mode: the picture is turned on its way to the
+       * primary, which a copy cannot do. */
+      const BOOL turned = Rotate == DXGI_DDI_MODE_ROTATION_ROTATE90 ||
+                          Rotate == DXGI_DDI_MODE_ROTATION_ROTATE180 ||
+                          Rotate == DXGI_DDI_MODE_ROTATION_ROTATE270;
+      const BOOL needStretch = Flags.Stretch || Flags.Convert || turned ||
                                (dstW && bw != dstW) ||
                                (dstH && bh != dstH) ||
                                src->core.Format != dst->core.Format;
@@ -500,9 +522,27 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
             (src->km.IsPresentable ? TRITON_BLT_SRC_SHARED_FORMAT : 0) |
             (dst->km.IsPresentable ? TRITON_BLT_DST_SHARED_FORMAT : 0) |
             (dst->km.IsShared || dst->km.IsPresentable ? TRITON_BLT_DST_MUTABLE : 0);
-         HRESULT shr = triton_blt_stretch(&pD->core, &dst->core, DstSubresource,
-                                          &dstRect, &src->core, SrcSubresource,
-                                          &srcRect, how);
+         HRESULT shr;
+         if (pD->km.pBltExt && triton_blt_back_end_takes(&dst->core, &src->core) &&
+             !triton_blt_reencodes(&pD->core, &dst->core, &src->core, how)) {
+            /* The back end's own blit: no shaders or state of the driver's
+             * on the application's context, and so nothing for the runtime
+             * to put back.  It makes its views in the textures' own
+             * formats, which is what the driver's draw does unless the
+             * gamma rules have it write through the destination's sRGB
+             * twin; such a blit the driver still draws.  Linear, as the
+             * driver's sampler is. */
+            tritonPresentLock(pD);
+            npt_d3d11_ext_blt(pD->km.pBltExt, dst->core.pResource, DstSubresource,
+                              &dstRect, src->core.pResource, SrcSubresource,
+                              &srcRect, 1u /* linear */, (UINT)Rotate);
+            tritonPresentUnlock(pD);
+            shr = S_OK;
+         } else {
+            shr = triton_blt_stretch(&pD->core, &dst->core, DstSubresource,
+                                     &dstRect, &src->core, SrcSubresource,
+                                     &srcRect, Rotate, how);
+         }
          if (SUCCEEDED(shr)) {
             tritonMarkWritten(&pD->core, &dst->core);
             {
@@ -516,7 +556,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
    }
 
    /* Clamp the copied extent to the smaller of src box and dst rect (only
-    * reachable when the draw-based blit is unavailable). */
+    * reachable when neither blit could run). */
    if (dstW && (box.right - box.left) != dstW) {
       TR_STUB("DxgiBlt stretch width (copy clamped)");
       if (box.right - box.left > dstW)
@@ -581,7 +621,7 @@ tritonDxgiBlt(DXGI_DDI_ARG_BLT *pArgs)
                               pArgs->DstRight, pArgs->DstBottom,
                               pArgs->hSrcResource, pArgs->SrcSubresource,
                               0, 0, srcW, srcH,
-                              pArgs->Flags);
+                              pArgs->Flags, pArgs->Rotate);
 }
 
 static HRESULT APIENTRY
@@ -613,7 +653,7 @@ tritonDxgiBlt1(DXGI_DDI_ARG_BLT1 *pArgs)
                               pArgs->hSrcResource, pArgs->SrcSubresource,
                               pArgs->SrcLeft, pArgs->SrcTop,
                               pArgs->SrcRight, pArgs->SrcBottom,
-                              pArgs->Flags);
+                              pArgs->Flags, pArgs->Rotate);
 }
 
 static HRESULT APIENTRY

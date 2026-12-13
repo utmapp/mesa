@@ -31,6 +31,7 @@
 #include "npt_ring.h"
 
 #include "neptune-protocol/npt_protocol_client_id3d11devicecontext.h"
+#include "neptune-protocol/npt_protocol_client_id3d11neptuneextcontext.h"
 #include "neptune-protocol/npt_protocol_client_id3d12device.h"
 #include "neptune-protocol/npt_protocol_client_id3d12fence.h"
 #include "neptune-protocol/npt_protocol_defs.h"
@@ -216,21 +217,62 @@ npt_d3d11_context_flush(void *context_wrapper, D3D11_CONTEXT_TYPE ContextType,
    return 1;
 }
 
-/* The kernel context the flushes of a device's stream are submitted on
- * (npt_d3d11_context_flush), for the runtime's callbacks. */
-BOOL
-npt_d3d11_flush_kernel_context(void *context_wrapper, HANDLE *out_context);
+/* The position of a device's stream, which every command recorded on it
+ * moves: a driver compares it with the one its last flush left. */
+UINT
+npt_d3d11_context_position(void *context_wrapper);
 
-BOOL
-npt_d3d11_flush_kernel_context(void *context_wrapper, HANDLE *out_context)
+UINT
+npt_d3d11_context_position(void *context_wrapper)
 {
    struct npt_device *dev = npt_com_self_device(context_wrapper);
-   void *ctx = NULL;
-   if (!dev || !npt_renderer_ring_context(dev->renderer,
-                                          NPT_RING_SUBMIT_ASYNC, &ctx))
-      return 0;
-   *out_context = (HANDLE)ctx;
-   return 1;
+   return dev && dev->ring ? npt_ring_position(dev->ring) : 0;
+}
+
+/* ---------- ID3D11NeptuneExtContext, for a driver ---------- */
+
+/* The host back end's own blit, if it has one: the extension interface of
+ * an immediate context, or NULL.  One reference, to be released. */
+void *
+npt_d3d11_context_blt_ext(void *context_wrapper);
+
+void *
+npt_d3d11_context_blt_ext(void *context_wrapper)
+{
+   void *ext = NULL;
+   if (!context_wrapper ||
+       NPT_FAILED(npt_id3d11devicecontext_default_QueryInterface(
+          context_wrapper, &NPT_IID_ID3D11NeptuneExtContext, &ext)))
+      return NULL;
+   return ext;
+}
+
+void
+npt_d3d11_ext_blt(void *ext, void *dst_resource, UINT dst_subresource,
+                  const RECT *dst_rect, void *src_resource,
+                  UINT src_subresource, const RECT *src_rect, UINT filter,
+                  UINT rotation);
+
+void
+npt_d3d11_ext_blt(void *ext, void *dst_resource, UINT dst_subresource,
+                  const RECT *dst_rect, void *src_resource,
+                  UINT src_subresource, const RECT *src_rect, UINT filter,
+                  UINT rotation)
+{
+   npt_id3d11neptuneextcontext_default_Blt(
+      ext, (ID3D11Resource *)dst_resource, dst_subresource, dst_rect,
+      (ID3D11Resource *)src_resource, src_subresource, src_rect, filter,
+      (DXGI_MODE_ROTATION)rotation);
+}
+
+void
+npt_d3d11_ext_release(void *ext);
+
+void
+npt_d3d11_ext_release(void *ext)
+{
+   if (ext)
+      npt_com_default_release(ext);
 }
 
 void
