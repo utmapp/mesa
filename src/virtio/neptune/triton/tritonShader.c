@@ -32,7 +32,6 @@ tritonSigScratch(TRITON_DEVICE_CORE *pD)
 #include "tritonDdiGen.h"     /* tritonHsSetShader, tritonCsSetShader */
 
 /* Declared early so tritonVsSetShader can call it. */
-BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD);
 
 /* Choose the DDI signature-entry stride based on interface version: 10.0
  * and 11.0 tables pass D3D10DDIARG_SIGNATURE_ENTRY (12 B); the 11.1 table
@@ -249,21 +248,6 @@ tritonDestroyShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     s->cbBytecode = 0;
 }
 
-void APIENTRY
-tritonVsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
-{
-    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    if (!pD) return;
-    pD->pWa->pBoundReconVS = NULL;
-    pD->pCurrentVS = s;
-    /* The resolver binds the VS itself (or its format-reconciled copy)
-     * whenever it binds a layout. */
-    if (!tritonResolveInputLayout(pD))
-        ID3D11DeviceContext4_VSSetShader(pD->pCtx,
-            (s && s->core.u.pVS) ? s->core.u.pVS : NULL, NULL, 0);
-    tritonBindSoOnlyGS(pD);
-}
 
 /* Target-independent rasterization: a ForcedSampleCount N > 1 with render
  * targets bound (single-sample, by the D3D11.1 rules) gives the pixel shader

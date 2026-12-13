@@ -25,6 +25,9 @@ extern "C" {
 void tritonInstallDXGIFuncs(PTRITON_DEVICE pD,
                             const D3D10DDIARG_CREATEDEVICE *pArgs);
 
+void tritonPresentLock(PTRITON_DEVICE pD);
+HRESULT tritonDxgiBltStretch(PTRITON_DEVICE pD, PTRITON_RESOURCE dst, UINT DstSubresource, UINT DstLeft, UINT DstTop, UINT DstRight, UINT DstBottom, PTRITON_RESOURCE src, UINT SrcSubresource, const D3D11_BOX *box);
+void tritonPresentUnlock(PTRITON_DEVICE pD);
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

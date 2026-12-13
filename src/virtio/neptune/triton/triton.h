@@ -554,6 +554,9 @@ void tritonResourceSyncPresentCompanion(TRITON_DEVICE_CORE *pD, PTRITON_RESOURCE
  * and the table fills (generated, gen/triton_ddi_gen.py). */
 #include "tritonDdiGen.h"
 
+D3D11_SUBRESOURCE_DATA * tritonBuildInitData(const D3D11DDIARG_CREATERESOURCE *a, BOOL *pOom);
+BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD);
+void tritonUnbindReconVs(TRITON_DEVICE_CORE *pD);
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

@@ -743,4 +743,12 @@ triton12CubeArrayView(PTRITON12_RESOURCE r, UINT numCubes, UINT firstFace)
     return numCubes > 1 || firstFace;
 }
 
+void t12HeapProps(const D3D12DDIARG_CREATEHEAP_0001 *pH, D3D12_HEAP_PROPERTIES *pProps);
+BOOL t12IsSimpleTexture2D(const D3D12DDIARG_CREATERESOURCE_0003 *pRes);
+void convert_D3D12DDI_HEAP_FLAGS_D3D12_HEAP_FLAGS(const D3D12DDI_HEAP_FLAGS *in, D3D12_HEAP_FLAGS *out);
+BOOL t12RowMajorCapable(const D3D12DDIARG_CREATERESOURCE_0003 *pRes);
+void t12ResourceDesc(const D3D12DDIARG_CREATERESOURCE_0003 *pR, D3D12_RESOURCE_DESC *pDesc);
+void t12UseCpuLayout(PTRITON12_DEVICE p, PTRITON12_RESOURCE r, const D3D12DDIARG_CREATERESOURCE_0003 *pRes, const D3D12_HEAP_PROPERTIES *pProps, D3D12_RESOURCE_DESC *pDesc);
+VOID t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs, D3D12DDI_HSHADER hShader, const char *tag, int tessellation);
+BOOL t12StreamOutputDesc(const TRITON12_SHADER *gs, const TRITON12_SHADER *src, D3D12_SO_DECLARATION_ENTRY *entries, TritonDxbcSig *sigs, UINT maxSigs, D3D12_STREAM_OUTPUT_DESC *out);
 #endif /* TRITON12_H */
