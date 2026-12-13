@@ -110,7 +110,10 @@ t12CreateShaderCommon(const D3D12DDIARG_CREATE_SHADER_0010 *pArgs,
         memcpy(copy, tok, cb);
         /* An app's container may come without a digest (DXIL built without
          * dxil.dll, experimental shader models): sign the copy, as the
-         * host's cache key would be the same for every such program. */
+         * host's cache key would be the same for every such program.  The
+         * host takes DXIL in a signed container only, and every host D3D12
+         * is offered on takes DXIL (triton12GetSupportedVersions): this is
+         * no workaround, and no flag or capability decides it. */
         static const BYTE zero[16];
         if (!memcmp((const BYTE *)copy + 4, zero, sizeof(zero)))
             tritonDxbcSign(copy, cb);
