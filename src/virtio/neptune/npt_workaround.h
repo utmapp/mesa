@@ -2,10 +2,10 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * Guest-side access to the host backend's workaround flags. The host reports
- * the NPT_WA_* bits for the loaded backend once at ring create; the guest reads
- * them from the primary ring blob and gates the corresponding host-backend-
- * specific shader/cap patches on them.
+ * Guest-side constants of the host backend's workaround flags.  The host
+ * reports the NPT_WA_* bits for the loaded backend once at ring create, in
+ * the ring blob at NPT_RING_WORKAROUND_OFFSET; a device reads them there
+ * (npt_device_workaround_flags), and a driver maps them to its own keys.
  */
 #ifndef NPT_WORKAROUND_H
 #define NPT_WORKAROUND_H
@@ -51,15 +51,5 @@ uint32_t npt_host_backend(void);
  * Lands in the free 132..192 gap, 4-aligned and disjoint from the other
  * host-owned words. */
 #define NPT_RING_WORKAROUND_OFFSET 160u
-
-/* The host workaround flags (NPT_WA_* bits, without NPT_WA_FLAGS_PRESENT) that
- * the host reported for this device's backend. Read once from the primary ring
- * blob and cached; returns 0 before the host has written the word or when no
- * device exists. Safe to call from any Triton shader/query path. */
-uint32_t npt_host_workaround_flags(void);
-
-/* The flags as the host published them with its capset: what
- * npt_host_workaround_flags answers until a device's ring carries them. */
-void npt_host_workaround_flags_publish(uint32_t flags);
 
 #endif /* NPT_WORKAROUND_H */

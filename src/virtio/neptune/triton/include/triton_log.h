@@ -4,7 +4,7 @@
  *
  * Logging and DDI-entry macros.
  *
- *   TR_LOG(fmt, ...)  - OutputDebugStringA debug print.
+ *   TR_LOG(fmt, ...)  - a line to triton_log_raw.
  *   TR_LOG_HOT        - per-call trace, compiled out unless TRITON_HOT_LOG.
  *   TR_LOG_HR(hr, ..) - logs on failure; on success only as TR_LOG_HOT.
  *   TR_STUB(name)     - logs "Triton: STUB <name>" once per thunk.
@@ -20,10 +20,10 @@
 extern "C" {
 #endif
 
-static inline void triton_log_raw(const char *line)
-{
-    OutputDebugStringA(line);
-}
+/* Where a log line goes: the winsys's to say (the Neptune driver's goes to
+ * OutputDebugStringA, winsys/tritonLog.c), so that another can send it
+ * where it keeps its own. */
+void triton_log_raw(const char *line);
 
 #define TR_LOG(fmt, ...) do {                                         \
         char _trbuf[512];                                             \

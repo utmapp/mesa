@@ -268,62 +268,19 @@ static _Atomic int g_npt_device_mutex_inited;
 static uint32_t g_npt_device_use_count;  /* protected by g_npt_device_mutex */
 #endif
 
-/* The host backend's workaround flags, read from the primary ring blob and
- * cached on the first read that sees NPT_WA_FLAGS_PRESENT.  Every consumer is a
- * device-level DDI, so it runs after D3D11CreateDevice has blocked for its reply
- * on the primary ring, and the host writes the word before it creates the ring
- * thread that serves that reply -- the flags are always present by the first
- * read that matters, and the zero return is only defence in depth.
- *
- * The Wine path passes prebuilt DXBC and never calls this, so it returns 0
- * there. */
-static atomic_uint npt_wa_cached;
-
-/* A device whose first reply came back: the host has written the flags in
- * its primary ring.  Devices of the D3D runtime are not the singleton the
- * reader below looks at. */
-void
-npt_device_note_workaround_flags(struct npt_device *dev)
+/* The host back end's workaround flags (NPT_WA_*) as the host wrote them in
+ * the device's primary ring, which it does before it serves the ring's
+ * first reply: a device a caller has has them.  The host computes one word
+ * for its back-end library, which its capset publishes per API too
+ * (NPT_CAPSET_D3D_WORKAROUND_FLAGS). */
+uint32_t
+npt_device_workaround_flags(struct npt_device *dev)
 {
    if (!dev || !dev->ring || !dev->ring->wa_word)
-      return;
-   uint32_t w = atomic_load_explicit(dev->ring->wa_word, memory_order_acquire);
-   if (w & NPT_WA_FLAGS_PRESENT)
-      atomic_store_explicit(&npt_wa_cached, w, memory_order_relaxed);
-}
-
-/* The flags as the host published them with its capset, for a caller which
- * asks before any device has a ring to read them from. */
-static atomic_uint npt_wa_published;
-
-void
-npt_host_workaround_flags_publish(uint32_t flags)
-{
-   atomic_store_explicit(&npt_wa_published, flags | NPT_WA_FLAGS_PRESENT,
-                         memory_order_relaxed);
-}
-
-uint32_t
-npt_host_workaround_flags(void)
-{
-   atomic_uint *const cached = &npt_wa_cached;
-   uint32_t c = atomic_load_explicit(cached, memory_order_relaxed);
-   if (c & NPT_WA_FLAGS_PRESENT)
-      return c & ~(uint32_t)NPT_WA_FLAGS_PRESENT;
-   c = atomic_load_explicit(&npt_wa_published, memory_order_relaxed);
-   if (c & NPT_WA_FLAGS_PRESENT)
-      return c & ~(uint32_t)NPT_WA_FLAGS_PRESENT;
-#if !defined(__WINE__)
-   struct npt_device *dev = g_npt_device;
-   if (dev && dev->ring && dev->ring->wa_word) {
-      uint32_t w = atomic_load_explicit(dev->ring->wa_word, memory_order_acquire);
-      if (w & NPT_WA_FLAGS_PRESENT) {
-         atomic_store_explicit(cached, w, memory_order_relaxed);
-         return w & ~(uint32_t)NPT_WA_FLAGS_PRESENT;
-      }
-   }
-#endif
-   return 0;
+      return 0;
+   const uint32_t w =
+      atomic_load_explicit(dev->ring->wa_word, memory_order_acquire);
+   return (w & NPT_WA_FLAGS_PRESENT) ? w & ~(uint32_t)NPT_WA_FLAGS_PRESENT : 0;
 }
 
 static void npt_device_destroy(struct npt_device *dev);

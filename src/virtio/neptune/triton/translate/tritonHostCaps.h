@@ -2,12 +2,17 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * The host's published D3D capabilities, for the adapter-scope GetCaps
- * handlers.
+ * What the D3D implementation under the driver can do, for the
+ * adapter-scope GetCaps handlers: its CheckFeatureSupport answers, taken
+ * once per adapter (the snapshots).  What it cannot do as the API says, and
+ * the driver stands in for, is a workaround of its provider's flags word
+ * (tritonWaConfig.h), never a fact of these.
  *
- * The DDI caps the runtime asks for at OpenAdapter time are answered
- * from the list of the back end's CheckFeatureSupport answers which the
- * host publishes behind its capset, parsed once per adapter.  Every field
+ * The DDI caps the runtime asks for at OpenAdapter time are answered before
+ * there is a device to ask, so the winsys hands the snapshots in: a Neptune
+ * winsys from the list of the back end's CheckFeatureSupport answers which
+ * the host publishes behind its capset, another by asking its own
+ * implementation.  The handlers do not know which.  Every field
  * the handlers report goes through one of three policies, which is the
  * only hand-maintained part:
  *
@@ -75,17 +80,21 @@ struct triton_hc12_options11 {
     BOOL AtomicInt64OnDescriptorHeapResourceSupported;
 };
 
-/* enum triton_backend (tritonNeptune.h) as a word for the log. */
-const char *tritonHostBackendName(UINT backend);
-
 struct triton_host_caps12 {
-    /* The host's D3D12 back end, enum triton_backend. */
-    UINT backend;
     /* A host device answered; `have` says which features returned S_OK.
      * A feature the host rejects (E_INVALIDARG = no case in its switch)
      * is absent, so the handler keeps its zero fill for that field. */
     BOOL probed;
     UINT have;
+    /* The highest feature level the back end's D3D12 device runs at (its
+     * FEATURE_LEVELS answer); 0: none, which offers no pipeline. */
+    D3D_FEATURE_LEVEL featureLevel;
+    /* The back end creates a ROW_MAJOR texture on a CPU-visible heap,
+     * which is the only layout with a CPU address. */
+    BOOL rowMajorOnCpuHeap;
+    /* It stores a ROW_MAJOR texture with its rows packed, at the size of
+     * a row rather than at GetCopyableFootprints' aligned pitch. */
+    BOOL rowMajorTightRows;
     D3D12_FEATURE_DATA_D3D12_OPTIONS            options;
     D3D12_FEATURE_DATA_ARCHITECTURE1            arch1;
     D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT gpuva;
@@ -104,15 +113,6 @@ struct triton_host_caps12 {
     UINT                                        globalRealtimeQueueFlags;
 };
 
-/* Fill \p out from the host's published list of D3D capabilities (the
- * D3D12 entries; npt_capset_d3d_entry).  An entry is taken only when its
- * size is the one of the structure here: one of another size is as absent,
- * and the handler keeps its zero fill for that field.  out->probed is
- * whether the host made a D3D12 device to answer from.  *pRowMajor: the
- * host creates a row-major texture on a CPU-visible heap. */
-void tritonHostCaps12FromList(struct triton_host_caps12 *out, UINT backend,
-                              const void *list, UINT listSize,
-                              BOOL *pRowMajor);
 
 /* ---------- D3D11 ---------- */
 
@@ -130,9 +130,12 @@ enum {
     TRITON_HC11_SHADERCACHE = 1u << 10,
 };
 
+/* The D3D11 snapshot of a device the winsys can ask itself: its feature
+ * level and its CheckFeatureSupport answers, each feature it answers
+ * marked in `have` (tritonHostCaps.c). */
+void tritonHostCaps11FromDevice(struct triton_host_caps11 *s, ID3D11Device *dev);
+
 struct triton_host_caps11 {
-    /* The host's D3D11 back end, enum triton_backend. */
-    UINT backend;
     BOOL probed;
     UINT have;
     D3D_FEATURE_LEVEL featureLevel;
@@ -149,10 +152,6 @@ struct triton_host_caps11 {
     D3D11_FEATURE_DATA_SHADER_CACHE             shaderCache;
 };
 
-/* D3D11 twin: the D3D11 entries, and the feature level the host's device
- * reached. */
-void tritonHostCaps11FromList(struct triton_host_caps11 *out, UINT backend,
-                              const void *list, UINT listSize);
 
 /* ---------- policy ledger ---------- */
 

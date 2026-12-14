@@ -13,6 +13,7 @@
 
 #include "tritonDevice12.h"
 #include "tritonSharedBridge.h"
+#include "tritonResourceNpt.h"
 #include "npt_shared_texture.h"
 #include "virtio/virtio-gpu/virtio_wddm_uapi.h"   /* VIOGPU escape / allocation ABI */
 #include "triton_log.h"
@@ -93,7 +94,7 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
     d.MiscFlags      = D3D11_RESOURCE_MISC_SHARED;
 
     TRITON_ALLOC_PRIVATE ap;
-    if (!tritonKmFillSharedAlloc(&ap, pSurf, &d, primary))
+    if (!tritonNptFillSharedAlloc(&ap, pSurf, &d, primary))
         return FALSE;
     const VIRTIO_WDDM_CreateResource resPriv = {
         .tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG,

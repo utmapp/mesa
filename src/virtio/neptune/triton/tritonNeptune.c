@@ -8,6 +8,7 @@
  */
 
 #include "tritonSharedBridge.h"
+#include "tritonWaConfig.h"
 
 #include <string.h>
 
@@ -43,18 +44,6 @@ _Static_assert(TRITON_HOSTCAP_D3D12 == NPT_CAPSET_CAP_D3D12 &&
                TRITON_HOSTCAP_D3D11_TIR == NPT_CAPSET_CAP_D3D11_TIR,
                "host capset bit assignment mismatch");
 
-_Static_assert(TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK ==
-                  NPT_WA_WIDEN_SCALAR_VS_INPUT_MASK &&
-               TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT ==
-                  NPT_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT &&
-               TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT ==
-                  NPT_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT &&
-               TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR ==
-                  NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR &&
-               TRITON_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS ==
-                  NPT_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS &&
-               TRITON_WA_STREAM_OUTPUT_GAPS == NPT_WA_STREAM_OUTPUT_GAPS,
-               "workaround bit assignment mismatch");
 _Static_assert(TRITON_BACKEND_UNKNOWN == NPT_HOST_BACKEND_UNKNOWN &&
                TRITON_BACKEND_D3DMETAL == NPT_HOST_BACKEND_D3DMETAL &&
                TRITON_BACKEND_DXMT == NPT_HOST_BACKEND_DXMT &&
@@ -62,28 +51,29 @@ _Static_assert(TRITON_BACKEND_UNKNOWN == NPT_HOST_BACKEND_UNKNOWN &&
                TRITON_BACKEND_VKD3D_PROTON == NPT_HOST_BACKEND_VKD3D_PROTON,
                "back end identity mismatch");
 
-/* The host as the adapter found it (triton_npt_set_host): the capset's
- * flags.  One host per process. */
-static struct {
-   _Atomic uint32_t caps_flags;
-} g_host;
-
-void
-triton_npt_set_host(uint32_t caps_flags);
-
-void
-triton_npt_set_host(uint32_t caps_flags)
+/* The workarounds the host asks for, in its protocol's bits, as Triton's
+ * own keys (tritonWaConfig.h): each protocol bit names the patch of the
+ * same name. */
+uint32_t
+triton_npt_wa_flags(uint32_t npt_flags)
 {
-   atomic_store_explicit(&g_host.caps_flags, caps_flags, memory_order_relaxed);
-}
-
-void
-triton_npt_publish_workaround_flags(uint32_t flags);
-
-void
-triton_npt_publish_workaround_flags(uint32_t flags)
-{
-   npt_host_workaround_flags_publish(flags);
+   static const struct { uint32_t npt, triton; } map[] = {
+      { NPT_WA_WIDEN_SCALAR_VS_INPUT_MASK, TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK },
+      { NPT_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT,
+        TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT },
+      { NPT_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT,
+        TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT },
+      { NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR,
+        TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR },
+      { NPT_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS,
+        TRITON_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS },
+      { NPT_WA_STREAM_OUTPUT_GAPS, TRITON_WA_STREAM_OUTPUT_GAPS },
+   };
+   uint32_t flags = 0;
+   for (unsigned i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+      if (npt_flags & map[i].npt)
+         flags |= map[i].triton;
+   return flags;
 }
 
 _Static_assert(TRITON_CAPSET_ID == NPT_CAPSET_ID &&
@@ -140,17 +130,6 @@ triton_npt_d3d_caps_entry(const void *list, uint32_t list_size, unsigned api,
    return false;
 }
 
-uint32_t
-triton_npt_capset_flags(void)
-{
-   return atomic_load_explicit(&g_host.caps_flags, memory_order_relaxed);
-}
-
-uint32_t
-triton_npt_workaround_flags(void)
-{
-   return npt_host_workaround_flags();
-}
 
 uint32_t
 triton_npt_shared_host_format(uint32_t dxgi_format)

@@ -16,7 +16,7 @@
 #include "triton_log.h"
 #include "tritonDxbc.h"
 #include "tritonDxil.h"
-#include "tritonNeptune.h"
+#include "tritonWaConfig.h"
 
 VOID
 t12CreateShaderCommon(const struct triton_wa_config *cfg,
@@ -117,7 +117,7 @@ t12CreateShaderCommon(const struct triton_wa_config *cfg,
         nPatch = pArgs->IOSignatures.Tessellation->NumPatchConstantSignatureEntries;
     }
 
-    s->pDxbc = tritonBuildDxbc(cfg, tok, cbTok, pIn, nIn, pOut, nOut,
+    s->pDxbc = tritonBuildDxbc(tritonWaDxbcEdits(cfg), tok, cbTok, pIn, nIn, pOut, nOut,
                                pPatch, nPatch,
                                sizeof(D3D12DDIARG_SIGNATURE_ENTRY_0012),
                                &s->cbDxbc);
@@ -282,7 +282,7 @@ t12StreamOutputDesc(const struct triton_wa_config *cfg,
             TR_LOG("12.CreatePipelineState: stream-output entry %u (stream %u "
                    "reg %u mask 0x%x) has no output-signature element (%u parsed)",
                    i, d->Stream, d->RegisterIndex, d->RegisterMask, cSigs);
-            if (triton_wa_enabled(cfg, TRITON_WA_ID_STREAM_OUTPUT_GAPS))
+            if (tritonWaRefusesSoGap(cfg))
                 return FALSE;
         }
         entries[i].Stream         = d->Stream;
@@ -321,7 +321,7 @@ triton12_pso_stream_output(const struct triton_wa_config *cfg,
     *ppFree = NULL;
     if (!gs || !gs->HasSo || !gs->cSoDecl)
         return S_OK;
-    if (!gs->pDxbc && triton_wa_enabled(cfg, TRITON_WA_ID_STREAM_OUTPUT_GAPS))
+    if (!gs->pDxbc && tritonWaRefusesSoGap(cfg))
         return S_OK;
     /* The entries, which the description keeps a pointer to, and after
      * them the signature entries they are named from. */
@@ -340,29 +340,4 @@ triton12_pso_stream_output(const struct triton_wa_config *cfg,
     return S_OK;
 }
 
-/* The vertex shader of a pipeline with its integer inputs typed from the
- * layout's vertex formats, for a host which asks for that (as the D3D11
- * input-layout path does).  Returns the bytecode *pVS now points to, the
- * caller's to free once the pipeline is created, or NULL when the shader
- * is used as it is. */
-void *
-triton12_wa_pso_vertex_shader(const struct triton_wa_config *cfg,
-                              const TRITON12_SHADER *vs, const TRITON12_ELAYOUT *el,
-                              D3D12_SHADER_BYTECODE *pVS)
-{
-    if (!el || !vs || !vs->pDxbc || vs->IsDxil ||
-        !triton_wa_enabled(cfg, TRITON_WA_ID_TYPE_VS_INPUT_FROM_VERTEX_FORMAT))
-        return NULL;
-    unsigned char compReg[32] = { 0 };
-    for (UINT i = 0; i < el->NumElements; i++)
-        if (el->Elements[i].InputRegister < 32)
-            compReg[el->Elements[i].InputRegister] =
-                tritonDxbcFormatCompType((UINT)el->Elements[i].Format);
-    SIZE_T cbRecon = 0;
-    void *pRecon = tritonReconcileVsInputSig(vs->pDxbc, vs->cbDxbc, compReg, &cbRecon);
-    if (pRecon) {
-        pVS->pShaderBytecode = pRecon;
-        pVS->BytecodeLength  = cbRecon;
-    }
-    return pRecon;
-}
+

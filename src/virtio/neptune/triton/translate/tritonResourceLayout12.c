@@ -67,8 +67,8 @@ t12RowMajorCapable(const D3D12DDIARG_CREATERESOURCE_0003 *pRes)
  * passes D3D12DDI_TL_UNDEFINED and expects the driver to know -- and
  * t12ResourceDesc maps UNDEFINED to D3D12_TEXTURE_LAYOUT_UNKNOWN, which
  * builds a host resource with an opaque swizzle and no mappable pointer.
- * When the host gives a texture no CPU address (its backend refuses
- * ROW_MAJOR textures; triton12CpuVisibleTextures) it stays opaque and
+ * When the back end gives a texture no CPU address (it refuses ROW_MAJOR
+ * textures there; RowMajorOnCpuHeap) it stays opaque and
  * t12CheckResourceAllocationInfo reports it so. */
 static void
 t12ForceRowMajorOnCpuHeap(BOOL cpuVisibleTextures,
@@ -100,7 +100,7 @@ t12ResourceLayout(TRITON12_DEVICE_CORE *p, TRITON12_RESOURCE_CORE *r,
                   const D3D12_HEAP_PROPERTIES *pProps,
                   D3D12_RESOURCE_DESC *pDesc)
 {
-    t12ForceRowMajorOnCpuHeap(p->CpuVisibleTextures, pRes, pProps, pDesc);
+    t12ForceRowMajorOnCpuHeap(p->RowMajorOnCpuHeap, pRes, pProps, pDesc);
     if (r && pDesc->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR &&
         pRes->ResourceType != D3D12DDI_RT_BUFFER)
         r->Desc.Layout = D3D12DDI_TL_ROW_MAJOR;

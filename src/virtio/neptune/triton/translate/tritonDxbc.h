@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  * DXBC containers for the D3D10/11 and D3D12 UMDs (tritonDxbc.cpp): building
- * one from what the DDI hands over, the changes a host backend needs made to
- * one, and reading signatures back.  Every buffer returned is the caller's
+ * one from what the DDI hands over, the edits a back end may ask to have made
+ * to one (the caller says which), and reading signatures back.  Every buffer returned is the caller's
  * to HeapFree.
  */
 
@@ -13,16 +13,24 @@
 
 #include <windows.h>
 
-#include "tritonWaConfig.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* Edits tritonBuildDxbc makes as it builds, for a back end which asks for
+ * them (the workaround code decides which: tritonWaDxbcEdits).  A container
+ * built with none is the shader as the DDI gave it.
+ *  - WIDEN_SCALAR_VS_INPUT_MASK: a single-component vertex input fed by the
+ *    input assembler is declared with the components up to it from .x.
+ *  - LINEARIZE_NOPERSPECTIVE_PS_INPUT: a pixel shader's noperspective
+ *    inputs are declared linear. */
+#define TRITON_DXBC_EDIT_WIDEN_SCALAR_VS_INPUT_MASK      (1u << 0)
+#define TRITON_DXBC_EDIT_LINEARIZE_NOPERSPECTIVE_PS_INPUT (1u << 1)
+
 /* Wrap a DDI token stream plus its DDI signature arrays in a DXBC
- * container, with the changes the host of `cfg` asks for.  entryStride is
- * the DDI signature-entry size. */
-void *tritonBuildDxbc(const struct triton_wa_config *cfg,
+ * container, with the edits asked for (TRITON_DXBC_EDIT_*).  entryStride
+ * is the DDI signature-entry size. */
+void *tritonBuildDxbc(UINT edits,
                       const UINT *pTokens, SIZE_T cbTokens,
                       const void *pInEntries,    UINT cInSigs,
                       const void *pOutEntries,   UINT cOutSigs,

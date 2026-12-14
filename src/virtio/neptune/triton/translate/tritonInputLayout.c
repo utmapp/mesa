@@ -9,7 +9,6 @@
 #include "tritonCore.h"
 #include "tritonWa.h"
 #include "triton_log.h"
-#include "tritonNeptune.h"
 #include "tritonDxbc.h"
 #include "tritonDdiGen.h"     /* tritonHsSetShader, tritonCsSetShader */
 
@@ -19,7 +18,8 @@ tritonVsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!pD) return;
-    pD->pWa->pBoundReconVS = NULL;
+    if (pD->pWa)
+        pD->pWa->pBoundReconVS = NULL;
     pD->pCurrentVS = s;
     /* The resolver binds the VS itself (or its format-reconciled copy)
      * whenever it binds a layout. */

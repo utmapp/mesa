@@ -15,6 +15,7 @@
  */
 
 #include "tritonDevice12.h"
+#include "tritonResourceNpt.h"
 #include "tritonDdiMacros.h"
 #include "tritonConvert12.h"
 #include "triton_log.h"
@@ -67,9 +68,7 @@ triton12CreateCompanion(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
                         const D3D12_HEAP_PROPERTIES *props,
                         const D3D12_RESOURCE_DESC *desc)
 {
-    const D3D12_HEAP_FLAGS hf =
-        D3D12_HEAP_FLAG_ALLOW_DISPLAY | D3D12_HEAP_FLAG_SHARED |
-        (D3D12_HEAP_FLAGS)0x40000000u;
+    const D3D12_HEAP_FLAGS hf = t12NptExportHeapFlags();
     D3D12_RESOURCE_DESC cd = *desc;
     cd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     cd.SampleDesc.Count = 1;
@@ -172,12 +171,9 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
         const BOOL companion = rtTex && !primary;
         D3D12_HEAP_FLAGS hf = D3D12_HEAP_FLAG_NONE;
         if (shared && !companion) {
-            /* Presentable: SHARED so the host can CreateSharedHandle the
-             * resource for the blob export, plus the host's private
-             * EXPORT_LINEAR_DMABUF flag -- without it the native shared
-             * descriptor build E_NOTIMPLs on OPTIMAL tiling. */
-            hf = D3D12_HEAP_FLAG_ALLOW_DISPLAY | D3D12_HEAP_FLAG_SHARED |
-                 (D3D12_HEAP_FLAGS)0x40000000u;
+            /* Presentable: made for the host to export (the Neptune half's
+             * flags, t12NptExportHeapFlags). */
+            hf = t12NptExportHeapFlags();
         }
 
         /* ByteSize is not trustworthy in either direction: the runtime's
@@ -272,9 +268,7 @@ t12CreateHeapAndResourceCore(D3D12DDI_HDEVICE hDevice,
                            (int)desc.Format);
                     ID3D12Resource_Release(r->core.pResource);
                     r->core.pResource = NULL;
-                    hf = D3D12_HEAP_FLAG_ALLOW_DISPLAY |
-                         D3D12_HEAP_FLAG_SHARED |
-                         (D3D12_HEAP_FLAGS)0x40000000u;
+                    hf = t12NptExportHeapFlags();
                     hr = ID3D12Device14_CreateCommittedResource(
                         p->core.pDev, &props, hf, &desc,
                         (D3D12_RESOURCE_STATES)pResDesc->InitialResourceState,

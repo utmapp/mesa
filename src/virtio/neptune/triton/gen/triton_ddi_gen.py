@@ -933,7 +933,7 @@ FUNCS += [
     ("DsSetShader",
      [HDEV, "hShader"],
      [("call", "TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate"),
-      ("call", "pD->pWa->pCurrentDS = (PTRITON_SHADER)hShader.pDrvPrivate"),
+      ("call", "pD->pCurrentDS = (PTRITON_SHADER)hShader.pDrvPrivate"),
       ("unwrap", "D3D10DDI_HSHADER", "ID3D11DomainShader", "hShader", "Shader"),
       ("invoke", CTX, "hDevice", "DSSetShader", ["Shader", "NULL", "0"]),
       ("call", "tritonBindSoOnlyGS(pD)")]),
@@ -1504,19 +1504,35 @@ for name_, slot_ in (
 # ---------------------------------------------------------------------------
 # The layer each generated entry point is of: translation unless it is here.
 # The kernel side owns the size of an object which has a kernel part, and an
-# entry point which only hands on to one of its own; the workaround code owns
-# the shaders.
+# entry point which only hands on to one of its own.  No generated entry
+# point is the workaround code's, whose file is empty but for its includes.
 # ---------------------------------------------------------------------------
 LAYERS = ("translate", "workaround", "winsys")
 LAYER = {
-    "": {"CalcPrivateResourceSize": "winsys", "CalcPrivateOpenedResourceSize": "winsys",
-         "CalcPrivateShaderSize": "workaround",
-         "CalcPrivateTessellationShaderSize": "workaround",
-         "CalcPrivateGSWithSOSize": "workaround", "DsSetShader": "workaround"},
+    "": {"CalcPrivateResourceSize": "winsys", "CalcPrivateOpenedResourceSize": "winsys"},
     "12": {"CalcPrivateOpenedHeapAndResourceSizes0043": "winsys",
            "OpenHeapAndResource0043": "winsys",
            "CalcPrivateHeapAndResourceSizes0075": "winsys",
            "CreateHeapAndResource0075": "winsys"},
+}
+# The entry points written by hand which are the winsys's own: what the
+# kernel side and the D3D implementation underneath decide (creating, opening
+# and destroying resources and the device, flushing, submitting, presenting,
+# residency).  The translation's fills leave their slots NULL, and the winsys
+# fills them afterwards with the fills generated into its own file (the
+# "...Winsys" fills), as with the generated entry points of LAYER's winsys:
+# the translation and workaround libraries name none of them, so another
+# winsys links them and fills its own.
+WINSYS = {
+    "": {"tritonCreateResource", "tritonOpenResource", "tritonDestroyResource",
+         "tritonDestroyDevice", "tritonFlush_WDDM2_0", "tritonAcquireResource",
+         "tritonReleaseResource"},
+    "12": {"t12CalcPrivateCommandQueueSize0050", "t12CreateCommandQueue0050",
+           "t12DestroyCommandQueue", "t12DestroyHeapAndResource", "t12MakeResident",
+           "t12Evict", "t12OfferResources", "t12ReclaimResources",
+           "t12CheckResourceAllocationHandle", "t12GetPresentPrivateDriverDataSize",
+           "t12Present0051", "t12ExecuteCommandLists", "t12SignalFence",
+           "t12WaitForFence", "t12UpdateTileMappings", "t12CopyTileMappings"},
 }
 # What a layer's generated code includes.
 LAYER_INCLUDE = {
@@ -2112,9 +2128,13 @@ def stub_body(ret, nparams, hit):
     return "{ %s %s;%s }\n" % (unused, hit, tail)
 
 
-def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit, gen_pfn):
+def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit, gen_pfn,
+               winsys):
     """The stubs, the fills and the prototypes of the hand-written entry
-    points of one family: (header text, source text)."""
+    points of one family: (header text, the translation's source text, the
+    winsys's source text).  A slot whose entry point is the winsys's
+    (`winsys`) is NULL in the translation's fill and filled by the winsys's
+    fill of the same table."""
     CAST_LAYOUTS.clear()
     types = {t: dict(ddi["tables"][t]) for t, _, _ in tables}
     protos, order = {}, []
@@ -2123,6 +2143,7 @@ def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit, gen_pfn):
     for table, fill, entries in tables:
         sized = table == TABLE12_DXGI
         lines = []
+        wlines = []
         for slot, kind, detail in classes[table]:
             pfn = ddi["pfn"][types[table][slot]] if types[table][slot] else None
             if kind in ("hand", "generated"):
@@ -2159,21 +2180,30 @@ def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit, gen_pfn):
                 value = "NULL"
             else:
                 continue
+            mine = lines
+            if kind in ("hand", "generated") and detail in winsys:
+                assert not sized
+                lines.append("    t->%-45s = NULL; /* the winsys's */" % slot)
+                mine = wlines
             if sized:
-                lines.append("    if (offsetof(%s, %s) + sizeof(void *) <= size) t->%s = %s;"
-                             % (table, slot, slot, value))
+                mine.append("    if (offsetof(%s, %s) + sizeof(void *) <= size) t->%s = %s;"
+                            % (table, slot, slot, value))
             else:
-                lines.append("    t->%-45s = %s;" % (slot, value))
-        fills.append((table, fill, sized, lines))
+                mine.append("    t->%-45s = %s;" % (slot, value))
+        fills.append((table, fill, sized, lines, wlines))
 
     g = guard("DDI_TABLES", sfx)
     head = ["#ifndef %s\n#define %s\n" % (g, g),
             "/* The entry points written by hand, each with the type of its slot. */"]
     for name in order:
         head.append(proto_of(protos[name], name) + ";")
-    head.append("\n/* The fills: every slot of a table, by name. */")
-    for table, fill, sized, _ in fills:
+    head.append("\n/* The fills: every slot of a table, by name, the winsys's own NULL;\n"
+                " * and the winsys's fills, of its slots alone, which a winsys calls\n"
+                " * after the translation's (or fills those slots itself). */")
+    for table, fill, sized, _, wl in fills:
         head.append("void %s(%s *t%s);" % (fill, table, ", SIZE_T size" if sized else ""))
+        if wl:
+            head.append("void %sWinsys(%s *t);" % (fill, table))
     head.append("\n#endif /* %s */\n" % g)
 
     body = ["/* ---------- stubs ---------- */\n"]
@@ -2183,10 +2213,15 @@ def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit, gen_pfn):
                     "            TR_LOG(\"12.STUB[%s] hit\", slot); } while (0)\n")
     body += stub_text
     body.append("/* ---------- tables ---------- */\n")
-    for table, fill, sized, lines in fills:
+    wbody = ["/* ---------- the winsys's slots of the tables ---------- */\n"]
+    for table, fill, sized, lines, wl in fills:
         body.append("void\n%s(%s *t%s)\n{" % (fill, table, ", SIZE_T size" if sized else ""))
         body.extend(lines)
         body.append("}\n")
+        if wl:
+            wbody.append("void\n%sWinsys(%s *t)\n{" % (fill, table))
+            wbody.extend(wl)
+            wbody.append("}\n")
     # What the fills take from ddi.json: the layouts their casts rely on, and
     # that each table has exactly the slots named.
     body.append("/* ---------- layouts the fills rely on ---------- */\n")
@@ -2194,7 +2229,7 @@ def gen_tables(ddi, sfx, tables, classes, generated, stub_prefix, hit, gen_pfn):
     body += ["C_ASSERT(sizeof(%s) == %d * sizeof(void *));" % (t, len(ddi["tables"][t]))
              for t, _, _ in tables]
     body.append("")
-    return "\n".join(head), "\n".join(body)
+    return "\n".join(head), "\n".join(body), "\n".join(wbody)
 
 
 def gen_coverage(all_classes):
@@ -2787,16 +2822,18 @@ def main():
     gen_pfn = {sfx: {prefix + name: {"ret": ret, "params": [t for t, _ in args]}
                      for name, args, _, ret in funcs}
                for sfx, prefix, _, _, _, funcs in families}
+    def winsys_of(sfx, prefix):
+        return WINSYS[sfx] | {prefix + n for n, l in LAYER[sfx].items() if l == "winsys"}
     tables = {
         "": gen_tables(ddi, "", tables11, classes11, generated11, "tritonStub",
-                       'TR_STUB("%s")', gen_pfn[""]),
+                       'TR_STUB("%s")', gen_pfn[""], winsys_of("", "triton")),
         "12": gen_tables(ddi, "12", tables12, classes12, generated12, "t12stub_",
-                         'T12_STUB_HIT("%s")', gen_pfn["12"]),
+                         'T12_STUB_HIT("%s")', gen_pfn["12"], winsys_of("12", "t12")),
     }
     with open(os.path.join(a.outdir, "triton_ddi_coverage.txt"), "w") as f:
         f.write(gen_coverage([classes11, classes12]))
     for sfx, prefix, include, unwraps, structs, funcs in families:
-        head, body = tables[sfx]
+        head, body, wbody = tables[sfx]
         outputs = [("tritonUnwrap%s.h" % sfx, gen_unwrap(sfx, unwraps)),
                    ("tritonConvert%s.h" % sfx, gen_convert(ddi, sfx, structs)),
                    ("tritonDdiGen%s.h" % sfx, gen_protos(sfx, prefix, funcs) + head)]
@@ -2805,9 +2842,10 @@ def main():
             raise SystemExit("triton_ddi_gen: LAYER names no entry point: %s" % sorted(unknown))
         for layer in LAYERS:
             mine = [f for f in funcs if LAYER[sfx].get(f[0], "translate") == layer]
-            # The table fills name every entry point; they go with the translation.
+            # The table fills go with the translation, but for the slots of the
+            # winsys's entry points, which go with the winsys.
             text = gen_funcs(ddi, sfx, prefix, LAYER_INCLUDE[sfx][layer], unwraps, structs,
-                             mine) + (body if layer == "translate" else "")
+                             mine) + {"translate": body, "winsys": wbody}.get(layer, "")
             outputs.append(("tritonDdiGen%s_%s.c" % (sfx, layer), text))
         for fname, text in outputs:
             with open(os.path.join(a.outdir, fname), "w") as f:

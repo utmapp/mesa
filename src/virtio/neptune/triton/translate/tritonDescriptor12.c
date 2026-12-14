@@ -4,7 +4,7 @@
  *
  * D3D12 DDI descriptor heaps.  Descriptor handles are
  * host values passed through verbatim -- pfnCreateDescriptorHeap forwards
- * to the inner Neptune ID3D12Device, the heap-start handles and increment
+ * to the inner ID3D12Device, the heap-start handles and increment
  * come from the host (cached guest-side by npt_overrides_d3d12_device.c),
  * and every DestDescriptor.ptr the runtime hands us later is forwarded
  * unchanged.

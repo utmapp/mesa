@@ -34,23 +34,13 @@ typedef struct TRITON12_ADAPTER
     D3D12DDI_HRTTABLE       hRTTableCmdList[2];
     /* What the host is: read when the adapter is opened. */
     struct triton_adapter_info Info;
-    /* Host capset TRITON_HOSTCAP_* bits (Info.caps_flags),
-     * latched at OpenAdapter12.  Gates every capability whose backing
-     * varies by host backend (DXIL/SM6, FL 12_0). */
-    UINT32                  HostCaps;
+    /* Whether D3D12 is offered at all (tritonAdapterInfoOffersD3D12),
+     * latched at OpenAdapter12. */
+    BOOL                    OffersD3D12;
     /* Host feature snapshot (tritonHostCaps.h), taken on the first
      * GetCaps; every host-backed cap answer translates out of it. */
     INIT_ONCE               HostCapsOnce;
     struct triton_host_caps12 *pHostCaps12;
-    /* Whether a texture on a CPU-visible custom heap can be given a CPU
-     * address: the host backend takes the ROW_MAJOR layout, the only one
-     * with one.  The host asks its back end by making one and publishes
-     * the answer with its capabilities (D3D12 allows the layout only on a
-     * cross-adapter heap; D3DMetal takes it anyway, vkd3d-proton refuses),
-     * read before GetCaps answers UMA: D3DMetal reports a
-     * discrete adapter but takes the layout on Apple's unified memory, and
-     * the caps report UMA where either holds. */
-    BOOL                    CpuVisibleTextures;
     /* Set once a device has found ID3D12GraphicsCommandList10 on the host,
      * so the devices after it need not ask (triton12CreateDevice). */
     volatile LONG           HostHasList10;
@@ -143,7 +133,6 @@ triton12Device(D3D12DDI_HDEVICE hDevice)
 
 /* Whether textures on CPU-visible heaps are built ROW_MAJOR for CPU access
  * (see TRITON12_ADAPTER). */
-BOOL triton12CpuVisibleTextures(PTRITON12_ADAPTER pAdapter);
 
 /* The entry of the device's share table a heap or resource belongs to.
  * Serial 0: none. */
@@ -363,6 +352,16 @@ UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start);
  * (read by the _0075 PSO create), the resource desc a sampler-feedback mip
  * region the handlers never read; DispatchMesh and the mesh shader creates
  * are forwarded and the remaining new slots report "none". */
+
+/* ---- the Neptune client's, for the device core's callbacks ---- */
+
+/* npt_entry_d3d12.c (aliased to the public export by d3d12.def): the
+ * client's D3D12SerializeVersionedRootSignature, which serializes on the
+ * host. */
+HRESULT __stdcall
+npt_D3D12SerializeVersionedRootSignature(
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *pRootSignature,
+    ID3DBlob **ppBlob, ID3DBlob **ppErrorBlob);
 /* Give a presentable committed resource its shared-blob KM allocation,
  * which the runtime's kernel present needs to flip it.  pSurf is the host
  * surface whose blob backs the allocation: NULL exports r->pResource

@@ -47,8 +47,8 @@ typedef struct TRITON_DEVICE_CORE {
     D3D10DDI_HRTDEVICE              hRTDevice;
     UINT                            uIfVersion;
 
-    /* The Neptune device and its immediate context, at the newest
-     * interfaces (D3D11.4).  Every DDI generation is translated to them;
+    /* The D3D11 device under the driver and its immediate context, at the
+     * newest interfaces (D3D11.4), made by the winsys.  Every DDI generation is translated to them;
      * without them there is no device. */
     ID3D11Device5                  *pDev;
     ID3D11DeviceContext4           *pCtx;
@@ -59,33 +59,70 @@ typedef struct TRITON_DEVICE_CORE {
      * still referenced here; we clear from those destroy paths. */
     struct TRITON_SHADER           *pCurrentVS;
     struct TRITON_ELEMENTLAYOUT    *pCurrentLayout;
+    /* Bound GS and DS, for a stream-output-only GS (tritonShader.c): its
+     * host object is made from the DS's, else the VS's, bytecode, so a change
+     * of either stage rebinds it; and the bound PS.  Weak refs, cleared from
+     * the destroy path. */
+    struct TRITON_SHADER           *pCurrentGS;
+    struct TRITON_SHADER           *pCurrentDS;
+    struct TRITON_SHADER           *pCurrentPS;
+    /* Signature entries for input-layout resolution and stream-output
+     * declarations (TRITON_SIG_SCRATCH of them, tritonSigScratch): too big
+     * for the stack of an application thread, and the device is not
+     * free-threaded, so one per device does.  Freed by the winsys with the
+     * device. */
+    struct TritonDxbcSig           *pSigScratch;
+    /* Monotonic per-device shader-instance counter. Each shader gets a
+     * unique cookie at create; the input-layout cache keys on it so a
+     * freed VS bytecode pointer reused at the same heap address cannot
+     * alias a layout built against the old VS's input signature. */
+    UINT64                          nextShaderCookie;
 
     /* Runtime callback handle + table. The DDI is mostly VOID-returning;
      * to signal asynchronous failures we route through pfnSetErrorCb. */
     D3D10DDI_HRTCORELAYER                            hRTCoreLayer;
     const D3D11DDI_CORELAYER_DEVICECALLBACKS        *pUMCallbacks;
-    /* The workaround state below, for the code which is given the core. */
+    /* The workaround state (tritonWa.h), for the code which is given the
+     * core; NULL on a device of a winsys which keeps none, which then asks
+     * for no workaround. */
     struct TRITON_WA_DEVICE        *pWa;
     /* The immediate context is not free-threaded, and presentation uses it
      * from threads of its own: a use of pCtx off the runtime's thread is
-     * between these two. */
+     * between these two (tritonContextLock).  NULL: the winsys uses the
+     * context on the runtime's thread alone. */
     void (*pfnContextLock)(struct TRITON_DEVICE_CORE *pD);
     void (*pfnContextUnlock)(struct TRITON_DEVICE_CORE *pD);
+
+    /* The format the winsys creates a shared or presentable texture of a
+     * DXGI format with, where it is not the format itself (a Neptune host
+     * strips sRGB); NULL: the format itself.  The drawn blit makes its
+     * views of such a texture in it (tritonBlt.c). */
+    DXGI_FORMAT (*pfnSharedFormat)(DXGI_FORMAT Format);
+    /* Stretch/convert blit rig for the DXGI Blt DDI (triton_blt_stretch):
+     * a plain CopySubresourceRegion cannot stretch or convert, so
+     * Convert/Stretch blts draw a fullscreen triangle instead.  Lazily
+     * created under the context lock; released by the winsys with the
+     * device.  blitInitFailed latches a failed init so it is attempted
+     * once. */
+    ID3D11VertexShader             *pBlitVS;
+    ID3D11PixelShader              *pBlitPS;
+    ID3D11SamplerState             *pBlitSampler;
+    ID3D11Buffer                   *pBlitCB;
+    BOOL                            blitInitFailed;
 } TRITON_DEVICE_CORE;
 
-static inline void tritonSetError(TRITON_DEVICE_CORE *pD, HRESULT hr)
-{
-    pD->pUMCallbacks->pfnSetErrorCb(pD->hRTCoreLayer, hr);
-}
+/* Report hr to the runtime from a DDI which returns nothing
+ * (pfnSetErrorCb), and log it with the name of the function which failed
+ * (tritonError.c).  The macros pass their caller's name. */
+void tritonSetErrorIn(TRITON_DEVICE_CORE *pD, HRESULT hr, const char *fn);
+#define tritonSetError(pD, hr) tritonSetErrorIn((pD), (hr), __func__)
 
 /* Create and Open DDIs may report only E_OUTOFMEMORY or
  * D3DDDIERR_DEVICEREMOVED; the runtime treats any other code as a driver bug
  * and removes the device.  E_OUTOFMEMORY is what the app's create then
  * returns.  The runtime does not call the matching Destroy after either. */
-static inline void tritonSetCreateError(TRITON_DEVICE_CORE *pD, HRESULT hr)
-{
-    tritonSetError(pD, hr == D3DDDIERR_DEVICEREMOVED ? hr : E_OUTOFMEMORY);
-}
+void tritonSetCreateErrorIn(TRITON_DEVICE_CORE *pD, HRESULT hr, const char *fn);
+#define tritonSetCreateError(pD, hr) tritonSetCreateErrorIn((pD), (hr), __func__)
 
 /* Map the DDI's D3DWDDM2_0DDI_CONTEXTTYPE_FLAG bit flag to the sequential
  * D3D11_CONTEXT_TYPE enum (they diverge at COPY/VIDEO). Defined in
@@ -128,6 +165,23 @@ typedef struct TRITON_RESOURCE_CORE {
     /* Head of the intrusive list of live views wrapping this resource. */
     TRITON_VIEWLINK       *pViewList;
 } TRITON_RESOURCE_CORE;
+
+/* The immediate context's lock, for a use of pCtx off the runtime's
+ * thread; nothing for a winsys which uses the context on no other thread
+ * (pfnContextLock NULL). */
+static inline void
+tritonContextLock(TRITON_DEVICE_CORE *pD)
+{
+    if (pD->pfnContextLock)
+        pD->pfnContextLock(pD);
+}
+
+static inline void
+tritonContextUnlock(TRITON_DEVICE_CORE *pD)
+{
+    if (pD->pfnContextUnlock)
+        pD->pfnContextUnlock(pD);
+}
 
 /* Views keep the host desc they were created with, so recreating them after
  * a back-buffer rotation (tritonResourceRecreateViews, every flip-model
@@ -232,6 +286,55 @@ typedef struct TRITON_SHADER_CORE {
     } u;
 } TRITON_SHADER_CORE;
 
+/* TRITON_SHADER: the shader as the translation keeps it (tritonShader.c). */
+typedef struct TRITON_SHADER {
+    TRITON_SHADER_CORE           core;
+    void                  *pBytecode;   /* heap copy; freed on destroy */
+    SIZE_T                 cbBytecode;
+    UINT64                 cookie;       /* unique instance id; input-layout cache key */
+    /* Stream-output-only GS (created without bytecode): no GS runs, the
+     * bound VS/DS output is streamed. The DDI declaration is kept as given;
+     * the host object is made from the source stage's bytecode once both are
+     * bound and remade when the source changes (SoSourceCookie). */
+    BOOL                   fSoOnly;
+    D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pSoDecl;
+    UINT                   cSoDecl;
+    UINT                   SoStrides[D3D11_SO_BUFFER_SLOT_COUNT];
+    UINT                   cSoStrides;
+    UINT                   SoRasterizedStream;
+    ID3D11GeometryShader  *pSoOnlyGS;
+    UINT64                 SoSourceCookie;
+    /* The coverage workaround's (tritonWaShader.c), set only on a device
+     * whose back end asks for it.  A PS that reads vCoverage keeps its
+     * bytecode for the copies bound under target-independent rasterization,
+     * one per ForcedSampleCount N in slot log2(N) - 1 (N = 2, 4, 8, 16).
+     * TirTried marks the slots attempted; a tried slot left NULL keeps the
+     * original PS. */
+    BOOL                   fReadsCoverage;
+    ID3D11PixelShader     *apTirPS[4];
+    UINT                   TirTried;
+} TRITON_SHADER, *PTRITON_SHADER;
+
+/* A blit which a copy cannot do: the source box drawn into the destination
+ * rectangle, stretched and converted (tritonBlt.c), drawn on the device's
+ * immediate context under its lock (pfnContextLock).  What the caller knows of the
+ * two textures and the description does not say: */
+/* its host texture has the host's format of a shared texture, not its own */
+#define TRITON_BLT_SRC_SHARED_FORMAT (1u << 0)
+#define TRITON_BLT_DST_SHARED_FORMAT (1u << 1)
+/* the destination's storage takes a view of its format's sRGB twin */
+#define TRITON_BLT_DST_MUTABLE       (1u << 2)
+
+HRESULT triton_blt_stretch(TRITON_DEVICE_CORE *pD,
+                           TRITON_RESOURCE_CORE *dst, UINT DstSubresource,
+                           const RECT *pDst,
+                           TRITON_RESOURCE_CORE *src, UINT SrcSubresource,
+                           const RECT *pSrc, UINT flags);
+
+/* Binds the geometry shader the host makes of the bound vertex or domain
+ * shader when stream output is bound with none (tritonShader.c). */
+void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD);
+
 /* View-list plumbing + rotation support (tritonView.c). */
 void tritonResourceLinkView(TRITON_RESOURCE_CORE *r, TRITON_VIEWLINK *l,
                             TRITON_VIEW_KIND kind);
@@ -259,21 +362,53 @@ void tritonResourceCoreInitOpened(TRITON_RESOURCE_CORE *r,
                                   const D3D11_TEXTURE2D_DESC *desc,
                                   D3D10DDI_HRTRESOURCE hRTResource);
 
-/* Whether the host can make a texture of a format at all.  A host create
- * reports nothing back, so one it cannot make has to be refused before it
- * is asked (tritonFormat.c). */
+/* A DDI create in the API's terms, for a winsys which makes the object
+ * itself (from an image of its own, say) rather than through
+ * tritonResourceCreateHost.  The description: its dimension (a cube is a
+ * 2D array of six) and the desc of that dimension.  E_INVALIDARG for a
+ * dimension the API has no create of. */
+typedef struct TRITON_RESOURCE_DESC {
+    D3D11_RESOURCE_DIMENSION Dimension;
+    union {
+        D3D11_BUFFER_DESC    Buffer;
+        D3D11_TEXTURE1D_DESC Texture1D;
+        D3D11_TEXTURE2D_DESC Texture2D;
+        D3D11_TEXTURE3D_DESC Texture3D;
+    };
+} TRITON_RESOURCE_DESC;
+HRESULT tritonTranslateResourceDesc(const D3D11DDIARG_CREATERESOURCE *pArgs,
+                                    TRITON_RESOURCE_DESC *pDesc);
+/* Its initial data: *ppData is NULL when it has none, and is freed with
+ * tritonFreeInitData; E_OUTOFMEMORY when the array cannot be allocated. */
+HRESULT tritonBuildInitData(const D3D11DDIARG_CREATERESOURCE *pArgs,
+                            D3D11_SUBRESOURCE_DATA **ppData);
+void tritonFreeInitData(D3D11_SUBRESOURCE_DATA *pData);
+
+/* Whether the device under the driver can make a texture of a format at
+ * all, by its CheckFormatSupport (tritonFormat.c).  An implementation which
+ * creates asynchronously (a Neptune host) reports a create's failure to no
+ * one, so one it cannot make has to be refused before it is asked; any
+ * other would refuse the create itself the same way. */
 BOOL tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format);
 
-/* A capability of the adapter which is the host's to answer
- * (tritonCaps.c), of the host `cfg` describes; tirCoverage says that the
- * host asks for the coverage patch for target-independent rasterization
- * (the workaround code's triton_wa_enabled, which the translation does not
- * call).  pData is zeroed, DataSize bytes of it. */
+/* A capability of the adapter which is the back end's to answer
+ * (tritonCaps.c): what its snapshot `hc` says, with the workarounds of
+ * `cfg` (NULL: none).  pData is zeroed, DataSize bytes of it. */
 struct triton_wa_config;
 struct triton_host_caps11;
-void tritonGetCapsFromHost(const struct triton_wa_config *cfg, BOOL tirCoverage,
+void tritonGetCapsFromHost(const struct triton_wa_config *cfg,
                            const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE Type,
                            void *pData, UINT DataSize);
+
+/* The adapter's pfnGetCaps as the translation answers it, for a winsys to
+ * call from its own: pData zeroed, every type answered from the back end's
+ * snapshot `hc` with the workarounds of `cfg` (NULL: none), and the
+ * driver's own threading.  A winsys answers before it what its kernel
+ * driver decides (MEMORY_ARCHITECTURE, GPUVA_CAPS), where the back end's
+ * answers are not the guest's. */
+HRESULT tritonGetCaps(const struct triton_wa_config *cfg,
+                      const struct triton_host_caps11 *hc,
+                      const D3D10_2DDIARG_GETCAPS *pArgs);
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

@@ -96,7 +96,6 @@ npt_d3d11_create_device_on(struct npt_device *dev,
       npt_device_unref(dev);
       return NPT_FAILED(hr) ? hr : NPT_E_FAIL;
    }
-   npt_device_note_workaround_flags(dev);
 
    ID3D11Device *device_wrapper = (ID3D11Device *)
       npt_com_get_or_wrap_or_release(dev, &NPT_IID_ID3D11Device,

@@ -14,6 +14,7 @@
 #define TRITON_ADAPTER_INFO_H
 
 #include "tritonKm.h"
+#include "tritonHostCaps.h"
 
 /* The largest list of D3D capabilities that a host can publish, in bytes. */
 #define TRITON_D3D_CAPS_MAX 3072u
@@ -41,6 +42,28 @@ struct triton_adapter_info {
 BOOL tritonAdapterInfoQuery(HANDLE hRTAdapter,
                             const D3DDDI_ADAPTERCALLBACKS *pAdapterCallbacks,
                             struct triton_adapter_info *out);
+
+/* Whether the driver offers D3D12 on this host.  This needs a D3D12 back end
+ * that accepts DXIL shaders (shader model 6) in signed containers. */
+BOOL tritonAdapterInfoOffersD3D12(const struct triton_adapter_info *info);
+
+/* Whether D3D11 can offer target-independent rasterization, which feature
+ * level 11.1 requires.  Either the host supports it, or the host asks for the
+ * workaround that patches shaders to get the same result. */
+BOOL tritonAdapterInfoD3D11Tir(const struct triton_adapter_info *info);
+
+/* The workarounds the driver applies for an API (TRITON_D3DCAPS_API_*) of
+ * the host, in Triton's keys (TRITON_WA_*): the host's protocol bits for
+ * it, npt_flags (a device's ring word or the list's entry), and what a
+ * Neptune host needs beyond them, which no host reports (the capability
+ * labels its back ends are offered with). */
+UINT32 tritonAdapterInfoWaKeys(const struct triton_adapter_info *info, UINT api,
+                               UINT32 npt_flags);
+
+/* tritonAdapterInfoWaKeys of the host's protocol bits for the API as its
+ * list publishes them: what the adapter answers its capabilities with
+ * before there is a device. */
+UINT32 tritonAdapterInfoWaFlags(const struct triton_adapter_info *info, UINT api);
 
 /* Reads one uint32_t entry from the host's list of D3D capabilities.  Returns
  * FALSE if the list has no such entry. */

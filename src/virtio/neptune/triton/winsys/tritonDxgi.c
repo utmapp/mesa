@@ -508,7 +508,7 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
             (src->km.IsPresentable ? TRITON_BLT_SRC_SHARED_FORMAT : 0) |
             (dst->km.IsPresentable ? TRITON_BLT_DST_SHARED_FORMAT : 0) |
             (dst->km.IsShared || dst->km.IsPresentable ? TRITON_BLT_DST_MUTABLE : 0);
-         HRESULT shr = triton_blt_stretch(pD, &dst->core, DstSubresource,
+         HRESULT shr = triton_blt_stretch(&pD->core, &dst->core, DstSubresource,
                                           &dstRect, &src->core, SrcSubresource,
                                           &srcRect, how);
          if (SUCCEEDED(shr)) {

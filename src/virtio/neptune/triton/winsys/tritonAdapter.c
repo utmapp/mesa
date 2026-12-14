@@ -24,18 +24,20 @@
 #include "tritonPresent.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
+#include "tritonHostCapsList.h"
+#include "tritonNeptune.h"
 #include "tritonAdapterInfo.h"
 #include "tritonNeptuneKm.h"
 
 /* The core's context lock (triton.h) is the present path's. */
 static void
-tritonContextLock(TRITON_DEVICE_CORE *pD)
+tritonWinsysContextLock(TRITON_DEVICE_CORE *pD)
 {
     tritonPresentLock((PTRITON_DEVICE)pD);
 }
 
 static void
-tritonContextUnlock(TRITON_DEVICE_CORE *pD)
+tritonWinsysContextUnlock(TRITON_DEVICE_CORE *pD)
 {
     tritonPresentUnlock((PTRITON_DEVICE)pD);
 }
@@ -113,10 +115,10 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     if (p->km.presentLockInit) {
         EnterCriticalSection(&p->km.presentLock);
         if (p->km.pPresentFence) { ID3D11Fence_Release(p->km.pPresentFence);  p->km.pPresentFence = NULL; }
-        if (p->km.pBlitVS)      { ID3D11VertexShader_Release(p->km.pBlitVS);      p->km.pBlitVS = NULL; }
-        if (p->km.pBlitPS)      { ID3D11PixelShader_Release(p->km.pBlitPS);       p->km.pBlitPS = NULL; }
-        if (p->km.pBlitSampler) { ID3D11SamplerState_Release(p->km.pBlitSampler); p->km.pBlitSampler = NULL; }
-        if (p->km.pBlitCB)      { ID3D11Buffer_Release(p->km.pBlitCB);            p->km.pBlitCB = NULL; }
+        if (p->core.pBlitVS)      { ID3D11VertexShader_Release(p->core.pBlitVS);      p->core.pBlitVS = NULL; }
+        if (p->core.pBlitPS)      { ID3D11PixelShader_Release(p->core.pBlitPS);       p->core.pBlitPS = NULL; }
+        if (p->core.pBlitSampler) { ID3D11SamplerState_Release(p->core.pBlitSampler); p->core.pBlitSampler = NULL; }
+        if (p->core.pBlitCB)      { ID3D11Buffer_Release(p->core.pBlitCB);            p->core.pBlitCB = NULL; }
         /* Drop the pooled events without closing them.  A pooled event can
          * still carry an outstanding arm: SetEventOnCompletion is serviced by
          * npt_event's waiter thread, which belongs to the process-wide device
@@ -134,9 +136,9 @@ void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
     if (p->core.pDev) { ID3D11Device5_Release(p->core.pDev);        p->core.pDev = NULL; }
     npt_device_unref_runtime_destroyed(p->km.pNptDevice);
     p->km.pNptDevice = NULL;
-    if (p->wa.pSigScratch) {
-        HeapFree(GetProcessHeap(), 0, p->wa.pSigScratch);
-        p->wa.pSigScratch = NULL;
+    if (p->core.pSigScratch) {
+        HeapFree(GetProcessHeap(), 0, p->core.pSigScratch);
+        p->core.pSigScratch = NULL;
     }
     /* The runtime owns the TRITON_DEVICE memory (allocated via
      * pfnCalcPrivateDeviceSize); just clear the back-pointer. */
@@ -203,6 +205,14 @@ static const struct triton_required_callback kTritonDXGICallbacks[] = {
     TRITON_REQUIRED_CALLBACK(DXGI_DDI_BASE_CALLBACKS, pfnPresentCb),
 };
 
+/* A Neptune host creates a shared or presentable texture of a format in
+ * its own (triton_npt_shared_host_format), which the drawn blit needs. */
+static DXGI_FORMAT
+tritonNptSharedFormat(DXGI_FORMAT Format)
+{
+    return (DXGI_FORMAT)triton_npt_shared_host_format((uint32_t)Format);
+}
+
 static BOOL tritonCheckCallbacks(const D3D10DDIARG_CREATEDEVICE *pArgs)
 {
     const struct {
@@ -254,8 +264,9 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * nothing reads a pre-existing value out of. */
     memset(p, 0, sizeof(*p));
     p->core.pWa = &p->wa;
-    p->core.pfnContextLock = tritonContextLock;
-    p->core.pfnContextUnlock = tritonContextUnlock;
+    p->core.pfnContextLock = tritonWinsysContextLock;
+    p->core.pfnContextUnlock = tritonWinsysContextUnlock;
+    p->core.pfnSharedFormat = tritonNptSharedFormat;
 
     TR_LOG("CreateDevice: Interface=0x%08x Version=0x%08x Flags=0x%08x",
            pArgs->Interface, pArgs->Version, pArgs->Flags);
@@ -377,23 +388,27 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
         p->km.presentFenceValue = 0;
     }
 
-    /* The device-funcs table of the requested interface.  The fills are
-     * generated (gen/triton_ddi_gen.py): each puts every slot of its table
-     * in by name.  Filled here, after the host device was made: which entry
-     * points a device gets depends on what its host asks for, and that is
-     * known only now. */
+    /* The device-funcs table of the requested interface (one of those the
+     * switch above let through).  The fills are generated
+     * (gen/triton_ddi_gen.py): the translation's puts every slot of its
+     * table in by name, the winsys's own NULL, which the winsys's fill then
+     * puts in.  Filled before the workarounds the host asks for patch slots
+     * of it (triton_wa_patch_device_funcs below). */
     switch (pArgs->Interface) {
     case D3DWDDM2_0_DDI_INTERFACE_VERSION:
         tritonFillWDDM2_0DeviceFuncs(pArgs->pWDDM2_0DeviceFuncs);
+        tritonFillWDDM2_0DeviceFuncsWinsys(pArgs->pWDDM2_0DeviceFuncs);
         break;
     case D3DWDDM2_1_DDI_INTERFACE_VERSION:
         tritonFillWDDM2_1DeviceFuncs(pArgs->pWDDM2_1DeviceFuncs);
+        tritonFillWDDM2_1DeviceFuncsWinsys(pArgs->pWDDM2_1DeviceFuncs);
         break;
     default:
         /* 2.3 has no device-funcs struct of its own -- the
          * D3D10DDIARG_CREATEDEVICE union goes straight from
          * pWDDM2_2DeviceFuncs to pWDDM2_6DeviceFuncs. */
         tritonFillWDDM2_2DeviceFuncs(pArgs->pWDDM2_2DeviceFuncs);
+        tritonFillWDDM2_2DeviceFuncsWinsys(pArgs->pWDDM2_2DeviceFuncs);
         break;
     }
 
@@ -401,7 +416,9 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * device.  A workaround of the binds lives behind entry points of its
      * own, which a device whose host does not ask for it never has: every
      * WDDM 2 table begins as the 2.0 one. */
-    triton_wa_init(&p->wa.cfg, triton_npt_workaround_flags(), triton_npt_capset_flags());
+    triton_wa_init(&p->wa.cfg,
+                   tritonAdapterInfoWaKeys(&pAdapter->Info, TRITON_D3DCAPS_API_D3D11,
+                                           npt_device_workaround_flags(p->km.pNptDevice)));
     p->wa.waTirCoverage =
         triton_wa_enabled(&p->wa.cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS);
     triton_wa_patch_device_funcs(&p->wa.cfg, pArgs->pWDDM2_0DeviceFuncs);
@@ -531,6 +548,15 @@ static BOOL CALLBACK tritonHostCapsInit(PINIT_ONCE once, PVOID param, PVOID *ctx
     tritonHostCaps11FromList(s, pAdapter->Info.backend & 0xffu,
                              pAdapter->Info.d3d_caps,
                              pAdapter->Info.d3d_caps_size);
+    /* 11.1 requires target-independent rasterization: a back end which
+     * came up at 11.1 without it, or the coverage patch standing in for
+     * it, is at 11.0. */
+    if (s->featureLevel > D3D_FEATURE_LEVEL_11_0 &&
+        !tritonAdapterInfoD3D11Tir(&pAdapter->Info)) {
+        TR_LOG("caps[d3d11] level 0x%x without target-independent "
+               "rasterization: 11.0", (unsigned)s->featureLevel);
+        s->featureLevel = D3D_FEATURE_LEVEL_11_0;
+    }
     pAdapter->pHostCaps11 = s;
     return TRUE;
 }
@@ -545,34 +571,18 @@ static const struct triton_host_caps11 *tritonHostCaps(PTRITON_ADAPTER pAdapter)
     return pAdapter->pHostCaps11 ? pAdapter->pHostCaps11 : &kNone;
 }
 
-static HRESULT APIENTRY tritonGetCaps(D3D10DDI_HADAPTER hAdapter,
-                                      const D3D10_2DDIARG_GETCAPS *pArgs)
+static HRESULT APIENTRY tritonAdapterGetCaps(D3D10DDI_HADAPTER hAdapter,
+                                             const D3D10_2DDIARG_GETCAPS *pArgs)
 {
     PTRITON_ADAPTER pAdapter = (PTRITON_ADAPTER)hAdapter.pDrvPrivate;
     TR_LOG_HOT("GetCaps: Type=%d", pArgs->Type);
     if (!pArgs->pData || !pArgs->DataSize) return S_OK;
-    ZeroMemory(pArgs->pData, pArgs->DataSize);
 
     const struct triton_host_caps11 *hc = tritonHostCaps(pAdapter);
 
-    /* What the driver's own threading and the kernel driver's memory model
-     * decide is answered here; the rest is the host's, as the translation
-     * reports it (tritonCaps.c). */
+    /* What the kernel driver's memory model decides is answered here; the
+     * rest is the host's, as the translation reports it (tritonGetCaps). */
     switch (pArgs->Type) {
-    case D3D11DDICAPS_THREADING: {
-        /* Not a reporting gap: without COMMANDLISTS the runtime emulates
-         * deferred contexts in software, but claiming FREETHREADED +
-         * COMMANDLISTS needs the UMD to be safe for concurrent creates
-         * and to implement driver command lists.  A claim without that is
-         * a data race, not a wrong pixel. */
-        D3D11DDI_THREADING_CAPS *pCaps = (D3D11DDI_THREADING_CAPS *)pArgs->pData;
-        UINT hostBits = 0;
-        if (hc->threading.DriverConcurrentCreates) hostBits |= D3D11DDICAPS_FREETHREADED;
-        if (hc->threading.DriverCommandLists) hostBits |= D3D11DDICAPS_COMMANDLISTS_BUILD_2;
-        CAP11_TODO("THREADING.Caps", pCaps->Caps, THREADING, hostBits, 0,
-                   "UMD thread-safety for concurrent creates + driver command lists");
-        break;
-    }
     case D3DWDDM2_0DDICAPS_MEMORY_ARCHITECTURE: {
         /* Virtual GPU over host system memory: UMA on every host.  D3D11
          * maps a DEFAULT texture through the guest's map ring
@@ -582,6 +592,7 @@ static HRESULT APIENTRY tritonGetCaps(D3D10DDI_HADAPTER hAdapter,
          * Not CacheCoherent -- the KMD's GpuMmu is bookkeeping-only and
          * blob CPU access rides the KMD-owned BAR mapping, so no coherency
          * contract with GPU caches can be promised. */
+        ZeroMemory(pArgs->pData, pArgs->DataSize);
         D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS *pCaps =
             (D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS *)pArgs->pData;
         CAP11_FIXED("MEMORY_ARCHITECTURE.UMA", pCaps->UMA, OPTIONS2,
@@ -590,32 +601,29 @@ static HRESULT APIENTRY tritonGetCaps(D3D10DDI_HADAPTER hAdapter,
         CAP11_FIXED("MEMORY_ARCHITECTURE.CacheCoherent", pCaps->CacheCoherent,
                     OPTIONS2, 0, FALSE,
                     "BAR-mapped blob access has no GPU cache coherency contract");
-        break;
+        return S_OK;
     }
     case D3DWDDM2_0DDICAPS_GPUVA_CAPS: {
         /* Must match the KMD's DXGK_GPUMMUCAPS.VirtualAddressBitCount (48)
          * and the D3D12 UMD's MaxGPUVirtualAddressBitsPerResource; zero
          * fails device create at the WDDM2.x interface. */
+        ZeroMemory(pArgs->pData, pArgs->DataSize);
         D3DWDDM2_0DDI_GPUVA_CAPS_DATA *pCaps =
             (D3DWDDM2_0DDI_GPUVA_CAPS_DATA *)pArgs->pData;
         CAP11_FIXED("GPUVA.MaxGPUVirtualAddressBitsPerResource",
                     pCaps->MaxGPUVirtualAddressBitsPerResource, GPUVA,
                     hc->gpuva.MaxGPUVirtualAddressBitsPerResource, 48,
                     "KMD GpuMmu VA width; host VAs are not guest VAs");
-        break;
+        return S_OK;
     }
-    default:
-        {
-            /* No device yet: the host as the adapter finds it. */
-            struct triton_wa_config cfg;
-            triton_wa_init(&cfg, triton_npt_workaround_flags(), triton_npt_capset_flags());
-            tritonGetCapsFromHost(&cfg,
-                                  triton_wa_enabled(&cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS),
-                                  hc, pArgs->Type, pArgs->pData, pArgs->DataSize);
-        }
-        break;
+    default: {
+        /* No device yet: the host as the adapter finds it. */
+        struct triton_wa_config cfg;
+        triton_wa_init(&cfg, tritonAdapterInfoWaFlags(&pAdapter->Info,
+                                                       TRITON_D3DCAPS_API_D3D11));
+        return tritonGetCaps(&cfg, hc, pArgs);
     }
-    return S_OK;
+    }
 }
 
 /* ---------- OpenAdapter10_2 ---------- */
@@ -647,15 +655,6 @@ HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
         HeapFree(GetProcessHeap(), 0, pAdapter);
         return ERROR_GRAPHICS_DRIVER_MISMATCH;
     }
-    {
-        UINT32 wa;
-        triton_npt_set_host(pAdapter->Info.caps_flags);
-        if (tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D11,
-                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa) ||
-            tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D12,
-                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa))
-            triton_npt_publish_workaround_flags(wa);
-    }
 
     pOpenData->hAdapter.pDrvPrivate = pAdapter;
 
@@ -664,7 +663,7 @@ HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
     p->pfnCreateDevice           = tritonCreateDevice;
     p->pfnCloseAdapter           = tritonCloseAdapter;
     p->pfnGetSupportedVersions   = tritonGetSupportedVersions;
-    p->pfnGetCaps                = tritonGetCaps;
+    p->pfnGetCaps                = tritonAdapterGetCaps;
     return S_OK;
 }
 

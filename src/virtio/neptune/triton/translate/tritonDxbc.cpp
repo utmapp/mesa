@@ -20,7 +20,9 @@
  * The formats themselves (code tokens, signature chunks, the container and
  * its hash) are read and written by dxbc-spirv.  What is here is the
  * driver's part: which signature elements a shader gets and how they are
- * named, and the changes a host backend needs made to a shader.
+ * named, and the edits a back end may ask to have made to a shader, which
+ * its caller passes in (TRITON_DXBC_EDIT_*; the workaround code decides
+ * which, tritonWaDxbcEdits).
  */
 
 #ifndef NOMINMAX
@@ -44,7 +46,6 @@
 extern "C" {
 #include "triton_log.h"
 #include "tritonDxbc.h"
-#include "tritonNeptune.h"
 }
 
 using namespace dxbc_spv;
@@ -687,7 +688,7 @@ UINT assignSemantics(SigEntry *a, UINT n, SigClass cls, dxbc::ShaderType stage,
     return n;
 }
 
-dxbc::Signature makeSignature(const struct triton_wa_config *cfg,
+dxbc::Signature makeSignature(UINT edits,
                               util::FourCC tag, SigClass cls,
                               dxbc::ShaderType stage,
                               const SigEntry *pEntries, UINT cEntries)
@@ -714,7 +715,7 @@ dxbc::Signature makeSignature(const struct triton_wa_config *cfg,
          * bound. */
         if (stage == dxbc::ShaderType::eVertex && cls == SigClass::eInput
             && s.dxSysValue == SV::eNone && m && (m & (m - 1)) == 0
-            && triton_wa_enabled(cfg, TRITON_WA_ID_WIDEN_SCALAR_VS_INPUT_MASK))
+            && (edits & TRITON_DXBC_EDIT_WIDEN_SCALAR_VS_INPUT_MASK))
             m = ((m << 1) - 1u) | 0x3u;
         UINT used;
         if (cls == SigClass::eInput) {
@@ -940,7 +941,7 @@ size_t containerSize(const void *pDxbc, SIZE_T cbDxbc)
 
 /* ---------- tritonBuildDxbc ---------- */
 
-void *tritonBuildDxbc(const struct triton_wa_config *cfg,
+void *tritonBuildDxbc(UINT edits,
                       const UINT *pTokens, SIZE_T cbTokens,
                       const void *pInEntries,    UINT cInSigs,
                       const void *pOutEntries,   UINT cOutSigs,
@@ -985,10 +986,10 @@ void *tritonBuildDxbc(const struct triton_wa_config *cfg,
         }
 
         /* One pass over the program: collect what it declares, and make the
-         * changes the host asks for. */
+         * edits the caller asks for. */
         const bool linearize =
             stage == dxbc::ShaderType::ePixel &&
-            triton_wa_enabled(cfg, TRITON_WA_ID_LINEARIZE_NOPERSPECTIVE_PS_INPUT);
+            (edits & TRITON_DXBC_EDIT_LINEARIZE_NOPERSPECTIVE_PS_INPUT) != 0;
         UINT cLinearized = 0;
 
         CodeEditor code(pTokens, cbTokens);
@@ -1058,12 +1059,12 @@ void *tritonBuildDxbc(const struct triton_wa_config *cfg,
             minPrec = sc->patch[i].minPrec != 0;
 
         const dxbc::Signature sigIn = makeSignature(
-            cfg, minPrec ? kIsg1 : kIsgn, SigClass::eInput, stage, sc->in, cIn);
+            edits, minPrec ? kIsg1 : kIsgn, SigClass::eInput, stage, sc->in, cIn);
         const dxbc::Signature sigOut = makeSignature(
-            cfg, minPrec ? kOsg1 : (geometry && verMajor >= 5) ? kOsg5 : kOsgn,
+            edits, minPrec ? kOsg1 : (geometry && verMajor >= 5) ? kOsg5 : kOsgn,
             SigClass::eOutput, stage, sc->out, cOut);
         const dxbc::Signature sigPatch = makeSignature(
-            cfg, minPrec ? kPsg1 : kPcsg, SigClass::ePatch, stage, sc->patch, cPatch);
+            edits, minPrec ? kPsg1 : kPcsg, SigClass::ePatch, stage, sc->patch, cPatch);
 
         dxbc::RawChunk codeChunk;
         codeChunk.tag = (verMajor >= 5) ? kShex : kShdr;

@@ -16,6 +16,8 @@
 #include "tritonCallbacks.h"
 #include "tritonSharedBridge.h"
 #include "tritonHostCaps.h"
+#include "tritonHostCapsList.h"
+#include "tritonNeptune.h"
 #include "tritonAdapterInfo.h"
 #include "tritonNeptuneKm.h"
 #include "npt_env.h"
@@ -68,14 +70,6 @@ t12KmDeallocate(void *data, const D3DDDICB_DEALLOCATE *pDealloc)
     da.NumAllocations = pDealloc->NumAllocations;
     da.HandleList     = pDealloc->HandleList;
     return p->core.pUMCallbacks->pfnDeallocateCb(p->core.hRTDevice, &da);
-}
-
-/* Whether the host's D3D12 back end is one the driver offers D3D12 on:
- * there is one, and it takes DXIL (triton12GetSupportedVersions). */
-static BOOL
-triton12HostTakesD3D12(UINT32 hostCaps)
-{
-    return (hostCaps & TRITON_HOSTCAP_D3D12) && (hostCaps & TRITON_HOSTCAP_DXIL);
 }
 
 /* ---------- adapter funcs ---------- */
@@ -160,6 +154,9 @@ triton12CheckCallbacks(const D3D12DDIARG_CREATEDEVICE_0003 *pArgs)
     return TRUE;
 }
 
+static const struct triton_host_caps12 *
+triton12HostCaps(PTRITON12_ADAPTER pAdapter);
+
 static HRESULT APIENTRY
 triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
                      const D3D12DDIARG_CREATEDEVICE_0003 *pArgs)
@@ -195,9 +192,9 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
      * which are presented and the transport's fences are then all of one
      * kernel device, which is what lets the scheduler order them. */
     ID3D12Device14 *dev = NULL;
-    if (!triton12HostTakesD3D12(pAdapter->HostCaps)) {
+    if (!pAdapter->OffersD3D12) {
         TR_LOG("12.CreateDevice: the host has no D3D12 back end which takes "
-               "DXIL (caps=0x%08x)", pAdapter->HostCaps);
+               "DXIL (caps=0x%08x)", pAdapter->Info.caps_flags);
         tritonKmDestroy(&p->km.Km);
         return DXGI_ERROR_UNSUPPORTED;
     }
@@ -254,8 +251,20 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
      * rings of their own (GateRings in triton12.h). */
     p->km.GateRings = npt_d3d12_reserve_gate_rings(dev);
 
-    p->core.CpuVisibleTextures = triton12CpuVisibleTextures(pAdapter);
-    triton_wa_init(&p->core.Wa, triton_npt_workaround_flags(), triton_npt_capset_flags());
+    p->core.pfnSerializeVersionedRootSignature =
+        npt_D3D12SerializeVersionedRootSignature;
+
+    {
+        const struct triton_host_caps12 *hc = triton12HostCaps(pAdapter);
+        p->core.RowMajorOnCpuHeap = hc->rowMajorOnCpuHeap;
+        p->core.RowMajorTightRows = hc->rowMajorTightRows;
+    }
+    /* What the host asks for for this device, as its ring says: the word
+     * the adapter answered GetCaps from (the host has one per back-end
+     * library). */
+    triton_wa_init(&p->core.Wa,
+                   tritonAdapterInfoWaKeys(&pAdapter->Info, TRITON_D3DCAPS_API_D3D12,
+                                           npt_device_workaround_flags(p->km.pNptDevice)));
     p->core.phRTTableCmdList = pAdapter->hRTTableCmdList;
 
     /* Host tiled-resource support, which picks the reserved-resource
@@ -356,8 +365,7 @@ triton12GetSupportedVersions(D3D12DDI_HADAPTER hAdapter,
      * CreateDevice refuses it as well. */
     PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
     const UINT64 kSupportedVersions[] = { D3D12DDI_SUPPORTED_0082 };
-    const UINT32 kCount = pAdapter && pAdapter->Info.host_ok &&
-                          triton12HostTakesD3D12(pAdapter->HostCaps) ? 1 : 0;
+    const UINT32 kCount = pAdapter && pAdapter->OffersD3D12 ? 1 : 0;
 
     if (!puEntries)
         return E_INVALIDARG;
@@ -389,13 +397,11 @@ triton12HostCapsInit(PINIT_ONCE once, PVOID param, PVOID *ctx)
         GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s));
     if (!s)
         return TRUE;
-    BOOL rowMajor = FALSE;
     tritonHostCaps12FromList(s, (pAdapter->Info.backend >> 8) & 0xffu,
                              pAdapter->Info.d3d_caps,
-                             pAdapter->Info.d3d_caps_size, &rowMajor);
-    pAdapter->CpuVisibleTextures = rowMajor;
+                             pAdapter->Info.d3d_caps_size);
     TR_LOG("caps[d3d12]: textures on CPU-visible heaps %s",
-           pAdapter->CpuVisibleTextures ? "ROW_MAJOR" : "opaque");
+           s->rowMajorOnCpuHeap ? "ROW_MAJOR" : "opaque");
     pAdapter->pHostCaps12 = s;
     return TRUE;
 }
@@ -421,23 +427,13 @@ t12AdapterIsUma(PTRITON12_ADAPTER pAdapter)
 {
     const struct triton_host_caps12 *hc = triton12HostCaps(pAdapter);
     return ((hc->have & TRITON_HC12_ARCH1) != 0 && hc->arch1.UMA) ||
-           pAdapter->CpuVisibleTextures;
-}
-
-BOOL
-triton12CpuVisibleTextures(PTRITON12_ADAPTER pAdapter)
-{
-    if (!pAdapter)
-        return FALSE;
-    triton12HostCaps(pAdapter);
-    return pAdapter->CpuVisibleTextures;
+           hc->rowMajorOnCpuHeap;
 }
 
 static HRESULT APIENTRY
 triton12GetCaps(D3D12DDI_HADAPTER hAdapter, const D3D12DDIARG_GETCAPS *pArgs)
 {
     PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
-    const UINT32 hostCaps = pAdapter ? pAdapter->HostCaps : 0;
     TR_LOG_HOT("12.GetCaps: Type=%d DataSize=%u pInfo=%p",
            (int)pArgs->Type, pArgs->DataSize, pArgs->pInfo);
     if (!pArgs->pData || !pArgs->DataSize)
@@ -539,7 +535,9 @@ triton12GetCaps(D3D12DDI_HADAPTER hAdapter, const D3D12DDIARG_GETCAPS *pArgs)
     {
         /* No device yet: the host as the adapter found it. */
         struct triton_wa_config cfg;
-        triton_wa_init(&cfg, triton_npt_workaround_flags(), hostCaps);
+        triton_wa_init(&cfg, pAdapter ? tritonAdapterInfoWaFlags(&pAdapter->Info,
+                                                                 TRITON_D3DCAPS_API_D3D12)
+                                      : 0);
         return triton12GetCapsFromHost(&cfg, hc, pArgs);
     }
     }
@@ -590,9 +588,16 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
     switch ((int)tableType) {
     case D3D12DDI_TABLE_TYPE_DEVICE_CORE:
         if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0080))
+        {
+            /* The translation's slots, then the winsys's own. */
             triton12FillDeviceFuncs0080((D3D12DDI_DEVICE_FUNCS_CORE_0080 *)pTable);
+            triton12FillDeviceFuncs0080Winsys((D3D12DDI_DEVICE_FUNCS_CORE_0080 *)pTable);
+        }
         else if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0022))
+        {
             triton12FillDeviceFuncs0022((D3D12DDI_DEVICE_FUNCS_CORE_0022 *)pTable);
+            triton12FillDeviceFuncs0022Winsys((D3D12DDI_DEVICE_FUNCS_CORE_0022 *)pTable);
+        }
         break;
     case D3D12DDI_TABLE_TYPE_COMMAND_LIST_3D: {
         PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
@@ -600,15 +605,19 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
             break;
         if (pAdapter && tableNum < 2)
             pAdapter->hRTTableCmdList[tableNum] = hRTTable;
-        if (tableSize >= sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074))
+        if (tableSize >= sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074)) {
             triton12FillListFuncs0074((D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
-        else
+            triton12FillListFuncs0074Winsys((D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *)pTable);
+        } else {
             triton12FillListFuncs0022((D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *)pTable);
+        }
         break;
     }
     case D3D12DDI_TABLE_TYPE_COMMAND_QUEUE_3D:
-        if (tableSize >= sizeof(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001))
+        if (tableSize >= sizeof(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001)) {
             triton12FillQueueFuncs((D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *)pTable);
+            triton12FillQueueFuncsWinsys((D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *)pTable);
+        }
         break;
     case D3D12DDI_TABLE_TYPE_DXGI:
         /* Every DXGI DDI revision is a prefix-compatible array of
@@ -655,22 +664,12 @@ HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPENADAPTER *pOpenData)
     pAdapter->pAdapterCallbacks = &pAdapter->AdapterCallbacks;
 
     /* Find out what the host supports.  This does not need the runtime's
-     * device, which does not exist yet.  Also keep the result globally, for
-     * code that does not have a pointer to the adapter. */
-    if (tritonAdapterInfoQuery(pAdapter->hRTAdapter.handle,
-                               pAdapter->pAdapterCallbacks, &pAdapter->Info)) {
-        UINT32 wa;
-        triton_npt_set_host(pAdapter->Info.caps_flags);
-        if (tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D11,
-                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa) ||
-            tritonAdapterInfoU32(&pAdapter->Info, TRITON_D3DCAPS_API_D3D12,
-                                 TRITON_D3DCAPS_WORKAROUND_FLAGS, &wa))
-            triton_npt_publish_workaround_flags(wa);
-    }
-    /* The host capset bits: every host-backend-dependent cap answer
-     * (SM6/DXIL, FL 12_0) gates on them. */
-    pAdapter->HostCaps = pAdapter->Info.caps_flags;
-    TR_LOG("OpenAdapter12: host caps=0x%08x", pAdapter->HostCaps);
+     * device, which does not exist yet. */
+    tritonAdapterInfoQuery(pAdapter->hRTAdapter.handle,
+                           pAdapter->pAdapterCallbacks, &pAdapter->Info);
+    /* Whether D3D12 is offered at all: the winsys's decision. */
+    pAdapter->OffersD3D12 = tritonAdapterInfoOffersD3D12(&pAdapter->Info);
+    TR_LOG("OpenAdapter12: host caps=0x%08x", pAdapter->Info.caps_flags);
 
     pOpenData->hAdapter.pDrvPrivate = pAdapter;
 

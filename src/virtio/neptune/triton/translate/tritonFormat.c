@@ -12,6 +12,7 @@
 #include "tritonDdiMacros.h"
 #include "tritonConvert.h"
 #include "triton_log.h"
+#include "tritonWa.h"
 
 /* The DDI's *pFormatCaps is the D3D10_DDI_FORMAT_SUPPORT_* /
  * D3D11_1DDI_FORMAT_SUPPORT_* / D3DWDDM*_* bitfield, which is a DIFFERENT
@@ -30,13 +31,14 @@
  * DXGI_ERROR_DRIVER_INTERNAL_ERROR (0x887a0020) whenever they disagree in
  * EITHER direction -- a quality level above 1x without the support bit, or the
  * support bit with no quality level -- and equally when the render-target-
- * capable members of one typeless family disagree with each other.  Host
- * backends map family members to different underlying formats with independent
- * MSAA support (see k_msaaGroups), so forwarding the host answer per format can
- * split a family.  tritonMsaaQuality therefore reports the family MAXIMUM for
- * every render-target-capable member -- typeless parent and typed views alike,
- * so a colour target is not dragged down to an integer sibling's zero -- and 0
- * for read-only depth views and non-renderable members. */
+ * capable members of one typeless family disagree with each other.  Some
+ * back ends map family members to different underlying formats with
+ * independent MSAA support (see k_msaaGroups), so forwarding their answer per
+ * format can split a family.  For those (lift-msaa-family) tritonMsaaQuality
+ * reports the family MAXIMUM for every render-target-capable member -- typeless
+ * parent and typed views alike, so a colour target is not dragged down to an
+ * integer sibling's zero -- and 0 for read-only depth views and non-renderable
+ * members. */
 /* Cap-query results are constant per host device, but DWM/Direct2D re-query
  * format caps on every composition frame, and each query is a host round-trip
  * whose reply-wait sleeps the calling (compositor) thread.  Answer re-queries
@@ -303,22 +305,29 @@ static UINT tritonMsaaQuality(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format,
             if (m > famMax)
                 famMax = m;
         }
-        /* Publish one consistent value per member: read-only depth views and
+        /* Publish one value per member: read-only depth views and
          * non-renderable members stay 0 (they are exempt from the agreement),
-         * while the typeless parent (group[0]) and every render-target- or
-         * depth-capable typed member, integer/SINT views included, report the
-         * family value.  The parent is not judged by the host's bits: a
+         * and the typeless parent (group[0]) reports the family value: a
          * typeless format has no target capability of its own, yet the
-         * runtime requires it to agree with its targets.  Lifting the integer
-         * sibling UP, rather than dragging the colour target down to its zero,
-         * keeps the family uniform without losing MSAA on the common render
-         * targets. */
+         * runtime requires it to agree with its targets.  A render-target-
+         * or depth-capable typed member reports its own quality, which on a
+         * back end whose answers agree is the family value.  One whose
+         * answers split the family (lift-msaa-family) has every such member,
+         * integer/SINT views included, report the family value: lifting the
+         * integer sibling UP, rather than dragging the colour target down to
+         * its zero, keeps the family uniform without losing MSAA on the
+         * common render targets. */
+        const BOOL lift = tritonWaLiftsMsaaFamily(tritonWaDeviceConfig(pD));
         UINT vals[7] = { 0 };
         for (unsigned j = 0; j < 7 && group[j] != DXGI_FORMAT_UNKNOWN; j++) {
             if (tritonMsaaReadOnlyDepthView(group[j]))
                 vals[j] = 0;
-            else if (j == 0 || tritonHostRenderTargetable(pD, group[j], pAnswered))
+            else if (j == 0)
                 vals[j] = famMax;
+            else if (tritonHostRenderTargetable(pD, group[j], pAnswered))
+                vals[j] = lift ? famMax
+                               : tritonNativeMsaaQuality(pD, group[j], SampleCount,
+                                                         pAnswered);
         }
         if (*pAnswered)
             for (unsigned j = 0; j < 7 && group[j] != DXGI_FORMAT_UNKNOWN; j++)
@@ -328,8 +337,10 @@ static UINT tritonMsaaQuality(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format,
         /* Re-derive rather than read back: this format's own entry is what the
          * loop just published, and deriving keeps the >= 256 case correct. */
         if (tritonMsaaReadOnlyDepthView(Format))    return 0;
-        if (Format == group[0] ||
-            tritonHostRenderTargetable(pD, Format, pAnswered)) return famMax;
+        if (Format == group[0])                     return famMax;
+        if (tritonHostRenderTargetable(pD, Format, pAnswered))
+            return lift ? famMax
+                        : tritonNativeMsaaQuality(pD, Format, SampleCount, pAnswered);
         return 0;
     }
 

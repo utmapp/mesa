@@ -3,43 +3,43 @@
  * SPDX-License-Identifier: MIT
  *
  * The blit the DXGI Blt DDI needs where a copy will not do: a different size
- * or a different format.  The host has no blit of its own in D3D11, so it is
- * drawn: a full-target triangle with a shader which samples the source.
+ * or a different format, drawn: a full-target triangle with a shader which
+ * samples the source.  Plain D3D11 on the device under the driver, for any
+ * winsys.
  */
 
-#include "tritonDevice.h"
+#include "tritonCore.h"
 #include "triton_log.h"
 #include <dxgiddi.h>
 #include "tritonBlitShaders.h"
-#include "tritonNeptune.h"
-#include "tritonDxgi.h"
 
-/* Lazily create the stretch/convert blit objects (see the pBlit* block in
- * triton.h).  Caller holds presentLock.  A failed init latches
+/* Lazily create the stretch/convert blit objects (the pBlit* block of
+ * TRITON_DEVICE_CORE).  Caller holds the device's
+ * context lock (pfnContextLock).  A failed init latches
  * blitInitFailed so it is attempted once; partially created objects are
  * released by DestroyDevice. */
 static BOOL
-tritonBlitEnsureLocked(PTRITON_DEVICE pD)
+tritonBlitEnsureLocked(TRITON_DEVICE_CORE *pD)
 {
-   if (pD->km.pBlitVS && pD->km.pBlitPS && pD->km.pBlitSampler && pD->km.pBlitCB)
+   if (pD->pBlitVS && pD->pBlitPS && pD->pBlitSampler && pD->pBlitCB)
       return TRUE;
-   if (pD->km.blitInitFailed)
+   if (pD->blitInitFailed)
       return FALSE;
-   pD->km.blitInitFailed = TRUE;
+   pD->blitInitFailed = TRUE;
 
-   HRESULT hr = ID3D11Device5_CreateVertexShader(pD->core.pDev,
+   HRESULT hr = ID3D11Device5_CreateVertexShader(pD->pDev,
                                                  g_tritonBlitVS,
                                                  sizeof(g_tritonBlitVS),
-                                                 NULL, &pD->km.pBlitVS);
-   if (FAILED(hr) || !pD->km.pBlitVS) {
+                                                 NULL, &pD->pBlitVS);
+   if (FAILED(hr) || !pD->pBlitVS) {
       TR_LOG("blit: CreateVertexShader failed 0x%08lx", hr);
       return FALSE;
    }
-   hr = ID3D11Device5_CreatePixelShader(pD->core.pDev,
+   hr = ID3D11Device5_CreatePixelShader(pD->pDev,
                                         g_tritonBlitPS,
                                         sizeof(g_tritonBlitPS),
-                                        NULL, &pD->km.pBlitPS);
-   if (FAILED(hr) || !pD->km.pBlitPS) {
+                                        NULL, &pD->pBlitPS);
+   if (FAILED(hr) || !pD->pBlitPS) {
       TR_LOG("blit: CreatePixelShader failed 0x%08lx", hr);
       return FALSE;
    }
@@ -50,8 +50,8 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
    sd.MaxLOD   = D3D11_FLOAT32_MAX;
-   hr = ID3D11Device5_CreateSamplerState(pD->core.pDev, &sd, &pD->km.pBlitSampler);
-   if (FAILED(hr) || !pD->km.pBlitSampler) {
+   hr = ID3D11Device5_CreateSamplerState(pD->pDev, &sd, &pD->pBlitSampler);
+   if (FAILED(hr) || !pD->pBlitSampler) {
       TR_LOG("blit: CreateSamplerState failed 0x%08lx", hr);
       return FALSE;
    }
@@ -60,12 +60,12 @@ tritonBlitEnsureLocked(PTRITON_DEVICE pD)
    bd.ByteWidth = 16;
    bd.Usage     = D3D11_USAGE_DEFAULT;
    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-   hr = ID3D11Device5_CreateBuffer(pD->core.pDev, &bd, NULL, &pD->km.pBlitCB);
-   if (FAILED(hr) || !pD->km.pBlitCB) {
+   hr = ID3D11Device5_CreateBuffer(pD->pDev, &bd, NULL, &pD->pBlitCB);
+   if (FAILED(hr) || !pD->pBlitCB) {
       TR_LOG("blit: CreateBuffer(cb) failed 0x%08lx", hr);
       return FALSE;
    }
-   pD->km.blitInitFailed = FALSE;
+   pD->blitInitFailed = FALSE;
    TR_LOG("blit: stretch/convert pipeline created");
    return TRUE;
 }
@@ -105,11 +105,14 @@ tritonBltEncodeFormat(DXGI_FORMAT srcHost, DXGI_FORMAT dstHost)
 }
 
 /* The format a resource's host texture was created with: a primary's is the
- * host's format of a shared texture (sRGB stripped), see tritonCreateResource. */
+ * winsys's format of a shared texture (pfnSharedFormat), see
+ * tritonCreateResource. */
 static DXGI_FORMAT
-tritonBltHostFormat(const TRITON_RESOURCE_CORE *r, BOOL shared)
+tritonBltHostFormat(const TRITON_DEVICE_CORE *pD, const TRITON_RESOURCE_CORE *r,
+                    BOOL shared)
 {
-   return shared ? (DXGI_FORMAT)triton_npt_shared_host_format(r->Format) : r->Format;
+   return shared && pD->pfnSharedFormat ? pD->pfnSharedFormat(r->Format)
+                                        : r->Format;
 }
 
 /* GPU stretch/convert blit: draw the source box into the dst rect through a
@@ -127,7 +130,7 @@ tritonBltHostFormat(const TRITON_RESOURCE_CORE *r, BOOL shared)
  * alone: there is no dirty callback for it, and a present-path blt under
  * active predication does not occur in practice. */
 HRESULT
-triton_blt_stretch(PTRITON_DEVICE pD,
+triton_blt_stretch(TRITON_DEVICE_CORE *pD,
                    TRITON_RESOURCE_CORE *dst, UINT DstSubresource,
                    const RECT *pDst,
                    TRITON_RESOURCE_CORE *src, UINT SrcSubresource,
@@ -150,12 +153,12 @@ triton_blt_stretch(PTRITON_DEVICE pD,
     * inherit the host texture's real format -- primaries are created with
     * a host-normalised format that can differ from dst->Format. */
    if (SrcSubresource == 0) {
-      hr = ID3D11Device5_CreateShaderResourceView(pD->core.pDev, src->pResource,
+      hr = ID3D11Device5_CreateShaderResourceView(pD->pDev, src->pResource,
                                                   NULL, &srv);
    } else {
       D3D11_SHADER_RESOURCE_VIEW_DESC sdc;
       memset(&sdc, 0, sizeof(sdc));
-      sdc.Format = tritonBltHostFormat(src, flags & TRITON_BLT_SRC_SHARED_FORMAT);
+      sdc.Format = tritonBltHostFormat(pD, src, flags & TRITON_BLT_SRC_SHARED_FORMAT);
       if (src->ArraySize > 1) {
          sdc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
          sdc.Texture2DArray.MostDetailedMip  = srcMip;
@@ -167,7 +170,7 @@ triton_blt_stretch(PTRITON_DEVICE pD,
          sdc.Texture2D.MostDetailedMip = srcMip;
          sdc.Texture2D.MipLevels       = 1;
       }
-      hr = ID3D11Device5_CreateShaderResourceView(pD->core.pDev, src->pResource,
+      hr = ID3D11Device5_CreateShaderResourceView(pD->pDev, src->pResource,
                                                   &sdc, &srv);
    }
    if (FAILED(hr) || !srv) {
@@ -180,15 +183,15 @@ triton_blt_stretch(PTRITON_DEVICE pD,
    }
 
    const DXGI_FORMAT dstHost =
-      tritonBltHostFormat(dst, flags & TRITON_BLT_DST_SHARED_FORMAT);
+      tritonBltHostFormat(pD, dst, flags & TRITON_BLT_DST_SHARED_FORMAT);
    /* An sRGB view of a UNORM texture needs the mutable-format storage the
     * shared and presentable textures are created with. */
    const DXGI_FORMAT encodeFmt = (flags & TRITON_BLT_DST_MUTABLE)
       ? tritonBltEncodeFormat(
-           tritonBltHostFormat(src, flags & TRITON_BLT_SRC_SHARED_FORMAT), dstHost)
+           tritonBltHostFormat(pD, src, flags & TRITON_BLT_SRC_SHARED_FORMAT), dstHost)
       : DXGI_FORMAT_UNKNOWN;
    if (DstSubresource == 0 && encodeFmt == DXGI_FORMAT_UNKNOWN) {
-      hr = ID3D11Device5_CreateRenderTargetView(pD->core.pDev, dst->pResource,
+      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
                                                 NULL, &rtv);
    } else {
       D3D11_RENDER_TARGET_VIEW_DESC rdc;
@@ -203,7 +206,7 @@ triton_blt_stretch(PTRITON_DEVICE pD,
          rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
          rdc.Texture2D.MipSlice = dstMip;
       }
-      hr = ID3D11Device5_CreateRenderTargetView(pD->core.pDev, dst->pResource,
+      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
                                                 &rdc, &rtv);
    }
    if (FAILED(hr) || !rtv) {
@@ -225,15 +228,15 @@ triton_blt_stretch(PTRITON_DEVICE pD,
    consts[2] = (FLOAT)box->left / (FLOAT)sw;
    consts[3] = (FLOAT)box->top  / (FLOAT)sh;
 
-   pD->core.pfnContextLock(&pD->core);
+   tritonContextLock(pD);
    if (!tritonBlitEnsureLocked(pD)) {
-      pD->core.pfnContextUnlock(&pD->core);
+      tritonContextUnlock(pD);
       ID3D11ShaderResourceView_Release(srv);
       ID3D11RenderTargetView_Release(rtv);
       return E_FAIL;
    }
-   ID3D11DeviceContext4 *c = pD->core.pCtx;
-   ID3D11DeviceContext4_UpdateSubresource(c, (ID3D11Resource *)pD->km.pBlitCB,
+   ID3D11DeviceContext4 *c = pD->pCtx;
+   ID3D11DeviceContext4_UpdateSubresource(c, (ID3D11Resource *)pD->pBlitCB,
                                           0, NULL, consts, 0, 0);
    ID3D11DeviceContext4_OMSetRenderTargets(c, 1, &rtv, NULL);
    ID3D11DeviceContext4_OMSetBlendState(c, NULL, NULL, 0xFFFFFFFFu);
@@ -251,14 +254,14 @@ triton_blt_stretch(PTRITON_DEVICE pD,
    }
    ID3D11DeviceContext4_IASetInputLayout(c, NULL);
    ID3D11DeviceContext4_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-   ID3D11DeviceContext4_VSSetShader(c, pD->km.pBlitVS, NULL, 0);
-   ID3D11DeviceContext4_PSSetShader(c, pD->km.pBlitPS, NULL, 0);
+   ID3D11DeviceContext4_VSSetShader(c, pD->pBlitVS, NULL, 0);
+   ID3D11DeviceContext4_PSSetShader(c, pD->pBlitPS, NULL, 0);
    ID3D11DeviceContext4_GSSetShader(c, NULL, NULL, 0);
    ID3D11DeviceContext4_HSSetShader(c, NULL, NULL, 0);
    ID3D11DeviceContext4_DSSetShader(c, NULL, NULL, 0);
    ID3D11DeviceContext4_PSSetShaderResources(c, 0, 1, &srv);
-   ID3D11DeviceContext4_PSSetSamplers(c, 0, 1, &pD->km.pBlitSampler);
-   ID3D11DeviceContext4_PSSetConstantBuffers(c, 0, 1, &pD->km.pBlitCB);
+   ID3D11DeviceContext4_PSSetSamplers(c, 0, 1, &pD->pBlitSampler);
+   ID3D11DeviceContext4_PSSetConstantBuffers(c, 0, 1, &pD->pBlitCB);
    ID3D11DeviceContext4_Draw(c, 3, 0);
    {
       /* Unbind our views before the runtime replays app state, so the
@@ -269,29 +272,29 @@ triton_blt_stretch(PTRITON_DEVICE pD,
       ID3D11DeviceContext4_PSSetShaderResources(c, 0, 1, &nullSrv);
       ID3D11DeviceContext4_OMSetRenderTargets(c, 1, &nullRtv, NULL);
    }
-   pD->core.pfnContextUnlock(&pD->core);
+   tritonContextUnlock(pD);
 
    ID3D11ShaderResourceView_Release(srv);
    ID3D11RenderTargetView_Release(rtv);
 
    /* Have the runtime replay the app's bindings for everything touched. */
    {
-      const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->core.pUMCallbacks;
-      cb->pfnStateOmRenderTargetsCb(pD->core.hRTCoreLayer);
-      cb->pfnStateOmBlendStateCb(pD->core.hRTCoreLayer);
-      cb->pfnStateOmDepthStateCb(pD->core.hRTCoreLayer);
-      cb->pfnStateRsRastStateCb(pD->core.hRTCoreLayer);
-      cb->pfnStateRsViewportsCb(pD->core.hRTCoreLayer);
-      cb->pfnStateIaInputLayoutCb(pD->core.hRTCoreLayer);
-      cb->pfnStateIaPrimitiveTopologyCb(pD->core.hRTCoreLayer);
-      cb->pfnStateVsShaderCb(pD->core.hRTCoreLayer);
-      cb->pfnStatePsShaderCb(pD->core.hRTCoreLayer);
-      cb->pfnStateGsShaderCb(pD->core.hRTCoreLayer);
-      cb->pfnStateHsShaderCb(pD->core.hRTCoreLayer);
-      cb->pfnStateDsShaderCb(pD->core.hRTCoreLayer);
-      cb->pfnStatePsSrvCb(pD->core.hRTCoreLayer, 0, 1);
-      cb->pfnStatePsSamplerCb(pD->core.hRTCoreLayer, 0, 1);
-      cb->pfnStatePsConstBufCb(pD->core.hRTCoreLayer, 0, 1);
+      const D3D11DDI_CORELAYER_DEVICECALLBACKS *cb = pD->pUMCallbacks;
+      cb->pfnStateOmRenderTargetsCb(pD->hRTCoreLayer);
+      cb->pfnStateOmBlendStateCb(pD->hRTCoreLayer);
+      cb->pfnStateOmDepthStateCb(pD->hRTCoreLayer);
+      cb->pfnStateRsRastStateCb(pD->hRTCoreLayer);
+      cb->pfnStateRsViewportsCb(pD->hRTCoreLayer);
+      cb->pfnStateIaInputLayoutCb(pD->hRTCoreLayer);
+      cb->pfnStateIaPrimitiveTopologyCb(pD->hRTCoreLayer);
+      cb->pfnStateVsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStatePsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStateGsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStateHsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStateDsShaderCb(pD->hRTCoreLayer);
+      cb->pfnStatePsSrvCb(pD->hRTCoreLayer, 0, 1);
+      cb->pfnStatePsSamplerCb(pD->hRTCoreLayer, 0, 1);
+      cb->pfnStatePsConstBufCb(pD->hRTCoreLayer, 0, 1);
    }
    return S_OK;
 }

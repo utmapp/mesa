@@ -11,33 +11,72 @@
 #include "tritonConvert.h"
 #include "triton_log.h"
 
-/* Assemble D3D11_SUBRESOURCE_DATA[] from pInitialDataUP for the
- * CreateBuffer/CreateTexture* initial-data forms. The caller owns the
- * returned heap buffer. NULL when there is no initial data, and also when
- * the allocation failed, which *pOom reports. */
-static D3D11_SUBRESOURCE_DATA *
-tritonBuildInitData(const D3D11DDIARG_CREATERESOURCE *a, BOOL *pOom)
+/* The initial data of a create, as the API takes it.  NULL in *ppData when
+ * the create has none; E_OUTOFMEMORY when the array cannot be allocated. */
+HRESULT
+tritonBuildInitData(const D3D11DDIARG_CREATERESOURCE *a,
+                    D3D11_SUBRESOURCE_DATA **ppData)
 {
-    *pOom = FALSE;
-    if (!a->pInitialDataUP) return NULL;
+    *ppData = NULL;
+    if (!a->pInitialDataUP) return S_OK;
     /* Subresource count is MipLevels * ArraySize. A cube may arrive with
-     * ArraySize==0 meaning one 6-face cube; the create path below
+     * ArraySize==0 meaning one 6-face cube; tritonTranslateResourceDesc
      * substitutes 6 for the desc, so mirror that here or the faces would
      * be created without their supplied initial data. */
     UINT arraySize = a->ArraySize;
     if (a->ResourceDimension == D3D10DDIRESOURCE_TEXTURECUBE && arraySize == 0)
         arraySize = 6;
     const UINT count = a->MipLevels * arraySize;
-    if (count == 0) return NULL;
+    if (count == 0) return S_OK;
     D3D11_SUBRESOURCE_DATA *p = (D3D11_SUBRESOURCE_DATA *)(
         HeapAlloc(GetProcessHeap(), 0, count * sizeof(D3D11_SUBRESOURCE_DATA)));
-    if (!p) { *pOom = TRUE; return NULL; }
+    if (!p) return E_OUTOFMEMORY;
     for (UINT i = 0; i < count; ++i) {
         p[i].pSysMem          = a->pInitialDataUP[i].pSysMem;
         p[i].SysMemPitch      = a->pInitialDataUP[i].SysMemPitch;
         p[i].SysMemSlicePitch = a->pInitialDataUP[i].SysMemSlicePitch;
     }
-    return p;
+    *ppData = p;
+    return S_OK;
+}
+
+void
+tritonFreeInitData(D3D11_SUBRESOURCE_DATA *pData)
+{
+    if (pData)
+        HeapFree(GetProcessHeap(), 0, pData);
+}
+
+HRESULT
+tritonTranslateResourceDesc(const D3D11DDIARG_CREATERESOURCE *pArgs,
+                            TRITON_RESOURCE_DESC *pDesc)
+{
+    memset(pDesc, 0, sizeof(*pDesc));
+    switch (pArgs->ResourceDimension) {
+    case D3D10DDIRESOURCE_BUFFER:
+    case D3D11DDIRESOURCE_BUFFEREX:
+        pDesc->Dimension = D3D11_RESOURCE_DIMENSION_BUFFER;
+        CONVERT_DISPATCH(BUFFER_DESC, D3D11DDIARG, D3D11, pArgs, &pDesc->Buffer);
+        return S_OK;
+    case D3D10DDIRESOURCE_TEXTURE1D:
+        pDesc->Dimension = D3D11_RESOURCE_DIMENSION_TEXTURE1D;
+        CONVERT_DISPATCH(TEXTURE1D_DESC, D3D11DDIARG, D3D11, pArgs, &pDesc->Texture1D);
+        return S_OK;
+    case D3D10DDIRESOURCE_TEXTURE2D:
+        pDesc->Dimension = D3D11_RESOURCE_DIMENSION_TEXTURE2D;
+        CONVERT_DISPATCH(TEXTURE2D_DESC, D3D11DDIARG, D3D11, pArgs, &pDesc->Texture2D);
+        return S_OK;
+    case D3D10DDIRESOURCE_TEXTURECUBE:
+        pDesc->Dimension = D3D11_RESOURCE_DIMENSION_TEXTURE2D;
+        CONVERT_DISPATCH(TEXTURECUBE_DESC, D3D11DDIARG, D3D11, pArgs, &pDesc->Texture2D);
+        return S_OK;
+    case D3D10DDIRESOURCE_TEXTURE3D:
+        pDesc->Dimension = D3D11_RESOURCE_DIMENSION_TEXTURE3D;
+        CONVERT_DISPATCH(TEXTURE3D_DESC, D3D11DDIARG, D3D11, pArgs, &pDesc->Texture3D);
+        return S_OK;
+    default:
+        return E_INVALIDARG;
+    }
 }
 
 /* The fields of a new resource which its description gives.  The size is
@@ -102,61 +141,49 @@ tritonResourceCreateHost(TRITON_DEVICE_CORE *pD, TRITON_RESOURCE_CORE *r,
                          const D3D11DDIARG_CREATERESOURCE *pArgs,
                          UINT extraBind, UINT extraMisc)
 {
-    BOOL initOom;
-    D3D11_SUBRESOURCE_DATA *initData = tritonBuildInitData(pArgs, &initOom);
-    if (initOom)
-        return E_OUTOFMEMORY;
-    HRESULT hr = E_NOTIMPL;
-
-    switch (pArgs->ResourceDimension) {
-    case D3D10DDIRESOURCE_TEXTURE2D: {
-        CONVERT(TEXTURE2D_DESC, D3D11DDIARG, D3D11, pArgs, tex2d);
-        tex2d.BindFlags |= extraBind;
-        tex2d.MiscFlags |= extraMisc;
-        ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &tex2d, initData, &tex);
-        if (SUCCEEDED(hr) && tex)
-            r->pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    case D3D10DDIRESOURCE_BUFFER:
-    case D3D11DDIRESOURCE_BUFFEREX: {
-        CONVERT(BUFFER_DESC, D3D11DDIARG, D3D11, pArgs, d);
-        ID3D11Buffer *buf = NULL;
-        hr = ID3D11Device5_CreateBuffer(pD->pDev, &d, initData, &buf);
-        if (SUCCEEDED(hr) && buf)
-            r->pResource = (ID3D11Resource *)buf;
-        break;
-    }
-    case D3D10DDIRESOURCE_TEXTURE1D: {
-        CONVERT(TEXTURE1D_DESC, D3D11DDIARG, D3D11, pArgs, d);
-        ID3D11Texture1D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture1D(pD->pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    case D3D10DDIRESOURCE_TEXTURE3D: {
-        CONVERT(TEXTURE3D_DESC, D3D11DDIARG, D3D11, pArgs, d);
-        ID3D11Texture3D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture3D(pD->pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    case D3D10DDIRESOURCE_TEXTURECUBE: {
-        D3D11_TEXTURE2D_DESC d = {};
-        CONVERT_DISPATCH(TEXTURECUBE_DESC, D3D11DDIARG, D3D11, pArgs, &d);
-        ID3D11Texture2D *tex = NULL;
-        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &d, initData, &tex);
-        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
-        break;
-    }
-    default:
+    TRITON_RESOURCE_DESC desc;
+    HRESULT hr = tritonTranslateResourceDesc(pArgs, &desc);
+    if (FAILED(hr)) {
         TR_LOG("CreateResource: unsupported resource dimension");
-        hr = E_INVALIDARG;
+        return hr;
+    }
+    if (pArgs->ResourceDimension == D3D10DDIRESOURCE_TEXTURE2D) {
+        desc.Texture2D.BindFlags |= extraBind;
+        desc.Texture2D.MiscFlags |= extraMisc;
+    }
+    D3D11_SUBRESOURCE_DATA *initData;
+    hr = tritonBuildInitData(pArgs, &initData);
+    if (FAILED(hr))
+        return hr;
+
+    switch (desc.Dimension) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER: {
+        ID3D11Buffer *buf = NULL;
+        hr = ID3D11Device5_CreateBuffer(pD->pDev, &desc.Buffer, initData, &buf);
+        if (SUCCEEDED(hr) && buf) r->pResource = (ID3D11Resource *)buf;
         break;
     }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D: {
+        ID3D11Texture1D *tex = NULL;
+        hr = ID3D11Device5_CreateTexture1D(pD->pDev, &desc.Texture1D, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D: {
+        ID3D11Texture2D *tex = NULL;
+        hr = ID3D11Device5_CreateTexture2D(pD->pDev, &desc.Texture2D, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        break;
+    }
+    default: {
+        ID3D11Texture3D *tex = NULL;
+        hr = ID3D11Device5_CreateTexture3D(pD->pDev, &desc.Texture3D, initData, &tex);
+        if (SUCCEEDED(hr) && tex) r->pResource = (ID3D11Resource *)tex;
+        break;
+    }
+    }
 
-    if (initData) HeapFree(GetProcessHeap(), 0, initData);
+    tritonFreeInitData(initData);
 
     if (SUCCEEDED(hr) && !r->pResource)
         hr = E_OUTOFMEMORY;
@@ -242,4 +269,20 @@ void APIENTRY
 tritonSetHardwareProtectionState(D3D10DDI_HDEVICE hDev, BOOL flag)
 {
     TR_STUB("SetHardwareProtectionState (no D3D11 equivalent)");
+}
+
+/* D3D11 tracks hazards on the immediate context; nothing to do here. */
+
+void APIENTRY
+tritonResourceReadAfterWriteHazard(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes)
+{
+    (void)hDev; (void)hRes;
+}
+
+void APIENTRY
+tritonShaderResourceViewReadAfterWriteHazard(D3D10DDI_HDEVICE hDev,
+                                             D3D10DDI_HSHADERRESOURCEVIEW hSRV,
+                                             D3D10DDI_HRESOURCE hRes)
+{
+    (void)hDev; (void)hSRV; (void)hRes;
 }

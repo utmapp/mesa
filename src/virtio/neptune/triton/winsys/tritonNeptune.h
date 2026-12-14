@@ -2,13 +2,15 @@
  * Copyright 2026 Turing Software LLC
  * SPDX-License-Identifier: MIT
  *
- * What Triton's translation and workaround code may ask of the Neptune
- * client: the host's identity, its capabilities and the workarounds it asks
- * for.  The client's own headers declare the wire protocol's DirectX types,
- * which collide with the SDK's, so nothing here is of them: this header
- * includes <stdint.h> and <stdbool.h> alone, and tritonNeptune.c, which
- * sees both sides, asserts that the values written out here are the
- * client's.
+ * What Triton's winsys asks of the Neptune client: the host's identity, its
+ * capabilities and the workarounds it asks for.  The client's own headers
+ * declare the wire protocol's DirectX types, which collide with the SDK's,
+ * so nothing here is of them: this header includes <stdint.h> and
+ * <stdbool.h> alone, and tritonNeptune.c, which sees both sides, asserts
+ * that the values written out here are the client's.  The translation and
+ * workaround code is given what it needs of this by the winsys (the
+ * snapshots of the host's answers, the workaround flags), and does not
+ * include it.
  */
 
 #ifndef TRITON_NEPTUNE_H
@@ -33,20 +35,10 @@ extern "C" {
 /* The host does target-independent rasterization by itself. */
 #define TRITON_HOSTCAP_D3D11_TIR                 (1u << 8)
 
-uint32_t triton_npt_capset_flags(void);
-
-/* What the host's back end asks the guest to work around (NPT_WA_*): each
- * names a patch applied only when its bit is set. */
-#define TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK        (1u << 0)
-#define TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT  (1u << 1)
-#define TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT  (1u << 2)
-#define TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR  (1u << 3)
-#define TRITON_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS    (1u << 4)
-#define TRITON_WA_STREAM_OUTPUT_GAPS                (1u << 5)
-
-/* The bits the host reported for the device's back end; 0 before a device
- * has brought a ring up. */
-uint32_t triton_npt_workaround_flags(void);
+/* The workarounds a host asks for in its protocol's bits (NPT_WA_*: a
+ * device's ring word, npt_device_workaround_flags, or the capset's list)
+ * as Triton's keys (TRITON_WA_*, tritonWaConfig.h). */
+uint32_t triton_npt_wa_flags(uint32_t npt_flags);
 
 /* Which D3D implementation the host has behind an API (NPT_HOST_BACKEND_*),
  * as the caps ledger names it. */

@@ -77,12 +77,6 @@
 #include "neptune-protocol/npt_protocol_defs.h"
 #include "neptune-protocol/npt_protocol_guest_id3d12fence.h"
 
-/* Host vendor D3D12_HEAP_FLAGS bit: forces a linear tiling and modifier
- * on the exported image so modifier-less consumers (QEMU scanout, DRI3
- * pixmaps) can import it.  D3D12 analog of
- * NPT_D3D11_MISC_LINEAR_EXPORT. */
-#define NPT_D3D12_HEAP_FLAG_EXPORT_LINEAR_DMABUF 0x40000000u
-
 struct npt_guest_swapchain12 {
    struct npt_guest_swapchain_common base;
 

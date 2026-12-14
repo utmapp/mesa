@@ -285,7 +285,7 @@ t12CheckResourceAllocationInfo(D3D12DDI_HDEVICE hDevice,
          * GPU-side layout of a DEFAULT-heap texture is unaffected: it is
          * chosen at create time and its strides are reported truthfully by
          * t12CheckSubresourceInfo. */
-        pOut->Layout = p->CpuVisibleTextures &&
+        pOut->Layout = p->RowMajorOnCpuHeap &&
                                t12RowMajorCapable(pRes)
                            ? D3D12DDI_TL_ROW_MAJOR
                            : D3D12DDI_TL_64KB_TILE_UNDEFINED_SWIZZLE;
@@ -374,15 +374,16 @@ t12CheckSubresourceInfo(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRESOURCE hResource,
         }
     }
     pOut->Offset = placed.Offset;
-    /* For a row-major resource report the TIGHT row size, not the
-     * pitch-aligned footprint.  The backend stores such a texture with its
-     * rows packed, while GetCopyableFootprints answers with D3D12's
-     * 256-aligned pitch; handing the runtime the aligned value makes it
-     * write each row at a stride the texture is not read at, which shifts
-     * every row after the first by (pitch - width) bytes.  The two values
-     * are equal whenever the tight size is already aligned, so only
-     * unaligned widths are affected. */
-    if (desc.Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR && rowSize) {
+    /* For a row-major resource of a back end which packs its rows
+     * (RowMajorTightRows) report the TIGHT row size, not the pitch-aligned
+     * footprint: GetCopyableFootprints answers with D3D12's 256-aligned
+     * pitch, and handing the runtime the aligned value makes it write each
+     * row at a stride the texture is not read at, which shifts every row
+     * after the first by (pitch - width) bytes.  The two values are equal
+     * whenever the tight size is already aligned, so only unaligned widths
+     * are affected. */
+    if (desc.Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR && p->RowMajorTightRows &&
+        rowSize) {
         pOut->RowStride = rowSize;
         pOut->DepthStride = (UINT64)rowSize * numRows;
     } else {

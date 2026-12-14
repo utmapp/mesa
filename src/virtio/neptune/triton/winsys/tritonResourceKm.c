@@ -13,7 +13,7 @@
 #include "triton_log.h"
 #include "tritonPresent.h"
 #include "tritonSharedBridge.h"
-#include "npt_shared_texture.h"          /* shared format + export helpers */
+#include "tritonResourceNpt.h"
 
 
 /* tritonQuery.c; the DDI table in tritonAdapter.c carries the same prototype. */
@@ -53,7 +53,7 @@ tritonRegisterSharedBlob(PTRITON_DEVICE pD, PTRITON_RESOURCE r,
     d.MiscFlags      = d3d11Misc;
 
     TRITON_ALLOC_PRIVATE ap;
-    if (!tritonKmFillSharedAlloc(&ap, pTex, &d, primary))
+    if (!tritonNptFillSharedAlloc(&ap, pTex, &d, primary))
         return FALSE;
 
     const VIRTIO_WDDM_CreateResource resPriv = {
@@ -149,16 +149,12 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
     const BOOL needCompanion = presentOnly && !exportableShape;
 
 
-    /* A host create is asynchronous and reports nothing back, so a texture
-     * whose format the host cannot make must be refused here: forwarded, the
-     * app holds a texture that never existed, its first Map comes back
-     * DEVICE_REMOVED, and a test then recreates its device per case until
-     * the host GPU runs out of memory. The video, palettized and R1 formats
-     * have no Metal pixel format and report no support bits at all.
-     * E_OUTOFMEMORY is the create error the runtime hands back to the app. */
+    /* A texture of a format the host cannot make is refused here, the
+     * Neptune half says (tritonNptRefusesFormat).  E_OUTOFMEMORY is the
+     * create error the runtime hands back to the app. */
     if (pArgs->ResourceDimension != D3D10DDIRESOURCE_BUFFER &&
         pArgs->Format != DXGI_FORMAT_UNKNOWN) {
-        if (!tritonFormatCreatable(&pD->core, pArgs->Format)) {
+        if (tritonNptRefusesFormat(pD, pArgs->Format)) {
             TR_LOG("CreateResource: format %u has no host support; refused",
                    (UINT)pArgs->Format);
             tritonSetError(&pD->core, E_OUTOFMEMORY);
@@ -173,30 +169,11 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
             tritonSetCreateError(&pD->core, E_INVALIDARG);
             return;
         }
-        /* Shared textures reject *_SRGB and TYPELESS formats; primaries
-         * for SRGB backbuffers must be created with the UNORM base
-         * (gamma is applied through SRGB views, which dxvk permits on
-         * UNORM textures via its mutable view-format list). */
-        DXGI_FORMAT scFmt = (DXGI_FORMAT)npt_shared_texture_host_format(r->core.Format);
-
-        /* MISC_SHARED gives the texture exportable dedicated storage;
-         * the vendor LINEAR_EXPORT bit (NPT_D3D11_MISC_LINEAR_EXPORT,
-         * dxvk's) says the texture is scanned out, which on dxvk forces
-         * DRM_FORMAT_MOD_LINEAR so the scanout consumer (QEMU, no modifier
-         * plumbing) can import it.  The host passes it to a dxvk back end
-         * only; the others export their own way.  SHADER_RESOURCE lets
-         * copy/composite paths sample it. */
-        D3D11_TEXTURE2D_DESC d = {};
-        d.Width            = r->core.Width;
-        d.Height           = r->core.Height;
-        d.MipLevels        = 1;
-        d.ArraySize        = 1;
-        d.Format           = scFmt;
-        d.SampleDesc.Count = 1;
-        d.Usage            = D3D11_USAGE_DEFAULT;
-        d.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        d.MiscFlags        = D3D11_RESOURCE_MISC_SHARED |
-                             NPT_D3D11_MISC_LINEAR_EXPORT;
+        /* The host texture the primary is made of is the Neptune half's to
+         * describe (its format and export flags, tritonNptPrimaryDesc). */
+        D3D11_TEXTURE2D_DESC d;
+        tritonNptPrimaryDesc(&r->core, &d);
+        const DXGI_FORMAT scFmt = d.Format;
         ID3D11Texture2D *tex = NULL;
         HRESULT phr = ID3D11Device5_CreateTexture2D(pD->core.pDev, &d, NULL, &tex);
         if (FAILED(phr) || !tex) {
@@ -529,13 +506,6 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
  * D3D11_MAPPED_SUBRESOURCE -- so we forward directly. */
 
 
-/* D3D11 tracks hazards on the immediate context; nothing to do here. */
-
-void APIENTRY
-tritonResourceReadAfterWriteHazard(D3D10DDI_HDEVICE hDev, D3D10DDI_HRESOURCE hRes) {}
-
-void APIENTRY
-tritonShaderResourceViewReadAfterWriteHazard(D3D10DDI_HDEVICE hDev, D3D10DDI_HSHADERRESOURCEVIEW hSRV, D3D10DDI_HRESOURCE hRes) {}
 
 
 /* WDDM 2.0: GetResourceLayout returns the kernel allocation handle plus

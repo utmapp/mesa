@@ -13,6 +13,7 @@ triton_translate_src = files(
   'translate/tritonList12.c',
   'translate/tritonPipeline12.c',
   'translate/tritonResourceOps.c',
+  'translate/tritonError.c',
   'translate/tritonView.c',
   'translate/tritonState.c',
   'translate/tritonInputLayout.c',
@@ -20,15 +21,19 @@ triton_translate_src = files(
   'translate/tritonFormat.c',
   'translate/tritonCaps.c',
   'translate/tritonHostCaps.c',
+  'translate/tritonShader.c',
+  'translate/tritonShader12.c',
+  'translate/tritonBlt.c',
+  'translate/tritonDxbc.cpp',
+  'translate/tritonDxil.c',
 )
 
 triton_workaround_src = files(
-  'workaround/tritonShader12.c',
+  'workaround/tritonWaShader12.c',
   'workaround/tritonWaOm.c',
-  'workaround/tritonShader.c',
-  'workaround/tritonDxbc.cpp',
-  'workaround/tritonDxil.c',
+  'workaround/tritonWaShader.c',
   'workaround/tritonWaRegistry.c',
+  'workaround/tritonWaCaps.c',
 )
 
 triton_winsys_src = files(
@@ -40,8 +45,10 @@ triton_winsys_src = files(
   'winsys/tritonPresent12.c',
   'winsys/tritonShare12.c',
   'winsys/tritonResourceKm.c',
+  'winsys/tritonResourceNpt.c',
   'winsys/tritonDxgi.c',
-  'winsys/tritonBlt.c',
+  'winsys/tritonHostCapsList.c',
+  'winsys/tritonLog.c',
   'winsys/tritonPresent.c',
   'winsys/tritonKm.c',
 )
@@ -135,9 +142,10 @@ libtriton_winsys = static_library(
 )
 
 if with_tests
-  # The shader code by itself: the tests link the workaround library and
-  # nothing else of the driver, and say what the host asks to be worked
-  # around themselves (struct triton_wa_config).
+  # The shader code by itself: the tests link the translation and the
+  # workaround libraries and nothing else of the driver, say what the back
+  # end asks to be worked around themselves (struct triton_wa_config), and
+  # are the winsys of what they link (triton_log_raw).
   #
   # d3dcompiler_47.dll, loaded at run time, is the reference: its
   # containers check the digest, and its signature parts, fed back with its
@@ -146,11 +154,14 @@ if with_tests
     'triton-dxbc',
     executable(
       'triton_dxbc_test',
-      files('workaround/tests/tritonDxbcTest.c'),
+      files('translate/tests/tritonDxbcTest.c'),
       include_directories : triton_layer_incs,
       c_args : triton_layer_args,
-      link_with : libtriton_workaround,
+      link_with : [libtriton_translate, libtriton_workaround],
       dependencies : dep_dxbc_spv_bytecode,
+      # Each C file which includes the SDK's d3d10umddi.h defines its
+      # constants, as the driver's link takes (neptune_umd below).
+      link_args : ['/FORCE:MULTIPLE', '/IGNORE:4006'],
     ),
     suite : ['neptune'],
   )
@@ -161,25 +172,43 @@ if with_tests
     'triton-dxil',
     executable(
       'triton_dxil_test',
-      files('workaround/tests/tritonDxilTest.cpp'),
+      files('translate/tests/tritonDxilTest.cpp'),
       include_directories : triton_layer_incs,
       cpp_args : triton_layer_args,
-      link_with : libtriton_workaround,
+      link_with : [libtriton_translate, libtriton_workaround],
       dependencies : dep_dxbc_spv_bytecode,
-      link_args : ['ole32.lib'],
+      link_args : ['ole32.lib', '/FORCE:MULTIPLE', '/IGNORE:4006'],
     ),
     suite : ['neptune'],
   )
 endif
 
-# What the two upper layers include, followed from their sources: fails on a
-# header of the kernel side or of the Neptune client.
+# What the two upper layers include, followed from their sources and their
+# generated ones: fails on a header of the kernel side or of the Neptune
+# client, or on a name of Neptune in their code.
 test(
   'triton-layers',
   prog_python,
-  args : [files('gen/check_layers.py'), meson.current_source_dir()],
+  args : [files('gen/check_layers.py'), meson.current_source_dir(),
+          triton_ddi_gen[3], triton_ddi_gen[4], triton_ddi_gen[9], triton_ddi_gen[10]],
+  depends : triton_ddi_gen,
   suite : ['neptune'],
 )
+
+# The same of what they link: the two libraries leave no symbol of the
+# Neptune client unresolved, and of Triton's only the seams a winsys
+# supplies (gen/check_symbols.py SEAMS), so that another winsys can link
+# them as they are.
+prog_dumpbin = find_program('dumpbin', required : false)
+if prog_dumpbin.found()
+  test(
+    'triton-generic',
+    prog_python,
+    args : [files('gen/check_symbols.py'), prog_dumpbin.full_path(),
+            libtriton_translate, libtriton_workaround],
+    suite : ['neptune'],
+  )
+endif
 
 umd_version = get_option('npt_umd_version')
 if umd_version.split('.').length() != 4

@@ -21,16 +21,6 @@ typedef struct TRITON_WA_DEVICE {
     /* What the host asks for, as the device found it when it was created. */
     struct triton_wa_config         cfg;
 
-    /* Signature entries for input-layout resolution and stream-output
-     * declarations (TRITON_SIG_SCRATCH of them, tritonSigScratch): too big
-     * for the stack of an application thread, and the device is not
-     * free-threaded, so one per device does. */
-    struct TritonDxbcSig           *pSigScratch;
-    /* Bound GS and DS, for a stream-output-only GS (tritonShader.c): its
-     * host object is made from the DS's, else the VS's, bytecode, so a change
-     * of either stage rebinds it. Weak refs, cleared from the destroy path. */
-    struct TRITON_SHADER           *pCurrentGS;
-    struct TRITON_SHADER           *pCurrentDS;
 
     /* The reconciled VS currently bound on the context, or NULL when the app's
      * own VS is bound.  A reconciled VS belongs to one layout; if a resolve
@@ -40,13 +30,11 @@ typedef struct TRITON_WA_DEVICE {
 
     /* Target-independent rasterization, for a host which asks for the
      * coverage patch (TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR, latched in
-     * waTirCoverage when the device is created; tritonShader.c).  The bound
-     * PS (weak, cleared from its destroy path), the bound rasterizer's
-     * ForcedSampleCount, and the host PS the context last received, the
-     * PS's own object or its fixed-coverage copy (weak, compared only).
-     * Without the bit only pCurrentPS is kept. */
+     * waTirCoverage when the device is created; tritonWaShader.c).  The
+     * bound rasterizer's ForcedSampleCount, and the host PS the context last
+     * received, the bound PS's own object or its fixed-coverage copy (weak,
+     * compared only). */
     BOOL                            waTirCoverage;
-    struct TRITON_SHADER           *pCurrentPS;
     UINT                            rsForcedSampleCount;
     ID3D11PixelShader              *pSentPS;
 
@@ -60,43 +48,16 @@ typedef struct TRITON_WA_DEVICE {
     UINT                            omSampleMask;
     BOOL                            omBlendSet;
     BOOL                            omHasTargets;
-
-    /* Monotonic per-device shader-instance counter. Each shader gets a
-     * unique cookie at create; the input-layout cache keys on it so a
-     * freed VS bytecode pointer reused at the same heap address cannot
-     * alias a layout built against the old VS's input signature. */
-    UINT64                          nextShaderCookie;
 } TRITON_WA_DEVICE;
 
-/* Binds the geometry shader the host makes of the bound vertex or domain
- * shader when stream output is bound with none (tritonShader.c). */
-void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD);
+/* The device's workaround flags, or NULL (nothing asked for) on a device
+ * whose winsys keeps no workaround state. */
+static inline const struct triton_wa_config *
+tritonWaDeviceConfig(const TRITON_DEVICE_CORE *pD)
+{
+    return pD && pD->pWa ? &pD->pWa->cfg : NULL;
+}
 
-typedef struct TRITON_SHADER {
-    TRITON_SHADER_CORE           core;
-    void                  *pBytecode;   /* heap copy; freed on destroy */
-    SIZE_T                 cbBytecode;
-    UINT64                 cookie;       /* unique instance id; input-layout cache key */
-    /* Stream-output-only GS (created without bytecode): no GS runs, the
-     * bound VS/DS output is streamed. The DDI declaration is kept as given;
-     * the host object is made from the source stage's bytecode once both are
-     * bound and remade when the source changes (SoSourceCookie). */
-    BOOL                   fSoOnly;
-    D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pSoDecl;
-    UINT                   cSoDecl;
-    UINT                   SoStrides[D3D11_SO_BUFFER_SLOT_COUNT];
-    UINT                   cSoStrides;
-    UINT                   SoRasterizedStream;
-    ID3D11GeometryShader  *pSoOnlyGS;
-    UINT64                 SoSourceCookie;
-    /* A PS that reads vCoverage keeps its bytecode for the copies bound under
-     * target-independent rasterization, one per ForcedSampleCount N in slot
-     * log2(N) - 1 (N = 2, 4, 8, 16).  TirTried marks the slots attempted; a
-     * tried slot left NULL keeps the original PS. */
-    BOOL                   fReadsCoverage;
-    ID3D11PixelShader     *apTirPS[4];
-    UINT                   TirTried;
-} TRITON_SHADER, *PTRITON_SHADER;
 
 /* Send the tracked blend state to the host (tritonState.c). */
 void tritonApplyBlendState(TRITON_DEVICE_CORE *pD);

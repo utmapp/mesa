@@ -10,11 +10,10 @@
 #include "tritonCore.h"
 #include "triton_log.h"
 #include "tritonHostCaps.h"
-#include "tritonNeptune.h"
 #include "tritonWaConfig.h"
 
 void
-tritonGetCapsFromHost(const struct triton_wa_config *cfg, BOOL tirCoverage,
+tritonGetCapsFromHost(const struct triton_wa_config *cfg,
                       const struct triton_host_caps11 *hc, D3D10_2DDICAPS_TYPE Type,
                       void *pData, UINT DataSize)
 {
@@ -68,20 +67,18 @@ tritonGetCapsFromHost(const struct triton_wa_config *cfg, BOOL tirCoverage,
         /* DDI struct (d3d10umddi.h), not the layout-identical KMD
          * D3DDDICAPS_ARCHITECTURE_INFO.
          *
-         * Deliberately FALSE even when the host is tile-based (the capset
-         * carries TRITON_HOSTCAP_TBDR for DXMT): reporting TRUE switches
-         * D2D, DWM and XAML onto tile-deferred rendering strategies this
-         * stack does not execute correctly end to end, which costs text
-         * labels and title bars in Explorer and the Start menu.  The
-         * ledger keeps the host-truth record; revisit once those paths
-         * are validated. */
+         * Deliberately FALSE even when the back end is tile-based:
+         * reporting TRUE switches D2D, DWM and XAML onto tile-deferred
+         * rendering strategies this stack does not execute correctly end
+         * to end, which costs text labels and title bars in Explorer and
+         * the Start menu.  The ledger keeps the back end's answer; revisit
+         * once those paths are validated. */
         D3D11_1DDI_ARCHITECTURE_INFO_DATA *pCaps =
             (D3D11_1DDI_ARCHITECTURE_INFO_DATA *)pArgs->pData;
-        const BOOL hostTbdr = (cfg->capset & TRITON_HOSTCAP_TBDR) ||
-                              (HC11(ARCH) && hc->arch.TileBasedDeferredRenderer);
-        TRITON_CAP_TODO("d3d11", "ARCHITECTURE_INFO.TileBasedDeferredRenderer",
-                        pCaps->TileBasedDeferredRenderer, TRUE, hostTbdr, FALSE,
-                        "validate tile-deferred D2D/DWM/XAML paths before reporting TRUE");
+        CAP11_TODO("ARCHITECTURE_INFO.TileBasedDeferredRenderer",
+                   pCaps->TileBasedDeferredRenderer, ARCH,
+                   hc->arch.TileBasedDeferredRenderer, FALSE,
+                   "validate tile-deferred D2D/DWM/XAML paths before reporting TRUE");
         break;
     }
     case D3D11_1DDICAPS_SHADER_MIN_PRECISION_SUPPORT: {
@@ -105,24 +102,15 @@ tritonGetCapsFromHost(const struct triton_wa_config *cfg, BOOL tirCoverage,
         /* D3D feature levels are strict supersets: an 11.0-capable device
          * must also report 10.1/10.0. Advertising 11.x alone is an invalid
          * mask and the runtime rejects the adapter (falling back to WARP).
-         * The range runs from 10.0 to the level the host device came up
-         * at, capped at 11.1: the 12_x pipeline levels are D3D12's. */
+         * The range runs from 10.0 to the level of the back end (the
+         * snapshot's: one which cannot rasterize at 11.1's forced sample
+         * counts is at 11.0 there), capped at 11.1: the 12_x pipeline
+         * levels are D3D12's. */
         UINT hostFL = (UINT)hc->featureLevel;
         UINT top = 0;
-        /* 11.1 requires target-independent rasterization.  The host either
-         * does it (the capset's D3D11_TIR) or asks for the coverage patch
-         * which stands in for it (tirCoverage, the caller's reading of the
-         * workaround flag); a host which says neither gets 11.0. */
-        const BOOL tir =
-            (cfg->capset & TRITON_HOSTCAP_D3D11_TIR) || tirCoverage;
-        if (hc->probed && hostFL > (UINT)D3D_FEATURE_LEVEL_11_0 && !tir)
-            TRITON_CAP_FIXED("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel",
-                             top, TRUE, hostFL, (UINT)D3D_FEATURE_LEVEL_11_0,
-                             "no target-independent rasterization on this host");
-        else
-            TRITON_CAP_HOST("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel", top,
-                            hc->probed,
-                            hostFL > (UINT)D3D_FEATURE_LEVEL_11_1 ? (UINT)D3D_FEATURE_LEVEL_11_1 : hostFL);
+        TRITON_CAP_HOST("d3d11", "3DPIPELINESUPPORT.HighestFeatureLevel", top,
+                        hc->probed,
+                        hostFL > (UINT)D3D_FEATURE_LEVEL_11_1 ? (UINT)D3D_FEATURE_LEVEL_11_1 : hostFL);
         pCaps->Caps = D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0);
         if (top >= (UINT)D3D_FEATURE_LEVEL_10_1)
             pCaps->Caps |= D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1);
@@ -190,4 +178,51 @@ tritonGetCapsFromHost(const struct triton_wa_config *cfg, BOOL tirCoverage,
          * (row-major only). */
         break;
     }
+}
+
+HRESULT
+tritonGetCaps(const struct triton_wa_config *cfg,
+              const struct triton_host_caps11 *hc,
+              const D3D10_2DDIARG_GETCAPS *pArgs)
+{
+    if (!pArgs->pData || !pArgs->DataSize) return S_OK;
+    ZeroMemory(pArgs->pData, pArgs->DataSize);
+
+    switch (pArgs->Type) {
+    case D3D11DDICAPS_THREADING: {
+        /* Not a reporting gap: without COMMANDLISTS the runtime emulates
+         * deferred contexts in software, but claiming FREETHREADED +
+         * COMMANDLISTS needs the UMD to be safe for concurrent creates
+         * and to implement driver command lists.  A claim without that is
+         * a data race, not a wrong pixel. */
+        D3D11DDI_THREADING_CAPS *pCaps = (D3D11DDI_THREADING_CAPS *)pArgs->pData;
+        UINT hostBits = 0;
+        if (hc->threading.DriverConcurrentCreates) hostBits |= D3D11DDICAPS_FREETHREADED;
+        if (hc->threading.DriverCommandLists) hostBits |= D3D11DDICAPS_COMMANDLISTS_BUILD_2;
+        CAP11_TODO("THREADING.Caps", pCaps->Caps, THREADING, hostBits, 0,
+                   "UMD thread-safety for concurrent creates + driver command lists");
+        break;
+    }
+    case D3DWDDM2_0DDICAPS_MEMORY_ARCHITECTURE: {
+        /* The back end's UMA answer.  The API says nothing of cache
+         * coherency, so none is promised. */
+        D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS *pCaps =
+            (D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS *)pArgs->pData;
+        CAP11_HOST("MEMORY_ARCHITECTURE.UMA", pCaps->UMA, OPTIONS2,
+                   hc->options2.UnifiedMemoryArchitecture);
+        break;
+    }
+    case D3DWDDM2_0DDICAPS_GPUVA_CAPS: {
+        D3DWDDM2_0DDI_GPUVA_CAPS_DATA *pCaps =
+            (D3DWDDM2_0DDI_GPUVA_CAPS_DATA *)pArgs->pData;
+        CAP11_HOST("GPUVA.MaxGPUVirtualAddressBitsPerResource",
+                   pCaps->MaxGPUVirtualAddressBitsPerResource, GPUVA,
+                   hc->gpuva.MaxGPUVirtualAddressBitsPerResource);
+        break;
+    }
+    default:
+        tritonGetCapsFromHost(cfg, hc, pArgs->Type, pArgs->pData, pArgs->DataSize);
+        break;
+    }
+    return S_OK;
 }

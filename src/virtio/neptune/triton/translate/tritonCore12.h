@@ -42,7 +42,6 @@ struct triton_host_caps12;
  * COPY (D3D12_COMMAND_LIST_TYPE 0..3). */
 #define TRITON12_POOL_TYPES 4
 
-struct npt_ring;
 
 /* TRITON12_DEVICE: what translating a DDI call needs. */
 typedef struct TRITON12_DEVICE_CORE {
@@ -53,10 +52,18 @@ typedef struct TRITON12_DEVICE_CORE {
      * DXIL gets (triton12GetSupportedVersions). */
     CONST D3D12DDI_CORELAYER_DEVICECALLBACKS_0050 *pUMCallbacks50;
 
-    /* Neptune COM wrappers (host-side ID3D12Device behind the wrapper
-     * vtbl layer).  Populated by tritonCreateDevice12 via
-     * npt_d3d12_create_device_ddi. */
+    /* The D3D12 device under the driver, made by the winsys
+     * (triton12CreateDevice). */
     ID3D12Device14                *pDev;
+
+    /* What only the winsys can do for the translation, filled when it makes
+     * the device. */
+    /* D3D12SerializeVersionedRootSignature of the implementation the device
+     * is of: the root signature it is given is one its own serializer
+     * wrote.  Required. */
+    HRESULT (WINAPI *pfnSerializeVersionedRootSignature)(
+        const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *pDesc, ID3DBlob **ppBlob,
+        ID3DBlob **ppErrorBlob);
     /* Host TiledResourcesTier (D3D12_OPTIONS on the inner device),
      * probed once at device create.  >= 1 means the host backs reserved
      * resources sparsely and honours UpdateTileMappings, so
@@ -67,11 +74,16 @@ typedef struct TRITON12_DEVICE_CORE {
      * which a new list is given one of (the adapter's, filled in
      * pfnFillDDITable). */
     const D3D12DDI_HRTTABLE     *phRTTableCmdList;
-    /* What the host asks for, as the device found it when it was created. */
+    /* What the back end asks for, as the device found it when it was
+     * created. */
     struct triton_wa_config      Wa;
-    /* The host maps a texture's memory in rows and takes that layout
-     * (the adapter's probe, read when the device is created). */
-    BOOL                         CpuVisibleTextures;
+    /* What the back end does with a ROW_MAJOR texture (the snapshot's
+     * rowMajorOnCpuHeap and rowMajorTightRows, tritonHostCaps.h), set by
+     * the winsys when it makes the device: whether a texture on a
+     * CPU-visible heap is created ROW_MAJOR, the one layout with a CPU
+     * address, and whether its rows are packed at the size of a row. */
+    BOOL                         RowMajorOnCpuHeap;
+    BOOL                         RowMajorTightRows;
     /* R4 (_0040+) creates command lists with no allocator; the host API
      * needs one at create, so each list type gets a device-level scratch
      * allocator that only ever backs the empty create-then-close.
@@ -374,10 +386,11 @@ void t12HeapProps(const D3D12DDIARG_CREATEHEAP_0001 *pH, D3D12_HEAP_PROPERTIES *
 BOOL t12IsSimpleTexture2D(const D3D12DDIARG_CREATERESOURCE_0003 *pRes);
 void convert_D3D12DDI_HEAP_FLAGS_D3D12_HEAP_FLAGS(const D3D12DDI_HEAP_FLAGS *in, D3D12_HEAP_FLAGS *out);
 BOOL t12RowMajorCapable(const D3D12DDIARG_CREATERESOURCE_0003 *pRes);
-/* The layout of a texture being created (tritonResourceLayout12.c): on a host
- * which maps a texture in rows, one on a CPU-visible heap is asked for with
- * that layout, and the resource remembers it for its own description.  r is
- * NULL when only the description is wanted. */
+/* The layout of a texture being created (tritonResourceLayout12.c): on a
+ * back end which creates ROW_MAJOR textures on CPU-visible heaps
+ * (RowMajorOnCpuHeap), one on such a heap is asked for with that layout,
+ * and the resource remembers it for its own description.  r is NULL when
+ * only the description is wanted. */
 void t12ResourceLayout(TRITON12_DEVICE_CORE *p, TRITON12_RESOURCE_CORE *r,
                        const D3D12DDIARG_CREATERESOURCE_0003 *pRes,
                        const D3D12_HEAP_PROPERTIES *pProps,
@@ -387,8 +400,11 @@ VOID t12CreateShaderCommon(const struct triton_wa_config *cfg,
                            const D3D12DDIARG_CREATE_SHADER_0010 *pArgs, D3D12DDI_HSHADER hShader, const char *tag, int tessellation);
 #endif /* TRITON12_H */
 
-/* A capability of the adapter which is the host's to answer
- * (tritonCaps12.c), of the host `cfg` describes. */
+/* A capability of the adapter which is the back end's to answer
+ * (tritonCaps12.c): what its snapshot `hc` says, with the workarounds of
+ * `cfg` (NULL: none).  The winsys answers what is its own to (the kernel
+ * driver's memory model and VA width, its queues) and calls this for the
+ * rest. */
 struct triton_host_caps12;
 HRESULT triton12GetCapsFromHost(const struct triton_wa_config *cfg,
                                 const struct triton_host_caps12 *hc,

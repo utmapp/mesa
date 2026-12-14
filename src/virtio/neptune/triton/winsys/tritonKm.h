@@ -110,14 +110,6 @@ _Static_assert(offsetof(TRITON_ALLOC_PRIVATE, Magic) ==
                   sizeof(VIRTIO_WDDM_CreateAllocation),
                "Triton's private data follows the kernel driver's part");
 
-/* Export the host texture behind pResourceWrapper (a Neptune COM wrapper) as
- * its context's pending blob and fill the private data the caller hands to
- * pfnAllocateCb.  primary marks a flippable scanout primary.  FALSE when the
- * export fails. */
-BOOL tritonKmFillSharedAlloc(TRITON_ALLOC_PRIVATE *ap,
-                             void *pResourceWrapper,
-                             const TRITON_KM_SHARED_DESC *d,
-                             BOOL primary);
 
 #ifdef __cplusplus
 }

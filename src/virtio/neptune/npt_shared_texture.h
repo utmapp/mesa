@@ -29,6 +29,12 @@ extern "C" {
  * can import it. */
 #define NPT_D3D11_MISC_LINEAR_EXPORT 0x40000000u
 
+/* Host vendor D3D12_HEAP_FLAGS bit: forces a linear tiling and modifier
+ * on the exported image so modifier-less consumers (QEMU scanout, DRI3
+ * pixmaps) can import it.  D3D12 analog of
+ * NPT_D3D11_MISC_LINEAR_EXPORT. */
+#define NPT_D3D12_HEAP_FLAG_EXPORT_LINEAR_DMABUF 0x40000000u
+
 #define NPT_SHARED_TEXTURE_MAX_PLANES 4
 
 /* Wire-neutral description of an exported texture.  The export half is

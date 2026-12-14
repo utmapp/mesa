@@ -82,7 +82,6 @@ npt_d3d12_create_device_on(struct npt_device *dev,
       npt_device_unref(dev);
       return NPT_FAILED(hr) ? hr : NPT_E_FAIL;
    }
-   npt_device_note_workaround_flags(dev);
 
    if (!ppDevice) {
       /* Capability query succeeded; nothing was created. */

@@ -191,10 +191,11 @@ npt_device_set_lost(struct npt_device *dev);
 void
 npt_device_unref_runtime_destroyed(struct npt_device *dev);
 
-/* Caches the host's workaround flags (npt_host_workaround_flags) from dev's
- * primary ring once a reply on it came back. */
-void
-npt_device_note_workaround_flags(struct npt_device *dev);
+/* The host back end's workaround flags (NPT_WA_*, without
+ * NPT_WA_FLAGS_PRESENT) as the host wrote them in dev's primary ring; 0
+ * when it wrote none. */
+uint32_t
+npt_device_workaround_flags(struct npt_device *dev);
 
 struct npt_renderer_shmem *
 npt_device_alloc_data(struct npt_device *dev, size_t size, size_t *out_offset);

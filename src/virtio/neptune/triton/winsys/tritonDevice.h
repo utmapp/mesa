@@ -87,17 +87,6 @@ typedef struct TRITON_KMD_DEVICE {
     HANDLE                          presentEventPool[TRITON_PRESENT_EVENT_POOL];
     UINT                            presentEventPoolCount;
     BOOL                            presentEventPoolArmed[TRITON_PRESENT_EVENT_POOL];
-    /* Stretch/convert blit rig for the DXGI Blt DDI (triton_blt_stretch):
-     * a plain CopySubresourceRegion cannot stretch and the host silently
-     * copies ZEROS across formats, so Convert/Stretch blts draw a
-     * fullscreen triangle instead.  Lazily created under presentLock;
-     * released by DestroyDevice.  blitInitFailed latches a failed init so
-     * it is attempted once, falling back to the clamped copy. */
-    ID3D11VertexShader             *pBlitVS;
-    ID3D11PixelShader              *pBlitPS;
-    ID3D11SamplerState             *pBlitSampler;
-    ID3D11Buffer                   *pBlitCB;
-    BOOL                            blitInitFailed;
     /* Serialises the present-fence protocol and every use of the shared
      * internal immediate context (lazy fence init/teardown, the fence-value
      * increment, Signal/Flush, SetEventOnCompletion, the event pool): DWM

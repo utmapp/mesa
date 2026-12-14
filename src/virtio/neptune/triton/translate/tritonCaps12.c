@@ -10,21 +10,33 @@
 #include "tritonCore12.h"
 #include "triton_log.h"
 #include "tritonHostCaps.h"
-#include "tritonNeptune.h"
+#include "tritonWaConfig.h"
+
+/* The pipeline level of a D3D12 feature level; 0, no pipeline, for none. */
+static UINT
+t12PipelineLevel(D3D_FEATURE_LEVEL fl)
+{
+    switch ((UINT)fl) {
+    case D3D_FEATURE_LEVEL_11_0: return (UINT)D3D12DDI_3DPIPELINELEVEL_11_0;
+    case D3D_FEATURE_LEVEL_11_1: return (UINT)D3D12DDI_3DPIPELINELEVEL_11_1;
+    case D3D_FEATURE_LEVEL_12_0: return (UINT)D3D12DDI_3DPIPELINELEVEL_12_0;
+    case D3D_FEATURE_LEVEL_12_1: return (UINT)D3D12DDI_3DPIPELINELEVEL_12_1;
+    case D3D_FEATURE_LEVEL_12_2: return (UINT)D3D12DDI_3DPIPELINELEVEL_12_2;
+    default:                     return 0;
+    }
+}
 
 HRESULT
 triton12GetCapsFromHost(const struct triton_wa_config *cfg,
                         const struct triton_host_caps12 *hc,
                         const D3D12DDIARG_GETCAPS *pArgs)
 {
-    /* Pipeline level: FL 12_1.  D3D12 is offered only to a host whose
-     * back end takes DXIL (triton12GetSupportedVersions), and the label is
-     * what apps check before they start; ValidateCapsForFeatureLevel
-     * requires TiledResourcesTier >= 2, TypedUAVLoadAdditionalFormats and
-     * ConservativeRasterizationTier >= 1 behind it -- see D3D12_OPTIONS
-     * for which of those are host-backed and which are label-only.  Host
-     * NPT_CAPSET_CAPS without the DXIL bit takes D3D12 away whole. */
-    const UINT pipelineLevel = (UINT)D3D12DDI_3DPIPELINELEVEL_12_1;
+    /* Pipeline level: the back end's own feature level.  Apps check the
+     * label before they start; ValidateCapsForFeatureLevel requires, at
+     * 12_1, TiledResourcesTier >= 2, TypedUAVLoadAdditionalFormats and
+     * ConservativeRasterizationTier >= 1 behind it -- see D3D12_OPTIONS for
+     * which of those the back end backs and which a workaround claims. */
+    const UINT pipelineLevel = t12PipelineLevel(hc->featureLevel);
 
     if ((int)pArgs->Type == D3D12DDICAPS_TYPE_0081_3DPIPELINESUPPORT1) {
         /* In/out struct, exempt from the zero-fill default: field 0 is
@@ -33,10 +45,8 @@ triton12GetCapsFromHost(const struct triton_wa_config *cfg,
         if (pArgs->DataSize >= 2 * sizeof(UINT)) {
             UINT *pLevels = (UINT *)pArgs->pData;
             TR_LOG("12.GetCaps 3DPIPELINESUPPORT1: runtime highest=%u", pLevels[0]);
-            CAP12_FIXED("3DPIPELINESUPPORT1.Level", pLevels[1],
-                        SHADER_MODEL, hc->shaderModel.HighestShaderModel,
-                        pipelineLevel,
-                        "FL label of a host which takes DXIL; host value is its shader model");
+            TRITON_CAP_HOST("d3d12", "3DPIPELINESUPPORT1.Level", pLevels[1],
+                            hc->featureLevel != 0, pipelineLevel);
         }
         return S_OK;
     }
@@ -47,21 +57,21 @@ triton12GetCapsFromHost(const struct triton_wa_config *cfg,
         D3D12DDI_D3D12_SHADER_MODELS_DATA_0011 *pData =
             (D3D12DDI_D3D12_SHADER_MODELS_DATA_0011 *)pArgs->pData;
         /* DXBC 5.1 is mandatory -- a list without it is a validation
-         * reject.  SM 6.x is DXIL, which every host D3D12 is offered on
-         * consumes (triton12GetSupportedVersions).  Advertising it makes
-         * the runtime treat this driver as a DXIL consumer, so DXIL apps
-         * hand their containers through pfnCreateShader
-         * (tritonPipeline12.c detects the container magic).  The range
-         * follows the host's SHADER_MODEL.HighestShaderModel, capped at
-         * 6.6: 6.7+ carry cap types (SHADER_MODEL_6_8_OPTIONS_0110) this
-         * DDI revision cannot answer. */
+         * reject.  SM 6.x is DXIL, which a back end D3D12 is offered on
+         * takes (its winsys's to decide).  Advertising it makes the
+         * runtime treat this driver as a DXIL consumer, so DXIL apps hand
+         * their containers through pfnCreateShader (tritonPipeline12.c
+         * detects the container magic).  The range follows the back end's
+         * SHADER_MODEL.HighestShaderModel, capped at 6.6: 6.7+ carry cap
+         * types (SHADER_MODEL_6_8_OPTIONS_0110) this DDI revision cannot
+         * answer.  A back end which answered none is offered 5.1 alone. */
         UINT models[16];
         UINT cModels = 0;
         models[cModels++] = 0x00050015; /* D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011 */
         UINT highest = 0;
         UINT hostHighest = HC12(SHADER_MODEL)
                                ? (UINT)hc->shaderModel.HighestShaderModel
-                               : 0x66;
+                               : 0;
         CAP12_TODO("SHADER_MODELS.Highest", highest, SHADER_MODEL,
                    hostHighest, hostHighest > 0x66 ? 0x66 : hostHighest,
                    "SM 6.7+ needs the _0110 cap types: DDI revision bump");
@@ -91,25 +101,23 @@ triton12GetCapsFromHost(const struct triton_wa_config *cfg,
     switch ((int)pArgs->Type) {
     case D3D12DDICAPS_TYPE_3DPIPELINESUPPORT: {
         /* "For D3D12, drivers only report the maximum level they
-         * support" (d3d12umddi.h).  Same gate as 3DPIPELINESUPPORT1. */
+         * support" (d3d12umddi.h).  Same answer as 3DPIPELINESUPPORT1. */
         *(D3D12DDI_3DPIPELINELEVEL *)pArgs->pData =
             (D3D12DDI_3DPIPELINELEVEL)pipelineLevel;
         break;
     }
     case D3D12DDICAPS_TYPE_ARCHITECTURE_INFO: {
-        /* Deliberately FALSE even when the host is tile-based (the capset
-         * carries TRITON_HOSTCAP_TBDR for DXMT): TRUE switches D2D, DWM
-         * and XAML onto tile-deferred strategies this stack does not
-         * execute correctly end to end, which costs text labels and
-         * title bars in Explorer and the Start menu.  Same answer as the
-         * D3D11 UMD's ARCHITECTURE_INFO. */
+        /* Deliberately FALSE even when the back end is tile-based: TRUE
+         * switches D2D, DWM and XAML onto tile-deferred strategies this
+         * stack does not execute correctly end to end, which costs text
+         * labels and title bars in Explorer and the Start menu.  Same
+         * answer as the D3D11 UMD's ARCHITECTURE_INFO. */
         D3D12DDI_ARCHITECTURE_INFO_DATA *pCaps =
             (D3D12DDI_ARCHITECTURE_INFO_DATA *)pArgs->pData;
-        const BOOL hostTbdr = (cfg->capset & TRITON_HOSTCAP_TBDR) ||
-                              (HC12(ARCH1) && hc->arch1.TileBasedRenderer);
-        TRITON_CAP_TODO("d3d12", "ARCHITECTURE_INFO.TileBasedDeferredRenderer",
-                        pCaps->TileBasedDeferredRenderer, TRUE, hostTbdr, FALSE,
-                        "validate tile-deferred D2D/DWM/XAML paths before reporting TRUE");
+        CAP12_TODO("ARCHITECTURE_INFO.TileBasedDeferredRenderer",
+                   pCaps->TileBasedDeferredRenderer, ARCH1,
+                   hc->arch1.TileBasedRenderer, FALSE,
+                   "validate tile-deferred D2D/DWM/XAML paths before reporting TRUE");
         break;
     }
     case D3D12DDICAPS_TYPE_D3D12_OPTIONS: {
@@ -140,13 +148,14 @@ triton12GetCapsFromHost(const struct triton_wa_config *cfg,
                     OPTIONS, hc->options.TiledResourcesTier,
                     D3D12DDI_TILED_RESOURCES_TIER_2,
                     "FL 12_0 requirement; committed-backing shim covers a host below tier 2");
-        /* The back end's tier, and at least tier 1, for the FL 12_1
-         * label, which apps check before they will start.  Metal has
-         * no conservative-raster primitive, so there a PSO that
-         * actually enables it fails at create -- loud and per-PSO,
-         * never silent corruption. */
-        if ((UINT)hc->options.ConservativeRasterizationTier <
-            (UINT)D3D12DDI_CONSERVATIVE_RASTERIZATION_TIER_1)
+        /* The back end's tier, and at least tier 1 where its provider asks
+         * for the FL 12_1 label (conservative-raster-tier1-label), which
+         * apps check before they will start: a back end without the
+         * primitive (Metal) then fails a PSO which enables it at create --
+         * loud and per-PSO, never silent corruption. */
+        if (tritonWaLabelsConservativeRaster(cfg) &&
+            (UINT)hc->options.ConservativeRasterizationTier <
+                (UINT)D3D12DDI_CONSERVATIVE_RASTERIZATION_TIER_1)
             CAP12_FIXED("OPTIONS.ConservativeRasterizationTier",
                         pCaps->ConservativeRasterizationTier, OPTIONS,
                         hc->options.ConservativeRasterizationTier,

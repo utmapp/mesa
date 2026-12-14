@@ -9,8 +9,8 @@
  *    container machinery) and store it;
  *  - state creates store the DDI desc verbatim;
  *  - root-signature create converts the deserialized DDI 1.1 struct to
- *    the API 1.1 desc and reuses the wire serialize path
- *    (npt_D3D12SerializeVersionedRootSignature) before inner
+ *    the API 1.1 desc and serializes it with the implementation's own
+ *    serializer (pfnSerializeVersionedRootSignature) before
  *    CreateRootSignature;
  *  - PSO create assembles the API graphics/compute desc from the stored
  *    pieces and forwards to the inner device.
@@ -24,13 +24,6 @@
 
 #include "tritonDxbc.h"
 #include "tritonDxil.h"
-#include "tritonNeptune.h"
-
-/* npt_entry_d3d12.c (aliased to the public export by d3d12.def). */
-HRESULT __stdcall
-npt_D3D12SerializeVersionedRootSignature(
-    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *pRootSignature,
-    ID3DBlob **ppBlob, ID3DBlob **ppErrorBlob);
 
 /* ---------- shaders ---------- */
 
@@ -159,15 +152,16 @@ t12DestroyRasterizerState(D3D12DDI_HDEVICE hDevice, D3D12DDI_HRASTERIZERSTATE h)
 /* ---------- root signature ---------- */
 
 
-/* Serialize vdesc over the wire and create the host root signature from
- * the blob, so the blob the host sees is always one it produced itself. */
+/* Serialize vdesc with the serializer of the implementation under the
+ * driver (pfnSerializeVersionedRootSignature) and create its root signature
+ * from the blob, so the blob it is given is always one it wrote itself. */
 static HRESULT
 t12SerializeAndCreateRootSignature(TRITON12_DEVICE_CORE *p, UINT nodeMask,
                                    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *vdesc,
                                    TRITON12_ROOTSIG *rs)
 {
     ID3DBlob *blob = NULL, *err = NULL;
-    HRESULT hr = npt_D3D12SerializeVersionedRootSignature(vdesc, &blob, &err);
+    HRESULT hr = p->pfnSerializeVersionedRootSignature(vdesc, &blob, &err);
     if (FAILED(hr))
         TR_LOG("12.CreateRootSignature: version %d serialize failed 0x%08lx (%s)",
                (int)vdesc->Version, (unsigned long)hr,

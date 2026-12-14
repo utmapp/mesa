@@ -33,7 +33,14 @@
 extern "C" {
 #include "tritonDxil.h"
 #include "tritonDxbc.h"
-#include "tritonNeptune.h"
+
+/* The test is the winsys of the code it links: its log lines go to the
+ * debugger, as the driver's do. */
+void
+triton_log_raw(const char *line)
+{
+    OutputDebugStringA(line);
+}
 }
 
 static int g_checks, g_fails;

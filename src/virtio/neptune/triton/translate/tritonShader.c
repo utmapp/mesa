@@ -13,7 +13,7 @@
 
 #include "tritonWa.h"
 #include "triton_log.h"
-#include "tritonNeptune.h"
+#include "tritonWaConfig.h"
 #include "tritonDxbc.h"
 
 
@@ -24,10 +24,10 @@
 static TritonDxbcSig *
 tritonSigScratch(TRITON_DEVICE_CORE *pD)
 {
-    if (!pD->pWa->pSigScratch)
-        pD->pWa->pSigScratch = (TritonDxbcSig *)HeapAlloc(
+    if (!pD->pSigScratch)
+        pD->pSigScratch = (TritonDxbcSig *)HeapAlloc(
             GetProcessHeap(), 0, TRITON_SIG_SCRATCH * sizeof(TritonDxbcSig));
-    return pD->pWa->pSigScratch;
+    return pD->pSigScratch;
 }
 #include "tritonDdiGen.h"     /* tritonHsSetShader, tritonCsSetShader */
 
@@ -127,7 +127,7 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
     s->pBytecode      = NULL;
     s->cbBytecode     = 0;
     s->core.u.pDeviceChild = NULL;
-    s->cookie         = ++pD->pWa->nextShaderCookie;
+    s->cookie         = ++pD->nextShaderCookie;
     s->fSoOnly        = FALSE;
     s->pSoDecl        = NULL;
     s->cSoDecl        = 0;
@@ -151,7 +151,7 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
     }
 
     SIZE_T cbDxbc = 0;
-    void *pDxbc = tritonBuildDxbc(&pD->pWa->cfg, pShaderCode, cbTokens,
+    void *pDxbc = tritonBuildDxbc(tritonWaDxbcEdits(tritonWaDeviceConfig(pD)), pShaderCode, cbTokens,
                                    sigs.pIn,    sigs.cIn,
                                    sigs.pOut,   sigs.cOut,
                                    sigs.pPatch, sigs.cPatch,
@@ -178,7 +178,7 @@ static void tritonCreateShaderCommon(D3D10DDI_HDEVICE hDevice, TRITON_SHADER_KIN
         tritonSetCreateError(pD, hr);
         return;
     }
-    s->fReadsCoverage = pD->pWa->waTirCoverage &&
+    s->fReadsCoverage = pD->pWa && pD->pWa->waTirCoverage &&
                         tritonDxbcReadsInputCoverage(pShaderCode, cbTokens);
     tritonShaderDropUnusedBytecode(s);
 }
@@ -236,9 +236,13 @@ tritonDestroyShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     PTRITON_SHADER s = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!s) return;
     if (pD && pD->pCurrentVS == s) pD->pCurrentVS = NULL;
-    if (pD && pD->pWa->pCurrentGS == s) pD->pWa->pCurrentGS = NULL;
-    if (pD && pD->pWa->pCurrentDS == s) pD->pWa->pCurrentDS = NULL;
-    if (pD && pD->pWa->pCurrentPS == s) { pD->pWa->pCurrentPS = NULL; pD->pWa->pSentPS = NULL; }
+    if (pD && pD->pCurrentGS == s) pD->pCurrentGS = NULL;
+    if (pD && pD->pCurrentDS == s) pD->pCurrentDS = NULL;
+    if (pD && pD->pCurrentPS == s) {
+        pD->pCurrentPS = NULL;
+        if (pD->pWa)
+            pD->pWa->pSentPS = NULL;
+    }
     for (UINT i = 0; i < 4; ++i)
         if (s->apTirPS[i]) { ID3D11PixelShader_Release(s->apTirPS[i]); s->apTirPS[i] = NULL; }
     if (s->core.u.pDeviceChild) { ID3D11DeviceChild_Release(s->core.u.pDeviceChild); s->core.u.pDeviceChild = NULL; }
@@ -249,151 +253,17 @@ tritonDestroyShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 }
 
 
-/* Target-independent rasterization: a ForcedSampleCount N > 1 with render
- * targets bound (single-sample, by the D3D11.1 rules) gives the pixel shader
- * an N-bit vCoverage, but the host rasterizes such a draw at one sample, so
- * under that state a PS reading vCoverage is replaced by a copy reading the
- * full N-bit mask (tritonDxbcFixInputCoverage).
- * Without render targets it is UAV-only rendering, which keeps the PS. */
-static BOOL tritonTirActive(const TRITON_DEVICE_CORE *pD)
-{
-    return pD->pWa->rsForcedSampleCount > 1 && pD->pWa->omHasTargets &&
-           pD->pWa->pCurrentPS && pD->pWa->pCurrentPS->fReadsCoverage;
-}
-
-/* The fixed-coverage copy of s for the bound ForcedSampleCount, made on the
- * first request for that count; NULL when it could not be made, or for a
- * count D3D11 does not allow. */
-static ID3D11PixelShader *tritonTirPixelShader(TRITON_DEVICE_CORE *pD, PTRITON_SHADER s)
-{
-    const UINT n = pD->pWa->rsForcedSampleCount;
-    if (n < 2 || n > 16 || (n & (n - 1)))
-        return NULL;
-    UINT slot = 0;
-    while ((2u << slot) != n)
-        ++slot;
-    if (s->TirTried & (1u << slot))
-        return s->apTirPS[slot];
-    s->TirTried |= 1u << slot;
-    SIZE_T cb = 0;
-    void *p = tritonDxbcFixInputCoverage(s->pBytecode, s->cbBytecode,
-                                         (1u << n) - 1u, &cb);
-    if (!p) {
-        TR_LOG("TIR: fixed-coverage copy of PS failed (ForcedSampleCount %u)", n);
-        return NULL;
-    }
-    HRESULT hr = ID3D11Device5_CreatePixelShader(pD->pDev, p, cb, NULL,
-                                                 &s->apTirPS[slot]);
-    HeapFree(GetProcessHeap(), 0, p);
-    if (FAILED(hr)) {
-        TR_LOG("TIR: CreatePixelShader for the fixed-coverage copy failed 0x%08lx", hr);
-        s->apTirPS[slot] = NULL;
-    }
-    return s->apTirPS[slot];
-}
-
-/* The host PS the next draw needs: the tracked PS, or its fixed-coverage
- * copy under TIR. */
-static ID3D11PixelShader *tritonWantedPixelShader(TRITON_DEVICE_CORE *pD)
-{
-    PTRITON_SHADER s = pD->pWa->pCurrentPS;
-    if (!s)
-        return NULL;
-    if (tritonTirActive(pD)) {
-        ID3D11PixelShader *tir = tritonTirPixelShader(pD, s);
-        if (tir)
-            return tir;
-    }
-    return s->core.u.pPS;
-}
-
-static void tritonSendPixelShader(TRITON_DEVICE_CORE *pD, ID3D11PixelShader *ps)
-{
-    pD->pWa->pSentPS = ps;
-    ID3D11DeviceContext4_PSSetShader(pD->pCtx, ps, NULL, 0);
-}
-
-/* After the pixel shader, the rasterizer state or the render targets
- * change: rebind only when that changes which form of the PS the draw
- * needs. */
-static void tritonUpdateTirPixelShader(TRITON_DEVICE_CORE *pD)
-{
-    ID3D11PixelShader *ps = tritonWantedPixelShader(pD);
-    if (ps != pD->pWa->pSentPS)
-        tritonSendPixelShader(pD, ps);
-}
-
 void APIENTRY
 tritonPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    pD->pWa->pCurrentPS = s;
+    pD->pCurrentPS = s;
     /* Always sent: the DXGI blit binds its own PS on the context and has the
      * runtime replay this DDI to restore the app's. */
     ID3D11DeviceContext4_PSSetShader(pD->pCtx, s ? s->core.u.pPS : NULL, NULL, 0);
 }
 
-/* The entry points after which the form of the PS a draw needs may have
- * changed, for a device whose host asks for the coverage patch.  A device
- * whose host does not ask has the plain ones in its table and runs none of
- * this. */
-static void APIENTRY
-tritonWaTirPsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
-{
-    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    pD->pWa->pCurrentPS = (PTRITON_SHADER)(hShader.pDrvPrivate);
-    /* The form the draw needs, in one send; always sent, as
-     * tritonPsSetShader does, for the DXGI blit's replay of this DDI. */
-    tritonSendPixelShader(pD, tritonWantedPixelShader(pD));
-}
-
-static void APIENTRY
-tritonWaTirPsSetShaderWithIfaces(D3D10DDI_HDEVICE hDevice,
-                                 D3D10DDI_HSHADER hShader,
-                                 UINT NumClassInstances, const UINT *pIfaces,
-                                 const D3D11DDIARG_POINTERDATA *pPtrs)
-{
-    (void)pIfaces; (void)pPtrs;
-    if (NumClassInstances)
-        TR_STUB("PsSetShaderWithIfaces: class instances ignored");
-    tritonWaTirPsSetShader(hDevice, hShader);
-}
-
-static void APIENTRY
-tritonWaTirSetRasterizerState(D3D10DDI_HDEVICE hDevice,
-                              D3D10DDI_HRASTERIZERSTATE hState)
-{
-    TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
-    PTRITON_RASTERIZERSTATE s = (PTRITON_RASTERIZERSTATE)(hState.pDrvPrivate);
-    tritonSetRasterizerState(hDevice, hState);
-    pD->pWa->rsForcedSampleCount = s ? s->ForcedSampleCount : 0;
-    tritonUpdateTirPixelShader(pD);
-}
-
-static void APIENTRY
-tritonWaTirSetRenderTargets(D3D10DDI_HDEVICE hDevice,
-                            const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
-                            UINT NumRTVs, UINT ClearSlots,
-                            D3D10DDI_HDEPTHSTENCILVIEW hDSV,
-                            const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
-                            const UINT *pUAVInitialCounts, UINT UAVStartSlot,
-                            UINT NumUAVs, UINT UAVRangeStart,
-                            UINT UAVRangeSize)
-{
-    tritonWaOmSetRenderTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV, phUAVs,
-                               pUAVInitialCounts, UAVStartSlot, NumUAVs,
-                               UAVRangeStart, UAVRangeSize);
-    tritonUpdateTirPixelShader((TRITON_DEVICE_CORE *)hDevice.pDrvPrivate);
-}
-
-void tritonWaTirInstall(D3DWDDM2_0DDI_DEVICEFUNCS *pFuncs)
-{
-    pFuncs->pfnPsSetShader        = tritonWaTirPsSetShader;
-    pFuncs->pfnPsSetShaderWithIfaces = tritonWaTirPsSetShaderWithIfaces;
-    pFuncs->pfnSetRasterizerState = tritonWaTirSetRasterizerState;
-    pFuncs->pfnSetRenderTargets   = tritonWaTirSetRenderTargets;
-}
 
 void APIENTRY
 tritonGsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
@@ -401,7 +271,7 @@ tritonGsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     TRITON_DEVICE_CORE *pD = (TRITON_DEVICE_CORE *)hDevice.pDrvPrivate;
     PTRITON_SHADER s  = (PTRITON_SHADER)(hShader.pDrvPrivate);
     if (!pD) return;
-    pD->pWa->pCurrentGS = s;
+    pD->pCurrentGS = s;
     if (s && s->fSoOnly) {
         tritonBindSoOnlyGS(pD);
         return;
@@ -491,7 +361,7 @@ static BOOL tritonFillSoDecl(const struct triton_wa_config *cfg,
                    "no output-signature match",
                    i, src->Stream, src->RegisterIndex, src->RegisterMask);
             /* It can only travel as a gap, which a host may not take. */
-            if (triton_wa_enabled(cfg, TRITON_WA_ID_STREAM_OUTPUT_GAPS))
+            if (tritonWaRefusesSoGap(cfg))
                 complete = FALSE;
         }
 
@@ -520,7 +390,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
     s->pBytecode      = NULL;
     s->cbBytecode     = 0;
     s->core.u.pDeviceChild = NULL;
-    s->cookie         = ++pD->pWa->nextShaderCookie;
+    s->cookie         = ++pD->nextShaderCookie;
     s->fSoOnly        = FALSE;
     s->pSoDecl        = NULL;
     s->cSoDecl        = 0;
@@ -573,7 +443,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
     }
 
     SIZE_T cbDxbc = 0;
-    void *pDxbc = tritonBuildDxbc(&pD->pWa->cfg, pArgs->pShaderCode, cbTokens,
+    void *pDxbc = tritonBuildDxbc(tritonWaDxbcEdits(tritonWaDeviceConfig(pD)), pArgs->pShaderCode, cbTokens,
                                    sigs.pIn,  sigs.cIn,
                                    sigs.pOut, sigs.cOut,
                                    NULL, 0,
@@ -591,7 +461,7 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
                                          D3D11_SO_OUTPUT_COMPONENT_COUNT];
     TritonDxbcSig *dxsigs = tritonSigScratch(pD);
     if (!dxsigs ||
-        !tritonFillSoDecl(&pD->pWa->cfg, s->pBytecode, s->cbBytecode, pArgs->pOutputStreamDecl,
+        !tritonFillSoDecl(tritonWaDeviceConfig(pD), s->pBytecode, s->cbBytecode, pArgs->pOutputStreamDecl,
                           pArgs->NumEntries, soEntries, dxsigs)) {
         /* No pfnDestroyShader after a create error - free the container. */
         HeapFree(GetProcessHeap(), 0, s->pBytecode);
@@ -628,10 +498,10 @@ tritonCreateGSWithSO_11(D3D10DDI_HDEVICE hDevice,
  * exists. */
 void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD)
 {
-    PTRITON_SHADER gs = pD->pWa->pCurrentGS;
+    PTRITON_SHADER gs = pD->pCurrentGS;
     if (!gs || !gs->fSoOnly)
         return;
-    PTRITON_SHADER src = pD->pWa->pCurrentDS ? pD->pWa->pCurrentDS : pD->pCurrentVS;
+    PTRITON_SHADER src = pD->pCurrentDS ? pD->pCurrentDS : pD->pCurrentVS;
     if (!src || !src->pBytecode) {
         ID3D11DeviceContext4_GSSetShader(pD->pCtx, NULL, NULL, 0);
         return;
@@ -646,7 +516,7 @@ void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD)
         TritonDxbcSig *dxsigs = tritonSigScratch(pD);
         HRESULT hr = E_INVALIDARG;
         if (dxsigs &&
-            tritonFillSoDecl(&pD->pWa->cfg, src->pBytecode, src->cbBytecode, gs->pSoDecl,
+            tritonFillSoDecl(tritonWaDeviceConfig(pD), src->pBytecode, src->cbBytecode, gs->pSoDecl,
                              gs->cSoDecl, soEntries, dxsigs))
             hr = ID3D11Device5_CreateGeometryShaderWithStreamOutput(
                 pD->pDev, src->pBytecode, src->cbBytecode,
@@ -654,7 +524,7 @@ void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD)
                 gs->SoRasterizedStream, NULL, &gs->pSoOnlyGS);
         if (FAILED(hr)) {
             TR_LOG("SO-only GS: D3D11 create from %s bytecode failed 0x%08lx",
-                   pD->pWa->pCurrentDS ? "DS" : "VS", hr);
+                   pD->pCurrentDS ? "DS" : "VS", hr);
             gs->pSoOnlyGS = NULL;
         }
         gs->SoSourceCookie = src->cookie;
@@ -680,7 +550,7 @@ void tritonBindSoOnlyGS(TRITON_DEVICE_CORE *pD)
  * test when none was ever bound, which is the common case. */
 void tritonUnbindReconVs(TRITON_DEVICE_CORE *pD)
 {
-    if (!pD || !pD->pWa->pBoundReconVS)
+    if (!pD || !pD->pWa || !pD->pWa->pBoundReconVS)
         return;
     pD->pWa->pBoundReconVS = NULL;
     ID3D11DeviceContext4_VSSetShader(pD->pCtx,
@@ -717,6 +587,7 @@ BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD)
          * layout does not leak into this draw. */
         ID3D11DeviceContext4_VSSetShader(pD->pCtx,
             ent->pReconVS ? ent->pReconVS : vs->core.u.pVS, NULL, 0);
+        if (pD->pWa)
         pD->pWa->pBoundReconVS = ent->pReconVS;
         return TRUE;
     }
@@ -816,11 +687,9 @@ BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD)
         if (reg >= 32) continue;
         compReg[reg] = tritonDxbcFormatCompType((UINT)e->pElements[i].Format);
     }
-    SIZE_T cbRecon = 0;
-    void *pRecon = NULL;
-    if (triton_wa_enabled(&pD->pWa->cfg, TRITON_WA_ID_TYPE_VS_INPUT_FROM_VERTEX_FORMAT))
-        pRecon = tritonReconcileVsInputSig(vs->pBytecode, vs->cbBytecode,
-                                           compReg, &cbRecon);
+    size_t cbRecon = 0;
+    void *pRecon = tritonWaVsForLayout(tritonWaDeviceConfig(pD), vs->pBytecode, vs->cbBytecode,
+                                 compReg, &cbRecon);
     if (pRecon) {
         HRESULT hrv = ID3D11Device5_CreateVertexShader(pD->pDev, pRecon, cbRecon,
                                                        NULL, &ent->pReconVS);
@@ -872,6 +741,7 @@ BOOL tritonResolveInputLayout(TRITON_DEVICE_CORE *pD)
     ID3D11DeviceContext4_IASetInputLayout(pD->pCtx, ent->pLayout);
     ID3D11DeviceContext4_VSSetShader(pD->pCtx,
         ent->pReconVS ? ent->pReconVS : vs->core.u.pVS, NULL, 0);
-    pD->pWa->pBoundReconVS = ent->pReconVS;
+    if (pD->pWa)
+        pD->pWa->pBoundReconVS = ent->pReconVS;
     return TRUE;
 }
