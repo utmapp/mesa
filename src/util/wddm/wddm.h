@@ -125,6 +125,11 @@ uint32_t wddm_create_context_virtual(const struct wddm_device *device,
 uint32_t wddm_destroy_context_virtual(const struct wddm_device *device,
                                       struct wddm_exec_context_virtual *ctx);
 
+/* Create a D3DDDI context with DMA buffers for windowed present blits.
+ * Release it with wddm_destroy_context_virtual. */
+uint32_t wddm_create_context(const struct wddm_device *device, uint32_t node,
+                             struct wddm_exec_context_virtual *ctx);
+
 /* Set disable_gpu_timeout for submissions that can exceed the scheduler's
  * two-second progress limit. When only such queues are pending, Windows asks
  * the kernel driver whether the engine is responsive. */
