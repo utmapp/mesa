@@ -71,6 +71,7 @@ static_assert(sizeof(D3DKMT_HANDLE) == sizeof(uint32_t), "kmt handle size");
 
 struct wddm_device {
     VkD3DDDICallbacksMESA *d3dddi;
+    struct wddm_d3dddi_hooks hooks;
     struct {
         D3DKMT_HANDLE adapter;
         D3DKMT_HANDLE device;
@@ -318,6 +319,13 @@ wddm_close_device(struct wddm_device *device)
    free(device);
 }
 
+void
+wddm_device_set_d3dddi_hooks(struct wddm_device *device,
+                             const struct wddm_d3dddi_hooks *hooks)
+{
+   device->hooks = *hooks;
+}
+
 bool
 wddm_device_is_d3dddi(const struct wddm_device *device)
 {
@@ -513,6 +521,70 @@ wddm_destroy_context_virtual(const struct wddm_device *device,
       memset(ctx, 0, sizeof(*ctx));
       return status;
    }
+}
+
+uint32_t
+wddm_create_context_virtual_on(const struct wddm_device *device,
+                               uintptr_t owner, uint32_t node, bool hw_queue,
+                               struct wddm_exec_context_virtual *ctx)
+{
+   if (!device->d3dddi || !device->hooks.create_context_virtual)
+      return STATUS_NOT_SUPPORTED;
+
+   D3DDDICB_CREATECONTEXTVIRTUAL create = {
+      .NodeOrdinal = node,
+      .Flags = {
+         .HwQueueSupported = hw_queue,
+      },
+   };
+   NTSTATUS status = hr_to_nt(
+      device->hooks.create_context_virtual(device->hooks.data, owner, &create));
+   if (NT_SUCCESS(status))
+      ctx->d3d = (uintptr_t) create.hContext;
+   return status;
+}
+
+uint32_t
+wddm_destroy_context_virtual_on(const struct wddm_device *device,
+                                uintptr_t owner,
+                                struct wddm_exec_context_virtual *ctx)
+{
+   if (!device->d3dddi || !device->hooks.destroy_context)
+      return STATUS_NOT_SUPPORTED;
+
+   D3DDDICB_DESTROYCONTEXT destroy = {
+      .hContext = (HANDLE) ctx->d3d,
+   };
+   NTSTATUS status = hr_to_nt(
+      device->hooks.destroy_context(device->hooks.data, owner, &destroy));
+   memset(ctx, 0, sizeof(*ctx));
+   return status;
+}
+
+uint32_t
+wddm_create_hw_queue_on(const struct wddm_device *device, uintptr_t owner,
+                        const struct wddm_exec_context_virtual *ctx,
+                        bool disable_gpu_timeout,
+                        struct wddm_hw_queue *hw_queue)
+{
+   if (!device->d3dddi || !device->hooks.create_hw_queue)
+      return STATUS_NOT_SUPPORTED;
+
+   D3DDDICB_CREATEHWQUEUE create = {
+      .hHwContext = (HANDLE) ctx->d3d,
+      .Flags = {
+         .DisableGpuTimeout = disable_gpu_timeout,
+      },
+   };
+   NTSTATUS status = hr_to_nt(
+      device->hooks.create_hw_queue(device->hooks.data, owner, &create));
+   if (!NT_SUCCESS(status))
+      return status;
+
+   hw_queue->d3d = (uintptr_t) create.hHwQueue;
+   hw_queue->progress_fence.handle = create.hHwQueueProgressFence;
+   hw_queue->progress_fence.value_map = create.HwQueueProgressFenceCPUVirtualAddress;
+   return STATUS_SUCCESS;
 }
 
 uint32_t
@@ -1153,8 +1225,10 @@ wddm_allocate_bo(const struct wddm_device *device,
          .pAllocationInfo2 = &alloc_info,
       };
       NTSTATUS status = hr_to_nt(
-         device->d3dddi->pKTCallbacks->pfnAllocateCb(
-            device->d3dddi->hRTDevice, &alloc));
+         device->hooks.allocate
+            ? device->hooks.allocate(device->hooks.data, &alloc)
+            : device->d3dddi->pKTCallbacks->pfnAllocateCb(
+                 device->d3dddi->hRTDevice, &alloc));
       if (!NT_SUCCESS(status))
          return status;
 
@@ -1197,8 +1271,10 @@ wddm_destroy_bo(const struct wddm_device *device, struct wddm_bo *bo)
          .HandleList = bo->resource.d3d == 0 ? &bo->allocation : NULL,
       };
       NTSTATUS status = hr_to_nt(
-         device->d3dddi->pKTCallbacks->pfnDeallocateCb(
-            device->d3dddi->hRTDevice, &destroy));
+         device->hooks.deallocate
+            ? device->hooks.deallocate(device->hooks.data, &destroy)
+            : device->d3dddi->pKTCallbacks->pfnDeallocateCb(
+                 device->d3dddi->hRTDevice, &destroy));
       memset(bo, 0, sizeof(*bo));
       return status;
    } else {

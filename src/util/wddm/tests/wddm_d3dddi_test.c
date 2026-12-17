@@ -184,6 +184,99 @@ test_sync_token(struct wddm_device *dev, D3DDDI_DEVICECALLBACKS *cb)
    CHECK(token_calls == 2);
 }
 
+/* the D3D12 hooks */
+static int runtime_allocations;
+static int hook_allocations;
+static uintptr_t last_owner;
+static D3DDDICB_CREATECONTEXTVIRTUAL last_virtual;
+
+static HRESULT APIENTRY
+fake_allocate(HANDLE device, D3DDDICB_ALLOCATE *alloc)
+{
+   (void)device;
+   runtime_allocations++;
+   alloc->pAllocationInfo2[0].hAllocation = 0x80;
+   return S_OK;
+}
+
+static long
+hook_allocate(void *data, struct _D3DDDICB_ALLOCATE *alloc)
+{
+   CHECK(data == &hook_allocations);
+   hook_allocations++;
+   alloc->pAllocationInfo2[0].hAllocation = 0x81;
+   return S_OK;
+}
+
+static long
+hook_create_context_virtual(void *data, uintptr_t owner,
+                            struct _D3DDDICB_CREATECONTEXTVIRTUAL *create)
+{
+   (void)data;
+   last_owner = owner;
+   last_virtual = *create;
+   create->hContext = (HANDLE)(uintptr_t)0x82;
+   return S_OK;
+}
+
+static long
+hook_create_hw_queue(void *data, uintptr_t owner,
+                     struct _D3DDDICB_CREATEHWQUEUE *create)
+{
+   (void)data;
+   last_owner = owner;
+   last_hw_queue = *create;
+   create->hHwQueue = (HANDLE)(uintptr_t)0x83;
+   create->hHwQueueProgressFence = 0x84;
+   return S_OK;
+}
+
+static void
+test_hooks(struct wddm_device *dev)
+{
+   uint32_t res_priv = 0, alloc_priv = 0;
+   struct wddm_bo bo;
+   struct wddm_exec_context_virtual ctx = { 0 };
+   struct wddm_hw_queue queue;
+
+   CHECK(wddm_allocate_bo(dev, &res_priv, sizeof(res_priv), &alloc_priv,
+                          sizeof(alloc_priv), NULL, false, false, &bo) ==
+         STATUS_SUCCESS);
+   CHECK(runtime_allocations == 1 && bo.allocation == 0x80);
+   CHECK(wddm_create_context_virtual_on(dev, 0x90, 2, true, &ctx) ==
+         STATUS_NOT_SUPPORTED);
+
+   const struct wddm_d3dddi_hooks hooks = {
+      .data = &hook_allocations,
+      .allocate = hook_allocate,
+      .create_context_virtual = hook_create_context_virtual,
+      .create_hw_queue = hook_create_hw_queue,
+   };
+   wddm_device_set_d3dddi_hooks(dev, &hooks);
+   CHECK(wddm_allocate_bo(dev, &res_priv, sizeof(res_priv), &alloc_priv,
+                          sizeof(alloc_priv), NULL, false, false, &bo) ==
+         STATUS_SUCCESS);
+   CHECK(runtime_allocations == 1 && hook_allocations == 1);
+   CHECK(bo.allocation == 0x81);
+
+   CHECK(wddm_create_context_virtual_on(dev, 0x90, 2, true, &ctx) ==
+         STATUS_SUCCESS);
+   CHECK(last_owner == 0x90 && last_virtual.NodeOrdinal == 2);
+   CHECK(last_virtual.Flags.HwQueueSupported == 1);
+   CHECK(ctx.d3d == 0x82);
+   CHECK(wddm_create_hw_queue_on(dev, 0x91, &ctx, true, &queue) ==
+         STATUS_SUCCESS);
+   CHECK(last_owner == 0x91);
+   CHECK(last_hw_queue.hHwContext == (HANDLE)(uintptr_t)0x82);
+   CHECK(last_hw_queue.Flags.DisableGpuTimeout == 1);
+   CHECK(queue.d3d == 0x83 && queue.progress_fence.handle == 0x84);
+   CHECK(wddm_destroy_context_virtual_on(dev, 0x90, &ctx) ==
+         STATUS_NOT_SUPPORTED);
+
+   const struct wddm_d3dddi_hooks none = { 0 };
+   wddm_device_set_d3dddi_hooks(dev, &none);
+}
+
 int
 main(void)
 {
@@ -197,6 +290,7 @@ main(void)
    cb.pfnCreateContextCb = fake_create_context;
    cb.pfnAcquireResourceCb = fake_sync_token;
    cb.pfnReleaseResourceCb = fake_sync_token;
+   cb.pfnAllocateCb = fake_allocate;
 
    VkD3DDDICallbacksMESA callbacks = {
       .sType = VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA,
@@ -216,6 +310,7 @@ main(void)
    test_make_resident(dev);
    test_context(dev);
    test_sync_token(dev, &cb);
+   test_hooks(dev);
 
    wddm_close_device(dev);
    if (failures)

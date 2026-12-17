@@ -92,11 +92,40 @@ struct wddm_bo_open_info {
    uint32_t num_allocs;
 };
 
+/* D3DDDI: stand-ins for callbacks a D3D12 runtime gives its driver in
+ * the core layer's callbacks instead of the device's (d3d12umddi.h).  It
+ * leaves pfnAllocateCb and pfnDeallocateCb of the device callbacks NULL,
+ * and makes a command queue's context and hardware queue on the queue:
+ * those callbacks take the queue's handle (owner) where a device callback
+ * takes the device's.  The stand-ins take the D3DDDICB structs, convert
+ * where the core layer's arguments differ, and return an HRESULT. */
+struct _D3DDDICB_ALLOCATE;
+struct _D3DDDICB_DEALLOCATE;
+struct _D3DDDICB_CREATECONTEXTVIRTUAL;
+struct _D3DDDICB_DESTROYCONTEXT;
+struct _D3DDDICB_CREATEHWQUEUE;
+
+struct wddm_d3dddi_hooks {
+   void *data;
+   long (*allocate)(void *data, struct _D3DDDICB_ALLOCATE *alloc);
+   long (*deallocate)(void *data, const struct _D3DDDICB_DEALLOCATE *dealloc);
+   long (*create_context_virtual)(void *data, uintptr_t owner,
+                                  struct _D3DDDICB_CREATECONTEXTVIRTUAL *create);
+   long (*destroy_context)(void *data, uintptr_t owner,
+                           const struct _D3DDDICB_DESTROYCONTEXT *destroy);
+   long (*create_hw_queue)(void *data, uintptr_t owner,
+                           struct _D3DDDICB_CREATEHWQUEUE *create);
+};
+
 struct wddm_device *wddm_open_device_by_luid(const struct wddm_luid *luid);
 struct wddm_device *wddm_open_device_by_pci_id(uint16_t vendor_id, uint16_t device_id);
 struct wddm_device *wddm_open_device_d3dddi(const void *d3dddi);
 
 void wddm_close_device(struct wddm_device *device);
+
+/* For a device of wddm_open_device_d3dddi; the hooks are copied. */
+void wddm_device_set_d3dddi_hooks(struct wddm_device *device,
+                                  const struct wddm_d3dddi_hooks *hooks);
 
 bool wddm_device_is_d3dddi(const struct wddm_device *device);
 uintptr_t wddm_device_get_adapter_handle(const struct wddm_device *device);
@@ -124,6 +153,25 @@ uint32_t wddm_create_context_virtual(const struct wddm_device *device,
 
 uint32_t wddm_destroy_context_virtual(const struct wddm_device *device,
                                       struct wddm_exec_context_virtual *ctx);
+
+/* A context, and the hardware queue of one, made on an owner other than the
+ * device through the hooks (wddm_d3dddi_hooks): a D3D12 command queue's.
+ * The owner destroys the hardware queue with itself.  STATUS_NOT_SUPPORTED
+ * without the hooks. */
+uint32_t wddm_create_context_virtual_on(const struct wddm_device *device,
+                                        uintptr_t owner, uint32_t node,
+                                        bool hw_queue,
+                                        struct wddm_exec_context_virtual *ctx);
+
+uint32_t wddm_destroy_context_virtual_on(const struct wddm_device *device,
+                                         uintptr_t owner,
+                                         struct wddm_exec_context_virtual *ctx);
+
+uint32_t wddm_create_hw_queue_on(const struct wddm_device *device,
+                                 uintptr_t owner,
+                                 const struct wddm_exec_context_virtual *ctx,
+                                 bool disable_gpu_timeout,
+                                 struct wddm_hw_queue *hw_queue);
 
 /* A context with DMA buffers on a node, as the D3D runtime's own are
  * (D3DDDICB_CREATECONTEXT): a present submitted on one has its blt written
