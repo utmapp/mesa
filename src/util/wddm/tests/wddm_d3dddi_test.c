@@ -1,0 +1,101 @@
+/*
+ * Copyright 2026 Turing Software, LLC
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * The D3DDDI backend of util/wddm against a table of runtime callbacks
+ * which record what they are given: what each call hands the runtime, and
+ * what it makes of the runtime's answer.
+ */
+
+#include <windows.h>
+
+#include <winddk_compat.h>
+/* wddm.c defines the D3D10 constants of d3d10umddi.h already. */
+#define _D3D10_CONSTANTS
+#define _D3D10_1_CONSTANTS
+#include <d3d10umddi.h>
+#include <d3dkmthk.h>
+#include <ntstatus.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include "vulkan/util/vk_internal_d3dddi_ext.h"
+
+#include "wddm.h"
+
+static int failures;
+
+#define CHECK(cond)                                                          \
+   do {                                                                      \
+      if (!(cond)) {                                                         \
+         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #cond);         \
+         failures++;                                                         \
+      }                                                                      \
+   } while (0)
+
+static HRESULT next_hr;
+static HANDLE last_device;
+
+/* hr_to_nt, through the escape */
+static HRESULT APIENTRY
+fake_escape(HANDLE adapter, const D3DDDICB_ESCAPE *escape)
+{
+   (void)adapter;
+   (void)escape;
+   return next_hr;
+}
+
+static void
+test_hresults(struct wddm_device *dev)
+{
+   uint32_t data = 0;
+   next_hr = S_OK;
+   CHECK(wddm_escape(dev, NULL, &data, sizeof(data)) == STATUS_SUCCESS);
+   next_hr = S_FALSE;
+   CHECK(wddm_escape(dev, NULL, &data, sizeof(data)) == STATUS_SUCCESS);
+   next_hr = E_NOTIMPL;
+   CHECK(wddm_escape(dev, NULL, &data, sizeof(data)) == STATUS_NOT_SUPPORTED);
+   next_hr = HRESULT_FROM_NT(STATUS_INVALID_HANDLE);
+   CHECK(wddm_escape(dev, NULL, &data, sizeof(data)) == STATUS_INVALID_HANDLE);
+   next_hr = HRESULT_FROM_NT(STATUS_PENDING);
+   CHECK(wddm_escape(dev, NULL, &data, sizeof(data)) == STATUS_PENDING);
+   next_hr = HRESULT_FROM_NT(STATUS_TIMEOUT);
+   CHECK(wddm_escape(dev, NULL, &data, sizeof(data)) == STATUS_TIMEOUT);
+   next_hr = DXGI_ERROR_DEVICE_REMOVED;
+   CHECK(wddm_escape(dev, NULL, &data, sizeof(data)) == STATUS_DEVICE_REMOVED);
+   next_hr = S_OK;
+}
+
+int
+main(void)
+{
+   D3DDDI_ADAPTERCALLBACKS adapter_cb;
+   D3DDDI_DEVICECALLBACKS cb;
+   memset(&adapter_cb, 0, sizeof(adapter_cb));
+   memset(&cb, 0, sizeof(cb));
+   cb.pfnEscapeCb = fake_escape;
+
+   VkD3DDDICallbacksMESA callbacks = {
+      .sType = VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA,
+      .hRTAdapter = (HANDLE)(uintptr_t)0x10,
+      .hRTDevice = (HANDLE)(uintptr_t)0x20,
+      .pAdapterCallbacks = &adapter_cb,
+      .pKTCallbacks = &cb,
+   };
+   struct wddm_device *dev = wddm_open_device_d3dddi(&callbacks);
+   CHECK(dev != NULL);
+   if (!dev)
+      return 1;
+
+   test_hresults(dev);
+
+   wddm_close_device(dev);
+   if (failures)
+      fprintf(stderr, "%d check(s) failed\n", failures);
+   else
+      printf("wddm-d3dddi: all checks passed\n");
+   return failures ? 1 : 0;
+}

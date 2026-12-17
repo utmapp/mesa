@@ -587,4 +587,7 @@ if with_tests
   subdir('tests/hash_table')
   subdir('tests/vma')
   subdir('tests/format')
+  if with_platform_windows and is_variable('idep_wddm')
+    subdir('wddm/tests')
+  endif
 endif

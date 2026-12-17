@@ -97,12 +97,20 @@ hr_to_nt(HRESULT hr)
       return STATUS_INVALID_PARAMETER;
    case E_PENDING:
       return STATUS_PENDING;
+   case E_NOTIMPL:
+      return STATUS_NOT_SUPPORTED;
    case DXGI_ERROR_DEVICE_REMOVED:
    case DXGI_ERROR_DEVICE_HUNG:
    case DXGI_ERROR_DEVICE_RESET:
    case D3DDDIERR_DEVICEREMOVED:
       return STATUS_DEVICE_REMOVED;
    default:
+      /* HRESULT_FROM_NT, of a success status too: STATUS_PENDING and
+       * STATUS_TIMEOUT pass SUCCEEDED, but are not STATUS_SUCCESS. */
+      if (hr & FACILITY_NT_BIT)
+         return (NTSTATUS)(hr & ~FACILITY_NT_BIT);
+      if (SUCCEEDED(hr))
+         return STATUS_SUCCESS;
       mesa_loge("Unknown HRESULT: %lx", hr);
       return STATUS_INVALID_PARAMETER;
    }
