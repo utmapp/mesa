@@ -14,6 +14,9 @@
 #include <winternl.h>
 #include <ntstatus.h>
 
+#include <stdlib.h>
+#include <string.h>
+
 #include "util/log.h"
 #include "util/u_math.h"
 
@@ -206,7 +209,7 @@ wddm_open_device_by_pci_id(uint16_t vendor_id, uint16_t device_id)
       return NULL;
    }
 
-   ssize_t found = -1;
+   int found = -1;
    for (size_t i = 0; i < adapters.NumAdapters; i++) {
       D3DKMT_QUERY_DEVICE_IDS ids = {};
       D3DKMT_QUERYADAPTERINFO query = {
@@ -219,7 +222,7 @@ wddm_open_device_by_pci_id(uint16_t vendor_id, uint16_t device_id)
 
       if (NT_SUCCESS(status) && ids.DeviceIds.VendorID == vendor_id &&
           ids.DeviceIds.DeviceID == device_id) {
-         found = i;
+         found = (int)i;
          break;
       }
 
