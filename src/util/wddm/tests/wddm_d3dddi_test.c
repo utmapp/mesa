@@ -124,6 +124,27 @@ test_make_resident(struct wddm_device *dev)
    CHECK(last_resident.Flags.CantTrimFurther == 1);
 }
 
+/* contexts with DMA buffers */
+static D3DDDICB_CREATECONTEXT last_context;
+
+static HRESULT APIENTRY
+fake_create_context(HANDLE device, D3DDDICB_CREATECONTEXT *create)
+{
+   last_device = device;
+   last_context = *create;
+   create->hContext = (HANDLE)(uintptr_t)0x60;
+   return S_OK;
+}
+
+static void
+test_context(struct wddm_device *dev)
+{
+   struct wddm_exec_context_virtual ctx = { 0 };
+   CHECK(wddm_create_context(dev, 3, &ctx) == STATUS_SUCCESS);
+   CHECK(last_context.NodeOrdinal == 3);
+   CHECK(ctx.d3d == 0x60);
+}
+
 int
 main(void)
 {
@@ -134,6 +155,7 @@ main(void)
    cb.pfnEscapeCb = fake_escape;
    cb.pfnCreateHwQueueCb = fake_create_hw_queue;
    cb.pfnMakeResidentCb = fake_make_resident;
+   cb.pfnCreateContextCb = fake_create_context;
 
    VkD3DDDICallbacksMESA callbacks = {
       .sType = VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA,
@@ -151,6 +173,7 @@ main(void)
    test_hw_queue(dev);
    CHECK(last_device == (HANDLE)(uintptr_t)0x20);
    test_make_resident(dev);
+   test_context(dev);
 
    wddm_close_device(dev);
    if (failures)

@@ -516,6 +516,24 @@ wddm_destroy_context_virtual(const struct wddm_device *device,
 }
 
 uint32_t
+wddm_create_context(const struct wddm_device *device, uint32_t node,
+                    struct wddm_exec_context_virtual *ctx)
+{
+   if (!device->d3dddi)
+      return STATUS_NOT_SUPPORTED;
+
+   D3DDDICB_CREATECONTEXT create = {
+      .NodeOrdinal = node,
+   };
+   NTSTATUS status = hr_to_nt(
+      device->d3dddi->pKTCallbacks->pfnCreateContextCb(
+         device->d3dddi->hRTDevice, &create));
+   if (NT_SUCCESS(status))
+      ctx->d3d = (uintptr_t) create.hContext;
+   return status;
+}
+
+uint32_t
 wddm_create_hw_queue(const struct wddm_device *device,
                      const struct wddm_exec_context_virtual *ctx,
                      bool disable_gpu_timeout,

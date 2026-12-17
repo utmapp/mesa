@@ -125,6 +125,13 @@ uint32_t wddm_create_context_virtual(const struct wddm_device *device,
 uint32_t wddm_destroy_context_virtual(const struct wddm_device *device,
                                       struct wddm_exec_context_virtual *ctx);
 
+/* A context with DMA buffers on a node, as the D3D runtime's own are
+ * (D3DDDICB_CREATECONTEXT): a present submitted on one has its blt written
+ * into its buffer by the kernel driver.  D3DDDI only.  It is destroyed by
+ * wddm_destroy_context_virtual. */
+uint32_t wddm_create_context(const struct wddm_device *device, uint32_t node,
+                             struct wddm_exec_context_virtual *ctx);
+
 /* disable_gpu_timeout: the scheduler declares a node hung when it has
  * pending submissions and none completes for two seconds; a queue whose
  * submissions may take longer is made without that timeout, and while only
