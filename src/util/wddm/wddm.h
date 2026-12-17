@@ -230,9 +230,13 @@ uint32_t wddm_map_gpu_va(const struct wddm_device *device,
                          struct wddm_bo *bo, uint64_t size,
                          uint64_t *paging_fence_value);
 
+/* CantTrimFurther permits exceeding the current budget up to the maximum.
+ * With MustSucceed, exceeding the maximum puts the device into an error
+ * state. Use that flag only with CantTrimFurther. */
 uint32_t wddm_make_resident(const struct wddm_device *device,
                             const struct wddm_paging_queue *queue,
-                            const struct wddm_bo *bo, uint64_t *paging_fence_value);
+                            const struct wddm_bo *bo, bool must_succeed,
+                            uint64_t *paging_fence_value);
 
 /* Caller is supposed to free(*open_info) */
 
