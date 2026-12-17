@@ -210,6 +210,11 @@ wddm_open_device_by_pci_id(uint16_t vendor_id, uint16_t device_id)
       return NULL;
    }
    adapters.pAdapters = calloc(sizeof(*adapters.pAdapters), adapters.NumAdapters);
+   if (!adapters.pAdapters) {
+      FreeLibrary(device->d3dkmt.gdi32);
+      free(device);
+      return NULL;
+   }
    status = device->d3dkmt.cb.enum_adapters3(&adapters);
    if (!NT_SUCCESS(status)) {
       FreeLibrary(device->d3dkmt.gdi32);
@@ -218,21 +223,24 @@ wddm_open_device_by_pci_id(uint16_t vendor_id, uint16_t device_id)
       return NULL;
    }
 
+   /* Every adapter the enumeration opened is closed but the one kept. */
    int found = -1;
    for (size_t i = 0; i < adapters.NumAdapters; i++) {
-      D3DKMT_QUERY_DEVICE_IDS ids = {};
-      D3DKMT_QUERYADAPTERINFO query = {
-         .hAdapter = adapters.pAdapters[i].hAdapter,
-         .Type = KMTQAITYPE_PHYSICALADAPTERDEVICEIDS,
-         .pPrivateDriverData = &ids,
-         .PrivateDriverDataSize = sizeof(ids),
-      };
-      status = device->d3dkmt.cb.query_adapter_info(&query);
+      if (found < 0) {
+         D3DKMT_QUERY_DEVICE_IDS ids = {};
+         D3DKMT_QUERYADAPTERINFO query = {
+            .hAdapter = adapters.pAdapters[i].hAdapter,
+            .Type = KMTQAITYPE_PHYSICALADAPTERDEVICEIDS,
+            .pPrivateDriverData = &ids,
+            .PrivateDriverDataSize = sizeof(ids),
+         };
+         status = device->d3dkmt.cb.query_adapter_info(&query);
 
-      if (NT_SUCCESS(status) && ids.DeviceIds.VendorID == vendor_id &&
-          ids.DeviceIds.DeviceID == device_id) {
-         found = (int)i;
-         break;
+         if (NT_SUCCESS(status) && ids.DeviceIds.VendorID == vendor_id &&
+             ids.DeviceIds.DeviceID == device_id) {
+            found = (int)i;
+            continue;
+         }
       }
 
       D3DKMT_CLOSEADAPTER close = {
