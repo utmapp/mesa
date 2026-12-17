@@ -145,6 +145,45 @@ test_context(struct wddm_device *dev)
    CHECK(ctx.d3d == 0x60);
 }
 
+/* sync tokens */
+static D3DDDICB_SYNCTOKEN last_token;
+static HANDLE last_token_contexts[WDDM_SYNC_TOKEN_MAX_CONTEXTS];
+static int token_calls;
+
+static HRESULT APIENTRY
+fake_sync_token(HANDLE device, const D3DDDICB_SYNCTOKEN *token)
+{
+   (void)device;
+   last_token = *token;
+   for (UINT i = 0; i < token->BroadcastContextCount; i++)
+      last_token_contexts[i] = token->BroadcastContextArray[i];
+   token_calls++;
+   return S_OK;
+}
+
+static void
+test_sync_token(struct wddm_device *dev, D3DDDI_DEVICECALLBACKS *cb)
+{
+   const struct wddm_exec_context_virtual ctxs[2] = {
+      { .d3d = 0x70 },
+      { .d3d = 0x71 },
+   };
+   CHECK(wddm_acquire_sync_token(dev, 0x7f, 2, ctxs) == STATUS_SUCCESS);
+   CHECK(last_token.hSyncToken == (HANDLE)(uintptr_t)0x7f);
+   CHECK(last_token.BroadcastContextCount == 2);
+   CHECK(last_token_contexts[0] == (HANDLE)(uintptr_t)0x70);
+   CHECK(last_token_contexts[1] == (HANDLE)(uintptr_t)0x71);
+   CHECK(wddm_release_sync_token(dev, 0x7f, 1, ctxs) == STATUS_SUCCESS);
+   CHECK(token_calls == 2);
+   CHECK(wddm_acquire_sync_token(dev, 0x7f, 0, ctxs) ==
+         STATUS_INVALID_PARAMETER);
+   CHECK(wddm_acquire_sync_token(dev, 0x7f, WDDM_SYNC_TOKEN_MAX_CONTEXTS + 1,
+                                 ctxs) == STATUS_INVALID_PARAMETER);
+   cb->pfnReleaseResourceCb = NULL;
+   CHECK(wddm_release_sync_token(dev, 0x7f, 1, ctxs) == STATUS_NOT_SUPPORTED);
+   CHECK(token_calls == 2);
+}
+
 int
 main(void)
 {
@@ -156,6 +195,8 @@ main(void)
    cb.pfnCreateHwQueueCb = fake_create_hw_queue;
    cb.pfnMakeResidentCb = fake_make_resident;
    cb.pfnCreateContextCb = fake_create_context;
+   cb.pfnAcquireResourceCb = fake_sync_token;
+   cb.pfnReleaseResourceCb = fake_sync_token;
 
    VkD3DDDICallbacksMESA callbacks = {
       .sType = VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA,
@@ -174,6 +215,7 @@ main(void)
    CHECK(last_device == (HANDLE)(uintptr_t)0x20);
    test_make_resident(dev);
    test_context(dev);
+   test_sync_token(dev, &cb);
 
    wddm_close_device(dev);
    if (failures)

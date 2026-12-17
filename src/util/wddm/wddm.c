@@ -1042,6 +1042,50 @@ wddm_release_keyed_mutex(const struct wddm_device *device,
    return device->d3dkmt.cb.release_keyed_mutex(&release);
 }
 
+static uint32_t
+wddm_sync_token(const struct wddm_device *device, uintptr_t token,
+                uint32_t num_contexts,
+                const struct wddm_exec_context_virtual *ctxs, bool acquire)
+{
+   if (!device->d3dddi)
+      return STATUS_NOT_SUPPORTED;
+
+   const PFND3DDDI_SYNCTOKENCB pfn =
+      acquire ? device->d3dddi->pKTCallbacks->pfnAcquireResourceCb
+              : device->d3dddi->pKTCallbacks->pfnReleaseResourceCb;
+   if (!pfn)
+      return STATUS_NOT_SUPPORTED;
+   if (num_contexts == 0 || num_contexts > WDDM_SYNC_TOKEN_MAX_CONTEXTS)
+      return STATUS_INVALID_PARAMETER;
+
+   HANDLE contexts[WDDM_SYNC_TOKEN_MAX_CONTEXTS];
+   for (uint32_t i = 0; i < num_contexts; i++)
+      contexts[i] = (HANDLE) ctxs[i].d3d;
+
+   D3DDDICB_SYNCTOKEN args = {
+      .hSyncToken = (HANDLE) token,
+      .BroadcastContextCount = num_contexts,
+      .BroadcastContextArray = contexts,
+   };
+   return hr_to_nt(pfn(device->d3dddi->hRTDevice, &args));
+}
+
+uint32_t
+wddm_acquire_sync_token(const struct wddm_device *device, uintptr_t token,
+                        uint32_t num_contexts,
+                        const struct wddm_exec_context_virtual *ctxs)
+{
+   return wddm_sync_token(device, token, num_contexts, ctxs, true);
+}
+
+uint32_t
+wddm_release_sync_token(const struct wddm_device *device, uintptr_t token,
+                        uint32_t num_contexts,
+                        const struct wddm_exec_context_virtual *ctxs)
+{
+   return wddm_sync_token(device, token, num_contexts, ctxs, false);
+}
+
 uint32_t
 wddm_submit_command_to_hw_queue(const struct wddm_device *device,
                                 const struct wddm_hw_queue *hw_queue,

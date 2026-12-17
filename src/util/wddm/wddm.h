@@ -218,6 +218,23 @@ uint32_t wddm_acquire_keyed_mutex(const struct wddm_device *device,
 uint32_t wddm_release_keyed_mutex(const struct wddm_device *device,
                                   struct wddm_bo *bo, uint64_t key);
 
+/* The sync token the runtime hands a D3D10/11 driver's AcquireResource and
+ * ReleaseResource for a resource shared between devices, given back on
+ * contexts of this device (at most WDDM_SYNC_TOKEN_MAX_CONTEXTS):
+ * acquiring it queues a wait on each for what the other devices rendered
+ * before they released it, releasing it tells them how far these
+ * contexts' rendering has to get.  D3DDDI only; STATUS_NOT_SUPPORTED where
+ * the runtime has no such callback. */
+#define WDDM_SYNC_TOKEN_MAX_CONTEXTS 4
+
+uint32_t wddm_acquire_sync_token(const struct wddm_device *device,
+                                 uintptr_t token, uint32_t num_contexts,
+                                 const struct wddm_exec_context_virtual *ctxs);
+
+uint32_t wddm_release_sync_token(const struct wddm_device *device,
+                                 uintptr_t token, uint32_t num_contexts,
+                                 const struct wddm_exec_context_virtual *ctxs);
+
 uint32_t wddm_submit_command_to_hw_queue(const struct wddm_device *device,
                                          const struct wddm_hw_queue *hw_queue,
                                          uint64_t progress_fence_value,
