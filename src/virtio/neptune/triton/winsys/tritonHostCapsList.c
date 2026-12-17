@@ -98,8 +98,8 @@ tritonHostCaps12FromList(struct triton_host_caps12 *s, UINT backend,
         }
     }
     /* What the list does not carry.  The back ends a Neptune host offers
-     * D3D12 on take DXIL and run at 12_1 (with the conservative-raster
-     * label, tritonAdapterInfoWaKeys); the host does not publish the level
+     * D3D12 on take DXIL and run at 12_1 (the host asks for the
+     * conservative-raster label where they need it); it does not publish the level
      * its device came up at.  And they store a ROW_MAJOR texture with its
      * rows packed. */
     s->featureLevel = D3D_FEATURE_LEVEL_12_1;

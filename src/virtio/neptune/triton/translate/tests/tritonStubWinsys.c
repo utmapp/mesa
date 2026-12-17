@@ -10,9 +10,8 @@
  *
  * - the adapter's caps (tritonGetCaps, triton12GetCapsFromHost) from a
  *   snapshot, with no workaround flags (the back end's answers) and with
- *   the keys the Neptune winsys sets for its hosts
- *   (tritonAdapterInfoWaKeys), whose answers must be those the driver gave
- *   before the keys existed;
+ *   the flags each Neptune host asks for, whose answers must be those the
+ *   driver gave before the keys existed;
  * - the multisample answers of a typeless family's members over a device
  *   which splits the family (an integer target which cannot be
  *   multisampled), with and without lift-msaa-family, and of a typeless
@@ -55,9 +54,10 @@ static int failures;
 
 /* ---------- the caps ---------- */
 
-/* The workaround flags each Neptune host's word maps to, with the keys
- * tritonAdapterInfoWaKeys adds per API.  The hosts' words (virglrenderer
- * npt_library.c): D3DMetal 0x3f, DXMT and dxvk 0x38; no host reports
+/* The workaround flags each Neptune host's word maps to
+ * (triton_npt_wa_flags), one word per back-end library for both APIs.  The
+ * hosts' words (virglrenderer npt_library.c): D3DMetal 0xff, DXMT 0x78,
+ * dxvk with vkd3d-proton 0xf8; no host reports
  * VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_D3D11_TIR, every one asks for the
  * coverage patch, so the winsys keeps every one at 11.1
  * (tritonAdapterInfoD3D11Tir). */
@@ -67,12 +67,12 @@ static int failures;
 #define NPT_D3DMETAL (NPT_EVERY | TRITON_WA_WIDEN_SCALAR_VS_INPUT_MASK |      \
                       TRITON_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT |            \
                       TRITON_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT)
+#define NPT_LABELS (TRITON_WA_LIFT_MSAA_FAMILY |                             \
+                    TRITON_WA_CONSERVATIVE_RASTER_TIER1_LABEL)
 static const struct { const char *host; uint32_t d3d11, d3d12; } k_neptune[] = {
-    { "d3dmetal", NPT_D3DMETAL | TRITON_WA_LIFT_MSAA_FAMILY,
-                  NPT_D3DMETAL | TRITON_WA_CONSERVATIVE_RASTER_TIER1_LABEL },
+    { "d3dmetal", NPT_D3DMETAL | NPT_LABELS, NPT_D3DMETAL | NPT_LABELS },
     { "dxmt",     NPT_EVERY | TRITON_WA_LIFT_MSAA_FAMILY, 0 /* no D3D12 */ },
-    { "dxvk",     NPT_EVERY | TRITON_WA_LIFT_MSAA_FAMILY,
-                  NPT_EVERY | TRITON_WA_CONSERVATIVE_RASTER_TIER1_LABEL },
+    { "dxvk",     NPT_EVERY | NPT_LABELS, NPT_EVERY | NPT_LABELS },
 };
 
 static UINT
@@ -206,7 +206,6 @@ test_caps12(void)
     caps12(NULL, &hc, D3D12DDICAPS_TYPE_D3D12_OPTIONS, &opt, sizeof(opt));
     CHECK(opt.ConservativeRasterizationTier == D3D12DDI_CONSERVATIVE_RASTERIZATION_TIER_2,
           "d3d12 tier 2 without the label: %u", (UINT)opt.ConservativeRasterizationTier);
-
 }
 
 /* ---------- a device which splits a typeless family ---------- */

@@ -483,8 +483,7 @@ static HRESULT APIENTRY tritonCreateDevice(D3D10DDI_HADAPTER hAdapter,
      * own, which a device whose host does not ask for it never has: every
      * WDDM 2 table begins as the 2.0 one. */
     triton_wa_init(&p->wa.cfg,
-                   tritonAdapterInfoWaKeys(&pAdapter->Info, TRITON_D3DCAPS_API_D3D11,
-                                           npt_device_workaround_flags(p->km.pNptDevice)));
+                   triton_npt_wa_flags(npt_device_workaround_flags(p->km.pNptDevice)));
     p->wa.waTirCoverage =
         triton_wa_enabled(&p->wa.cfg, TRITON_WA_ID_TIR_FIXED_COVERAGE_PS);
     triton_wa_patch_device_funcs(&p->wa.cfg, pArgs->pWDDM2_0DeviceFuncs);

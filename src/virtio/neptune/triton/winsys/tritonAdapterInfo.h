@@ -55,17 +55,9 @@ BOOL tritonAdapterInfoOffersD3D12(const struct triton_adapter_info *info);
  * workaround that patches shaders to get the same result. */
 BOOL tritonAdapterInfoD3D11Tir(const struct triton_adapter_info *info);
 
-/* The workarounds the driver applies for an API (TRITON_D3DCAPS_API_*) of
- * the host, in Triton's keys (TRITON_WA_*): the host's protocol bits for
- * it, npt_flags (a device's ring word or the list's entry), and what a
- * Neptune host needs beyond them, which no host reports (the capability
- * labels its back ends are offered with). */
-UINT32 tritonAdapterInfoWaKeys(const struct triton_adapter_info *info, UINT api,
-                               UINT32 npt_flags);
-
-/* tritonAdapterInfoWaKeys of the host's protocol bits for the API as its
- * list publishes them: what the adapter answers its capabilities with
- * before there is a device. */
+/* Returns the workarounds that the host asks for, as TRITON_WA_* flags.  api is
+ * one of TRITON_D3DCAPS_API_*.  The adapter uses this to report capabilities
+ * before a device exists.  A device reads the same flags from its ring. */
 UINT32 tritonAdapterInfoWaFlags(const struct triton_adapter_info *info, UINT api);
 
 /* Reads one uint32_t entry from the host's list of D3D capabilities.  Returns

@@ -104,40 +104,19 @@ tritonAdapterInfoU32(const struct triton_adapter_info *info, UINT api,
 }
 
 UINT32
-tritonAdapterInfoWaKeys(const struct triton_adapter_info *info, UINT api,
-                        UINT32 npt_flags)
-{
-    UINT32 flags = triton_npt_wa_flags(npt_flags);
-    if (api == TRITON_D3DCAPS_API_D3D11) {
-        /* The back ends behind a Neptune host map a typeless family's
-         * members to formats of their own, whose multisample answers can
-         * split the family (Metal has no multisampled integer target). */
-        flags |= TRITON_WA_LIFT_MSAA_FAMILY;
-    } else if (api == TRITON_D3DCAPS_API_D3D12) {
-        /* Its D3D12 back ends are offered at 12_1 (the snapshot,
-         * tritonHostCaps12FromList), which needs conservative rasterization
-         * tier 1, which Metal does not have. */
-        flags |= TRITON_WA_CONSERVATIVE_RASTER_TIER1_LABEL;
-    }
-    return flags;
-}
-
-UINT32
 tritonAdapterInfoWaFlags(const struct triton_adapter_info *info, UINT api)
 {
     UINT32 npt = 0;
     tritonAdapterInfoU32(info, api, TRITON_D3DCAPS_WORKAROUND_FLAGS, &npt);
-    return tritonAdapterInfoWaKeys(info, api, npt);
+    return triton_npt_wa_flags(npt);
 }
 
 BOOL
 tritonAdapterInfoD3D11Tir(const struct triton_adapter_info *info)
 {
-    UINT32 npt = 0;
-    tritonAdapterInfoU32(info, TRITON_D3DCAPS_API_D3D11,
-                         TRITON_D3DCAPS_WORKAROUND_FLAGS, &npt);
     return (info->caps_flags & TRITON_HOSTCAP_D3D11_TIR) ||
-           (triton_npt_wa_flags(npt) & TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR);
+           (tritonAdapterInfoWaFlags(info, TRITON_D3DCAPS_API_D3D11) &
+            TRITON_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR);
 }
 
 BOOL

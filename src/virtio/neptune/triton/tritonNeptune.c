@@ -69,7 +69,13 @@ triton_npt_wa_flags(uint32_t npt_flags)
       { NPT_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS,
         TRITON_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS },
       { NPT_WA_STREAM_OUTPUT_GAPS, TRITON_WA_STREAM_OUTPUT_GAPS },
+      { NPT_WA_LIFT_MSAA_FAMILY, TRITON_WA_LIFT_MSAA_FAMILY },
+      { NPT_WA_CONSERVATIVE_RASTER_TIER1_LABEL,
+        TRITON_WA_CONSERVATIVE_RASTER_TIER1_LABEL },
    };
+   /* Every workaround is the host's to ask for. */
+   _Static_assert(sizeof(map) / sizeof(map[0]) == TRITON_WA_ID_COUNT,
+                  "a workaround without a protocol bit");
    uint32_t flags = 0;
    for (unsigned i = 0; i < sizeof(map) / sizeof(map[0]); i++)
       if (npt_flags & map[i].npt)

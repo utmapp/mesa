@@ -347,8 +347,7 @@ triton12CreateDevice(D3D12DDI_HADAPTER hAdapter,
      * the adapter answered GetCaps from (the host has one per back-end
      * library). */
     triton_wa_init(&p->core.Wa,
-                   tritonAdapterInfoWaKeys(&pAdapter->Info, TRITON_D3DCAPS_API_D3D12,
-                                           npt_device_workaround_flags(p->km.pNptDevice)));
+                   triton_npt_wa_flags(npt_device_workaround_flags(p->km.pNptDevice)));
     p->core.phRTTableCmdList = pAdapter->hRTTableCmdList;
 
     /* Host tiled-resource support, which picks the reserved-resource
