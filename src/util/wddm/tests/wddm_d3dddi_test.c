@@ -277,6 +277,37 @@ test_hooks(struct wddm_device *dev)
    wddm_device_set_d3dddi_hooks(dev, &none);
 }
 
+/* submissions without hardware queues */
+static D3DDDICB_SUBMITCOMMAND last_submit;
+
+static HRESULT APIENTRY
+fake_submit_command(HANDLE device, const D3DDDICB_SUBMITCOMMAND *submit)
+{
+   (void)device;
+   last_submit = *submit;
+   return S_OK;
+}
+
+static void
+test_submit_command(struct wddm_device *dev)
+{
+   const struct wddm_exec_context_virtual ctx = { .d3d = 0xb0 };
+   const uint32_t priv = 0xb1;
+   const uint32_t primaries[2] = { 0xb2, 0xb3 };
+   CHECK(wddm_submit_command(dev, &ctx, 0, sizeof(priv), &priv, sizeof(priv),
+                             2, primaries) == STATUS_SUCCESS);
+   CHECK(last_submit.BroadcastContextCount == 1);
+   CHECK(last_submit.BroadcastContext[0] == (HANDLE)(uintptr_t)0xb0);
+   CHECK(last_submit.CommandLength == sizeof(priv));
+   CHECK(last_submit.pPrivateDriverData == &priv);
+   CHECK(last_submit.NumPrimaries == 2);
+   CHECK(last_submit.WrittenPrimaries[1] == 0xb3);
+   uint32_t many[D3DDDI_MAX_WRITTEN_PRIMARIES + 1] = { 0 };
+   CHECK(wddm_submit_command(dev, &ctx, 0, sizeof(priv), &priv, sizeof(priv),
+                             D3DDDI_MAX_WRITTEN_PRIMARIES + 1, many) ==
+         STATUS_INVALID_PARAMETER);
+}
+
 int
 main(void)
 {
@@ -291,6 +322,7 @@ main(void)
    cb.pfnAcquireResourceCb = fake_sync_token;
    cb.pfnReleaseResourceCb = fake_sync_token;
    cb.pfnAllocateCb = fake_allocate;
+   cb.pfnSubmitCommandCb = fake_submit_command;
 
    VkD3DDDICallbacksMESA callbacks = {
       .sType = VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA,
@@ -311,6 +343,7 @@ main(void)
    test_context(dev);
    test_sync_token(dev, &cb);
    test_hooks(dev);
+   test_submit_command(dev);
 
    wddm_close_device(dev);
    if (failures)
