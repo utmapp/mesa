@@ -518,11 +518,15 @@ wddm_destroy_context_virtual(const struct wddm_device *device,
 uint32_t
 wddm_create_hw_queue(const struct wddm_device *device,
                      const struct wddm_exec_context_virtual *ctx,
+                     bool disable_gpu_timeout,
                      struct wddm_hw_queue *hw_queue)
 {
    if (device->d3dddi) {
       D3DDDICB_CREATEHWQUEUE create = {
          .hHwContext = (HANDLE) ctx->d3d,
+         .Flags = {
+            .DisableGpuTimeout = disable_gpu_timeout,
+         },
       };
       NTSTATUS status = hr_to_nt(
          device->d3dddi->pKTCallbacks->pfnCreateHwQueueCb(
@@ -537,6 +541,9 @@ wddm_create_hw_queue(const struct wddm_device *device,
    } else {
       D3DKMT_CREATEHWQUEUE create = {
          .hHwContext = ctx->kmt,
+         .Flags = {
+            .DisableGpuTimeout = disable_gpu_timeout,
+         },
       };
       NTSTATUS status = device->d3dkmt.cb.create_hw_queue(&create);
       if (!NT_SUCCESS(status))

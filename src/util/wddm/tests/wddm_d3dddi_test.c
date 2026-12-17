@@ -69,6 +69,32 @@ test_hresults(struct wddm_device *dev)
    next_hr = S_OK;
 }
 
+/* hardware queues */
+static D3DDDICB_CREATEHWQUEUE last_hw_queue;
+
+static HRESULT APIENTRY
+fake_create_hw_queue(HANDLE device, D3DDDICB_CREATEHWQUEUE *create)
+{
+   last_device = device;
+   last_hw_queue = *create;
+   create->hHwQueue = (HANDLE)(uintptr_t)0x40;
+   create->hHwQueueProgressFence = 0x41;
+   return S_OK;
+}
+
+static void
+test_hw_queue(struct wddm_device *dev)
+{
+   const struct wddm_exec_context_virtual ctx = { .d3d = 0x30 };
+   struct wddm_hw_queue queue;
+   CHECK(wddm_create_hw_queue(dev, &ctx, true, &queue) == STATUS_SUCCESS);
+   CHECK(last_hw_queue.hHwContext == (HANDLE)(uintptr_t)0x30);
+   CHECK(last_hw_queue.Flags.DisableGpuTimeout == 1);
+   CHECK(queue.d3d == 0x40 && queue.progress_fence.handle == 0x41);
+   CHECK(wddm_create_hw_queue(dev, &ctx, false, &queue) == STATUS_SUCCESS);
+   CHECK(last_hw_queue.Flags.DisableGpuTimeout == 0);
+}
+
 int
 main(void)
 {
@@ -77,6 +103,7 @@ main(void)
    memset(&adapter_cb, 0, sizeof(adapter_cb));
    memset(&cb, 0, sizeof(cb));
    cb.pfnEscapeCb = fake_escape;
+   cb.pfnCreateHwQueueCb = fake_create_hw_queue;
 
    VkD3DDDICallbacksMESA callbacks = {
       .sType = VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA,
@@ -91,6 +118,8 @@ main(void)
       return 1;
 
    test_hresults(dev);
+   test_hw_queue(dev);
+   CHECK(last_device == (HANDLE)(uintptr_t)0x20);
 
    wddm_close_device(dev);
    if (failures)

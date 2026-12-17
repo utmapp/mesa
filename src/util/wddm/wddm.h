@@ -125,8 +125,14 @@ uint32_t wddm_create_context_virtual(const struct wddm_device *device,
 uint32_t wddm_destroy_context_virtual(const struct wddm_device *device,
                                       struct wddm_exec_context_virtual *ctx);
 
+/* disable_gpu_timeout: the scheduler declares a node hung when it has
+ * pending submissions and none completes for two seconds; a queue whose
+ * submissions may take longer is made without that timeout, and while only
+ * such queues are pending the scheduler asks the kernel driver whether the
+ * engine is responsive instead (D3DDDI_CREATEHWQUEUEFLAGS). */
 uint32_t wddm_create_hw_queue(const struct wddm_device *device,
                               const struct wddm_exec_context_virtual *ctx,
+                              bool disable_gpu_timeout,
                               struct wddm_hw_queue *hw_queue);
 
 uint32_t wddm_destroy_hw_queue(const struct wddm_device *device,
