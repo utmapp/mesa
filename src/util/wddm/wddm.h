@@ -214,6 +214,20 @@ uint32_t wddm_acquire_keyed_mutex(const struct wddm_device *device,
 uint32_t wddm_release_keyed_mutex(const struct wddm_device *device,
                                   struct wddm_bo *bo, uint64_t key);
 
+/* Pass the runtime's shared resource token to up to
+ * WDDM_SYNC_TOKEN_MAX_CONTEXTS contexts. Acquisition queues waits for earlier
+ * writes on other devices. Release publishes the progress those devices must
+ * wait for. Return STATUS_NOT_SUPPORTED without the D3DDDI callbacks. */
+#define WDDM_SYNC_TOKEN_MAX_CONTEXTS 4
+
+uint32_t wddm_acquire_sync_token(const struct wddm_device *device,
+                                 uintptr_t token, uint32_t num_contexts,
+                                 const struct wddm_exec_context_virtual *ctxs);
+
+uint32_t wddm_release_sync_token(const struct wddm_device *device,
+                                 uintptr_t token, uint32_t num_contexts,
+                                 const struct wddm_exec_context_virtual *ctxs);
+
 uint32_t wddm_submit_command_to_hw_queue(const struct wddm_device *device,
                                          const struct wddm_hw_queue *hw_queue,
                                          uint64_t progress_fence_value,
