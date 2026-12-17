@@ -121,6 +121,55 @@ tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format)
     return SUCCEEDED(hr) && s1 != 0;
 }
 
+/* Whether the host can make a render target of Format, by its own
+ * D3D11_FORMAT_SUPPORT bits; a query which failed in the transport lets
+ * the create through, as tritonFormatCreatable does. */
+BOOL
+tritonFormatRenderable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format)
+{
+    if ((UINT)Format >= 256u)
+        return TRUE;
+    UINT s1 = 0;
+    const HRESULT hr = tritonHostFormatSupport(pD, Format, &s1);
+    if (!tritonHostAnswered(hr))
+        return TRUE;
+    return SUCCEEDED(hr) && (s1 & D3D11_FORMAT_SUPPORT_RENDER_TARGET);
+}
+
+/* Whether Format is a typeless parent, which can be the format of a
+ * resource but of no render target view. */
+BOOL
+tritonFormatTypeless(DXGI_FORMAT Format)
+{
+    switch (Format) {
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+    case DXGI_FORMAT_R32G32B32_TYPELESS:
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+    case DXGI_FORMAT_R32G32_TYPELESS:
+    case DXGI_FORMAT_R32G8X24_TYPELESS:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_R16G16_TYPELESS:
+    case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_R24G8_TYPELESS:
+    case DXGI_FORMAT_R8G8_TYPELESS:
+    case DXGI_FORMAT_R16_TYPELESS:
+    case DXGI_FORMAT_R8_TYPELESS:
+    case DXGI_FORMAT_BC1_TYPELESS:
+    case DXGI_FORMAT_BC2_TYPELESS:
+    case DXGI_FORMAT_BC3_TYPELESS:
+    case DXGI_FORMAT_BC4_TYPELESS:
+    case DXGI_FORMAT_BC5_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+    case DXGI_FORMAT_BC6H_TYPELESS:
+    case DXGI_FORMAT_BC7_TYPELESS:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
 /* Every DXGI typeless format family: the typeless parent together with all
  * its typed view formats (depth, colour, integer, sRGB).  MSAA is a
  * resource-allocation property shared by the whole family, but each host

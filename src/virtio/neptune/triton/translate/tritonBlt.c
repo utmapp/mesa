@@ -123,7 +123,9 @@ BOOL
 triton_blt_reencodes(const TRITON_DEVICE_CORE *pD, const TRITON_RESOURCE_CORE *dst,
                      const TRITON_RESOURCE_CORE *src, UINT flags)
 {
-   return (flags & TRITON_BLT_DST_MUTABLE) &&
+   return ((flags & TRITON_BLT_DST_MUTABLE) ||
+           (!(dst->BindFlags & D3D10_DDI_BIND_RENDER_TARGET) &&
+            !(flags & TRITON_BLT_DST_SHARED_FORMAT))) &&
           tritonBltEncodeFormat(
              tritonBltHostFormat(pD, src, flags & TRITON_BLT_SRC_SHARED_FORMAT),
              tritonBltHostFormat(pD, dst, flags & TRITON_BLT_DST_SHARED_FORMAT)) !=
@@ -200,37 +202,82 @@ triton_blt_stretch(TRITON_DEVICE_CORE *pD,
 
    const DXGI_FORMAT dstHost =
       tritonBltHostFormat(pD, dst, flags & TRITON_BLT_DST_SHARED_FORMAT);
-   /* An sRGB view of a UNORM texture needs the mutable-format storage the
+   const DXGI_FORMAT srcHost =
+      tritonBltHostFormat(pD, src, flags & TRITON_BLT_SRC_SHARED_FORMAT);
+   /* The destination is viewed as a render target where its description
+    * says it is one, or it is presentable, whose host storage always is.
+    * Otherwise, or where that view fails on a destination not described
+    * as one, the blit is drawn into a render target of the rect's size and
+    * copied into the destination.  A copy keeps the bits, so that target
+    * takes the format the draw writes through, the destination's or its
+    * sRGB twin, of the same family, and needs no mutable-format storage;
+    * an sRGB view of the destination itself needs the mutable storage the
     * shared and presentable textures are created with. */
-   const DXGI_FORMAT encodeFmt = (flags & TRITON_BLT_DST_MUTABLE)
-      ? tritonBltEncodeFormat(
-           tritonBltHostFormat(pD, src, flags & TRITON_BLT_SRC_SHARED_FORMAT), dstHost)
-      : DXGI_FORMAT_UNKNOWN;
-   if (DstSubresource == 0 && encodeFmt == DXGI_FORMAT_UNKNOWN) {
-      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
-                                                NULL, &rtv);
-   } else {
-      D3D11_RENDER_TARGET_VIEW_DESC rdc;
-      memset(&rdc, 0, sizeof(rdc));
-      rdc.Format = encodeFmt != DXGI_FORMAT_UNKNOWN ? encodeFmt : dstHost;
-      if (dst->ArraySize > 1) {
-         rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-         rdc.Texture2DArray.MipSlice        = dstMip;
-         rdc.Texture2DArray.FirstArraySlice = dstSlice;
-         rdc.Texture2DArray.ArraySize       = 1;
+   const BOOL describedRt = (dst->BindFlags & D3D10_DDI_BIND_RENDER_TARGET) != 0;
+   BOOL viaCopy = !describedRt && !(flags & TRITON_BLT_DST_SHARED_FORMAT);
+   DXGI_FORMAT encodeFmt = DXGI_FORMAT_UNKNOWN;
+   ID3D11Texture2D *tmp = NULL;
+   hr = E_FAIL;
+   if (!viaCopy) {
+      encodeFmt = (flags & TRITON_BLT_DST_MUTABLE)
+         ? tritonBltEncodeFormat(srcHost, dstHost)
+         : DXGI_FORMAT_UNKNOWN;
+      if (DstSubresource == 0 && encodeFmt == DXGI_FORMAT_UNKNOWN) {
+         hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
+                                                   NULL, &rtv);
       } else {
-         rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-         rdc.Texture2D.MipSlice = dstMip;
+         D3D11_RENDER_TARGET_VIEW_DESC rdc;
+         memset(&rdc, 0, sizeof(rdc));
+         rdc.Format = encodeFmt != DXGI_FORMAT_UNKNOWN ? encodeFmt : dstHost;
+         if (dst->ArraySize > 1) {
+            rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+            rdc.Texture2DArray.MipSlice        = dstMip;
+            rdc.Texture2DArray.FirstArraySlice = dstSlice;
+            rdc.Texture2DArray.ArraySize       = 1;
+         } else {
+            rdc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            rdc.Texture2D.MipSlice = dstMip;
+         }
+         hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
+                                                   &rdc, &rtv);
       }
-      hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, dst->pResource,
-                                                &rdc, &rtv);
+      viaCopy = (FAILED(hr) || !rtv) && !describedRt;
+   }
+   if (viaCopy) {
+      encodeFmt = tritonBltEncodeFormat(srcHost, dstHost);
+      D3D11_TEXTURE2D_DESC td;
+      memset(&td, 0, sizeof(td));
+      td.Width            = DstRight - DstLeft;
+      td.Height           = DstBottom - DstTop;
+      td.MipLevels        = 1;
+      td.ArraySize        = 1;
+      td.Format           = encodeFmt != DXGI_FORMAT_UNKNOWN ? encodeFmt : dstHost;
+      td.SampleDesc.Count = 1;
+      td.Usage            = D3D11_USAGE_DEFAULT;
+      td.BindFlags        = D3D11_BIND_RENDER_TARGET;
+      /* A copy into a multisampled destination takes a multisampled
+       * source; a typeless format has no view to draw through but a typed
+       * one, which the destination does not name; and a format the host
+       * cannot render to (block-compressed, say) is not asked for: a
+       * refused create is not free. */
+      hr = dst->SampleDesc.Count > 1 || !td.Width || !td.Height ||
+           tritonFormatTypeless(td.Format) ||
+           !tritonFormatRenderable(pD, td.Format)
+         ? E_INVALIDARG
+         : ID3D11Device5_CreateTexture2D(pD->pDev, &td, NULL, &tmp);
+      if (SUCCEEDED(hr))
+         hr = ID3D11Device5_CreateRenderTargetView(pD->pDev, (ID3D11Resource *)tmp,
+                                                   NULL, &rtv);
    }
    if (FAILED(hr) || !rtv) {
       static LONG rvN;
       LONG n = InterlockedIncrement(&rvN);
       if (n == 1 || (n & 255) == 0)
-         TR_LOG("blit: CreateRenderTargetView failed 0x%08lx #%ld (fmt=%d bind=0x%x)",
-                hr, n, (int)dst->Format, dst->BindFlags);
+         TR_LOG("blit: CreateRenderTargetView%s failed 0x%08lx #%ld (fmt=%d bind=0x%x)",
+                viaCopy ? " of a render target to copy from" : "", hr, n,
+                (int)dst->Format, dst->BindFlags);
+      if (tmp)
+         ID3D11Texture2D_Release(tmp);
       ID3D11ShaderResourceView_Release(srv);
       return FAILED(hr) ? hr : E_FAIL;
    }
@@ -269,6 +316,8 @@ triton_blt_stretch(TRITON_DEVICE_CORE *pD,
    tritonContextLock(pD);
    if (!tritonBlitEnsureLocked(pD)) {
       tritonContextUnlock(pD);
+      if (tmp)
+         ID3D11Texture2D_Release(tmp);
       ID3D11ShaderResourceView_Release(srv);
       ID3D11RenderTargetView_Release(rtv);
       return E_FAIL;
@@ -282,8 +331,8 @@ triton_blt_stretch(TRITON_DEVICE_CORE *pD,
    ID3D11DeviceContext4_RSSetState(c, NULL);
    {
       D3D11_VIEWPORT vp;
-      vp.TopLeftX = (FLOAT)DstLeft;
-      vp.TopLeftY = (FLOAT)DstTop;
+      vp.TopLeftX = tmp ? 0.0f : (FLOAT)DstLeft;
+      vp.TopLeftY = tmp ? 0.0f : (FLOAT)DstTop;
       vp.Width    = (FLOAT)(DstRight - DstLeft);
       vp.Height   = (FLOAT)(DstBottom - DstTop);
       vp.MinDepth = 0.0f;
@@ -310,8 +359,14 @@ triton_blt_stretch(TRITON_DEVICE_CORE *pD,
       ID3D11DeviceContext4_PSSetShaderResources(c, 0, 1, &nullSrv);
       ID3D11DeviceContext4_OMSetRenderTargets(c, 1, &nullRtv, NULL);
    }
+   if (tmp)
+      ID3D11DeviceContext4_CopySubresourceRegion(c, dst->pResource, DstSubresource,
+                                                 DstLeft, DstTop, 0,
+                                                 (ID3D11Resource *)tmp, 0, NULL);
    tritonContextUnlock(pD);
 
+   if (tmp)
+      ID3D11Texture2D_Release(tmp);
    ID3D11ShaderResourceView_Release(srv);
    ID3D11RenderTargetView_Release(rtv);
 

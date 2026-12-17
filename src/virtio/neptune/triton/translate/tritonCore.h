@@ -493,8 +493,11 @@ void tritonFreeInitData(D3D11_SUBRESOURCE_DATA *pData);
  * all, by its CheckFormatSupport (tritonFormat.c).  An implementation which
  * creates asynchronously (a Neptune host) reports a create's failure to no
  * one, so one it cannot make has to be refused before it is asked; any
- * other would refuse the create itself the same way. */
+ * other would refuse the create itself the same way.  And whether it can
+ * make a render target of one, the same way. */
 BOOL tritonFormatCreatable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format);
+BOOL tritonFormatRenderable(TRITON_DEVICE_CORE *pD, DXGI_FORMAT Format);
+BOOL tritonFormatTypeless(DXGI_FORMAT Format);
 
 /* A capability of the adapter which is the back end's to answer
  * (tritonCaps.c): what its snapshot `hc` says, with the workarounds of

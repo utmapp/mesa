@@ -187,7 +187,8 @@ if with_tests
   # (gen/check_symbols.py SEAMS): an object of either which needed more of
   # the driver would not link.  It also asks them what a winsys would: the
   # caps with and without the Neptune hosts' workaround keys, a family's
-  # multisample answers, a create's description and an open's fields.
+  # multisample answers, a create's description and an open's fields, a
+  # blit to a destination which is no render target.
   test(
     'triton-stub-winsys',
     executable(

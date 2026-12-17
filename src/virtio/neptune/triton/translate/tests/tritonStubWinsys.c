@@ -18,6 +18,7 @@
  *   parent the device refuses;
  * - the description of a create (tritonTranslateResourceDesc) and the
  *   fields of an open (tritonResourceCoreInitOpened);
+ * - a blit to a destination which is no render target (triton_blt_stretch);
  * - the context lock around the presented resources the device remembers
  *   (tritonMarkWritten, tritonForgetWritten), with a winsys's lock and
  *   with none (pfnContextLock NULL);
@@ -26,6 +27,7 @@
 
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "tritonCore12.h"
@@ -395,6 +397,300 @@ test_resource_open(void)
     CHECK(r.pResource == NULL && r.pViewList == NULL, "open leaves the object to the winsys");
 }
 
+/* ---------- a blit to a destination which is no render target ---------- */
+
+/* Objects of the fake device: what they are of, for the calls that name
+ * them. */
+struct fake_obj {
+    const IUnknownVtbl *lpVtbl;
+    const void *of;               /* the resource a view is of */
+    D3D11_TEXTURE2D_DESC desc;    /* a texture's */
+};
+
+static HRESULT STDMETHODCALLTYPE
+fake_QueryInterface(IUnknown *This, REFIID riid, void **ppv)
+{
+    (void)This; (void)riid;
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static int live_objs;
+
+static ULONG STDMETHODCALLTYPE fake_AddRef(IUnknown *This) { (void)This; return 2; }
+
+/* Counted, not freed: the test reads a texture's description after the
+ * blit has let it go. */
+static ULONG STDMETHODCALLTYPE
+fake_Release(IUnknown *This)
+{
+    (void)This;
+    live_objs--;
+    return 0;
+}
+
+static const IUnknownVtbl k_fake_unknown = { fake_QueryInterface, fake_AddRef, fake_Release };
+
+static struct fake_obj *
+fake_new(const void *of)
+{
+    struct fake_obj *o = calloc(1, sizeof(*o));
+    o->lpVtbl = &k_fake_unknown;
+    o->of = of;
+    live_objs++;
+    return o;
+}
+
+/* What the blit asked of the device and its context. */
+static struct {
+    struct fake_obj *texture;     /* the last CreateTexture2D's */
+    const void *rtv_of;
+    D3D11_VIEWPORT vp;
+    int draws;
+    int copies;
+    ID3D11Resource *copy_dst, *copy_src;
+    UINT copy_sub, copy_x, copy_y;
+} blt;
+
+static HRESULT STDMETHODCALLTYPE
+fake_CreateShaderResourceView(ID3D11Device5 *This, ID3D11Resource *res,
+                              const D3D11_SHADER_RESOURCE_VIEW_DESC *desc,
+                              ID3D11ShaderResourceView **out)
+{
+    (void)This; (void)desc;
+    *out = (ID3D11ShaderResourceView *)fake_new(res);
+    return S_OK;
+}
+
+/* A render target view only of a resource made to be one: the fake
+ * textures are, the test's destination is not. */
+static HRESULT STDMETHODCALLTYPE
+fake_CreateRenderTargetView(ID3D11Device5 *This, ID3D11Resource *res,
+                            const D3D11_RENDER_TARGET_VIEW_DESC *desc,
+                            ID3D11RenderTargetView **out)
+{
+    (void)This; (void)desc;
+    *out = NULL;
+    if (!blt.texture || res != (ID3D11Resource *)blt.texture ||
+        !(blt.texture->desc.BindFlags & D3D11_BIND_RENDER_TARGET))
+        return E_INVALIDARG;
+    blt.rtv_of = res;
+    *out = (ID3D11RenderTargetView *)fake_new(res);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE
+fake_CreateTexture2D(ID3D11Device5 *This, const D3D11_TEXTURE2D_DESC *desc,
+                     const D3D11_SUBRESOURCE_DATA *init, ID3D11Texture2D **out)
+{
+    (void)This; (void)init;
+    blt.texture = fake_new(NULL);
+    blt.texture->desc = *desc;
+    *out = (ID3D11Texture2D *)blt.texture;
+    return S_OK;
+}
+
+static void STDMETHODCALLTYPE
+fake_RSSetViewports(ID3D11DeviceContext4 *This, UINT n, const D3D11_VIEWPORT *vp)
+{
+    (void)This;
+    if (n)
+        blt.vp = vp[0];
+}
+
+static void STDMETHODCALLTYPE
+fake_Draw(ID3D11DeviceContext4 *This, UINT count, UINT start)
+{
+    (void)This; (void)count; (void)start;
+    blt.draws++;
+}
+
+static void STDMETHODCALLTYPE
+fake_CopySubresourceRegion(ID3D11DeviceContext4 *This, ID3D11Resource *dst, UINT sub,
+                           UINT x, UINT y, UINT z, ID3D11Resource *src, UINT srcSub,
+                           const D3D11_BOX *box)
+{
+    (void)This; (void)z; (void)srcSub; (void)box;
+    blt.copies++;
+    blt.copy_dst = dst;
+    blt.copy_src = src;
+    blt.copy_sub = sub;
+    blt.copy_x = x;
+    blt.copy_y = y;
+}
+
+/* The state calls the blit makes and the runtime's replay of the app's. */
+static void STDMETHODCALLTYPE ctx_nop_ul(ID3D11DeviceContext4 *c, ID3D11Resource *r, UINT s,
+                                         const D3D11_BOX *b, const void *d, UINT p, UINT dp)
+{ (void)c; (void)r; (void)s; (void)b; (void)d; (void)p; (void)dp; }
+static void STDMETHODCALLTYPE ctx_nop_om(ID3D11DeviceContext4 *c, UINT n,
+                                         ID3D11RenderTargetView *const *v, ID3D11DepthStencilView *d)
+{ (void)c; (void)n; (void)v; (void)d; }
+static void STDMETHODCALLTYPE ctx_nop_blend(ID3D11DeviceContext4 *c, ID3D11BlendState *b,
+                                            const FLOAT f[4], UINT m)
+{ (void)c; (void)b; (void)f; (void)m; }
+static void STDMETHODCALLTYPE ctx_nop_ds(ID3D11DeviceContext4 *c, ID3D11DepthStencilState *s, UINT r)
+{ (void)c; (void)s; (void)r; }
+static void STDMETHODCALLTYPE ctx_nop_rs(ID3D11DeviceContext4 *c, ID3D11RasterizerState *s)
+{ (void)c; (void)s; }
+static void STDMETHODCALLTYPE ctx_nop_il(ID3D11DeviceContext4 *c, ID3D11InputLayout *l)
+{ (void)c; (void)l; }
+static void STDMETHODCALLTYPE ctx_nop_topo(ID3D11DeviceContext4 *c, D3D11_PRIMITIVE_TOPOLOGY t)
+{ (void)c; (void)t; }
+#define CTX_NOP_SHADER(T)                                                     \
+    static void STDMETHODCALLTYPE ctx_nop_##T(ID3D11DeviceContext4 *c, ID3D11##T *s, \
+                                             ID3D11ClassInstance *const *ci, UINT n) \
+    { (void)c; (void)s; (void)ci; (void)n; }
+CTX_NOP_SHADER(VertexShader)
+CTX_NOP_SHADER(PixelShader)
+CTX_NOP_SHADER(GeometryShader)
+CTX_NOP_SHADER(HullShader)
+CTX_NOP_SHADER(DomainShader)
+static void STDMETHODCALLTYPE ctx_nop_srv(ID3D11DeviceContext4 *c, UINT a, UINT n,
+                                          ID3D11ShaderResourceView *const *v)
+{ (void)c; (void)a; (void)n; (void)v; }
+static void STDMETHODCALLTYPE ctx_nop_smp(ID3D11DeviceContext4 *c, UINT a, UINT n,
+                                          ID3D11SamplerState *const *v)
+{ (void)c; (void)a; (void)n; (void)v; }
+static void STDMETHODCALLTYPE ctx_nop_cb(ID3D11DeviceContext4 *c, UINT a, UINT n,
+                                         ID3D11Buffer *const *v)
+{ (void)c; (void)a; (void)n; (void)v; }
+static void APIENTRY rt_state(D3D10DDI_HRTCORELAYER h) { (void)h; }
+static void APIENTRY rt_state_range(D3D10DDI_HRTCORELAYER h, UINT a, UINT n)
+{ (void)h; (void)a; (void)n; }
+
+/* The blit device's formats: every one renders but the block-compressed. */
+static HRESULT STDMETHODCALLTYPE
+fake_blt_format_support(ID3D11Device5 *This, DXGI_FORMAT f, UINT *pSupport)
+{
+    (void)This;
+    *pSupport = D3D11_FORMAT_SUPPORT_TEXTURE2D |
+                (f >= DXGI_FORMAT_BC1_TYPELESS && f <= DXGI_FORMAT_BC1_UNORM_SRGB
+                    ? 0 : D3D11_FORMAT_SUPPORT_RENDER_TARGET);
+    return S_OK;
+}
+
+static HRESULT
+blt_into(DXGI_FORMAT dstFormat, DXGI_FORMAT srcFormat, UINT flags,
+         DXGI_FORMAT *tmpFormat)
+{
+    static ID3D11Device5Vtbl dv;
+    static ID3D11DeviceContext4Vtbl cv;
+    static ID3D11Device5 dev = { &dv };
+    static ID3D11DeviceContext4 ctx = { &cv };
+    static D3D11DDI_CORELAYER_DEVICECALLBACKS cb;
+    dv.CreateShaderResourceView = fake_CreateShaderResourceView;
+    dv.CreateRenderTargetView = fake_CreateRenderTargetView;
+    dv.CreateTexture2D = fake_CreateTexture2D;
+    dv.CheckFormatSupport = fake_blt_format_support;
+    cv.UpdateSubresource = ctx_nop_ul;
+    cv.OMSetRenderTargets = ctx_nop_om;
+    cv.OMSetBlendState = ctx_nop_blend;
+    cv.OMSetDepthStencilState = ctx_nop_ds;
+    cv.RSSetState = ctx_nop_rs;
+    cv.RSSetViewports = fake_RSSetViewports;
+    cv.IASetInputLayout = ctx_nop_il;
+    cv.IASetPrimitiveTopology = ctx_nop_topo;
+    cv.VSSetShader = ctx_nop_VertexShader;
+    cv.PSSetShader = ctx_nop_PixelShader;
+    cv.GSSetShader = ctx_nop_GeometryShader;
+    cv.HSSetShader = ctx_nop_HullShader;
+    cv.DSSetShader = ctx_nop_DomainShader;
+    cv.PSSetShaderResources = ctx_nop_srv;
+    cv.PSSetSamplers = ctx_nop_smp;
+    cv.PSSetConstantBuffers = ctx_nop_cb;
+    cv.Draw = fake_Draw;
+    cv.CopySubresourceRegion = fake_CopySubresourceRegion;
+    cb.pfnStateOmRenderTargetsCb = (PFND3D10DDI_STATE_OM_RENDERTARGETS_CB)rt_state;
+    cb.pfnStateOmBlendStateCb = (PFND3D10DDI_STATE_OM_BLENDSTATE_CB)rt_state;
+    cb.pfnStateOmDepthStateCb = (PFND3D10DDI_STATE_OM_DEPTHSTATE_CB)rt_state;
+    cb.pfnStateRsRastStateCb = (PFND3D10DDI_STATE_RS_RASTSTATE_CB)rt_state;
+    cb.pfnStateRsViewportsCb = (PFND3D10DDI_STATE_RS_VIEWPORTS_CB)rt_state;
+    cb.pfnStateIaInputLayoutCb = (PFND3D10DDI_STATE_IA_INPUTLAYOUT_CB)rt_state;
+    cb.pfnStateIaPrimitiveTopologyCb = (PFND3D10DDI_STATE_IA_PRIMITIVE_TOPOLOGY_CB)rt_state;
+    cb.pfnStateVsShaderCb = (PFND3D10DDI_STATE_VS_SHADER_CB)rt_state;
+    cb.pfnStatePsShaderCb = (PFND3D10DDI_STATE_PS_SHADER_CB)rt_state;
+    cb.pfnStateGsShaderCb = (PFND3D10DDI_STATE_GS_SHADER_CB)rt_state;
+    cb.pfnStateHsShaderCb = (PFND3D11DDI_STATE_HS_SHADER_CB)rt_state;
+    cb.pfnStateDsShaderCb = (PFND3D11DDI_STATE_DS_SHADER_CB)rt_state;
+    cb.pfnStatePsSrvCb = (PFND3D10DDI_STATE_PS_SRV_CB)rt_state_range;
+    cb.pfnStatePsSamplerCb = (PFND3D10DDI_STATE_PS_SAMPLER_CB)rt_state_range;
+    cb.pfnStatePsConstBufCb = (PFND3D10DDI_STATE_PS_CONSTBUF_CB)rt_state_range;
+
+    /* The rig, made already: nothing to create of it. */
+    static int rig;
+    static TRITON_DEVICE_CORE d;
+    d.pDev = &dev;
+    d.pCtx = &ctx;
+    d.pUMCallbacks = &cb;
+    d.pBlitVS = (ID3D11VertexShader *)&rig;
+    d.pBlitPS = (ID3D11PixelShader *)&rig;
+    d.pBlitSampler = (ID3D11SamplerState *)&rig;
+    d.pBlitCB = (ID3D11Buffer *)&rig;
+
+    static int dstObj, srcObj;
+    TRITON_RESOURCE_CORE dst, src;
+    memset(&dst, 0, sizeof(dst));
+    memset(&src, 0, sizeof(src));
+    dst.Format = dstFormat;
+    dst.Width = 64;
+    dst.Height = 64;
+    dst.MipLevels = dst.ArraySize = dst.SampleDesc.Count = 1;
+    dst.BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE;
+    dst.pResource = (ID3D11Resource *)&dstObj;
+    src = dst;
+    src.Format = srcFormat;
+    src.pResource = (ID3D11Resource *)&srcObj;
+    src.BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE;
+
+    memset(&blt, 0, sizeof(blt));
+    const RECT dstRect = { 8, 8, 40, 24 }, srcRect = { 0, 0, 64, 64 };
+    HRESULT hr = triton_blt_stretch(&d, &dst, 0, &dstRect, &src, 0, &srcRect, 0, flags);
+    *tmpFormat = blt.texture ? blt.texture->desc.Format : DXGI_FORMAT_UNKNOWN;
+    if (SUCCEEDED(hr)) {
+        CHECK(blt.texture && blt.texture->desc.Width == 32 && blt.texture->desc.Height == 16 &&
+              blt.texture->desc.BindFlags == D3D11_BIND_RENDER_TARGET &&
+              blt.texture->desc.SampleDesc.Count == 1, "blt: a render target the rect's size");
+        CHECK(blt.rtv_of == (const void *)blt.texture, "blt: drawn into it");
+        CHECK(blt.draws == 1 && blt.vp.TopLeftX == 0.0f && blt.vp.TopLeftY == 0.0f &&
+              blt.vp.Width == 32.0f && blt.vp.Height == 16.0f, "blt: its viewport");
+        CHECK(blt.copies == 1 && blt.copy_dst == dst.pResource &&
+              blt.copy_src == (ID3D11Resource *)blt.texture && blt.copy_sub == 0 &&
+              blt.copy_x == 8 && blt.copy_y == 8, "blt: copied to the rect");
+    }
+    CHECK(live_objs == 0, "blt: %d objects left", live_objs);
+    return hr;
+}
+
+static void
+test_blt_to_no_render_target(void)
+{
+    DXGI_FORMAT f;
+    HRESULT hr = blt_into(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0, &f);
+    CHECK(SUCCEEDED(hr), "blt to a destination which is no render target: 0x%08lx", hr);
+    CHECK(f == DXGI_FORMAT_R8G8B8A8_UNORM, "blt: in its format (%d)", (int)f);
+    /* sRGB content to a UNORM destination keeps its bytes: written through
+     * the destination's sRGB twin, which the copy keeps. */
+    hr = blt_into(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0, &f);
+    CHECK(SUCCEEDED(hr) && f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+          "blt of sRGB content: 0x%08lx format %d", hr, (int)f);
+    /* A presentable destination is viewed itself first; where that view
+     * fails, it is drawn through a render target as well. */
+    hr = blt_into(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+                  TRITON_BLT_DST_SHARED_FORMAT, &f);
+    CHECK(SUCCEEDED(hr) && f == DXGI_FORMAT_R8G8B8A8_UNORM,
+          "blt to a presentable destination whose view fails: 0x%08lx", hr);
+    /* Nor is a typeless one, which no render target view can take, though
+     * the device renders to its family. */
+    hr = blt_into(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, 0, &f);
+    CHECK(hr == E_INVALIDARG && f == DXGI_FORMAT_UNKNOWN,
+          "blt to a typeless destination: 0x%08lx, texture %d", hr, (int)f);
+    /* A format the device cannot render to is not asked for. */
+    hr = blt_into(DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0, &f);
+    CHECK(hr == E_INVALIDARG && f == DXGI_FORMAT_UNKNOWN,
+          "blt to a block-compressed destination: 0x%08lx, texture %d", hr, (int)f);
+}
+
 /* ---------- counters ---------- */
 
 static HRESULT last_error;
@@ -488,6 +784,7 @@ main(void)
     test_refused_parent();
     test_resource_desc();
     test_resource_open();
+    test_blt_to_no_render_target();
     test_context_lock();
     test_check_counter();
     printf("triton-stub-winsys: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
