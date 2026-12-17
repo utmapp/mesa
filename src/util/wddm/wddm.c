@@ -1189,7 +1189,7 @@ wddm_map_gpu_va(const struct wddm_device *device,
 uint32_t
 wddm_make_resident(const struct wddm_device *device,
                    const struct wddm_paging_queue *queue,
-                   const struct wddm_bo *bo,
+                   const struct wddm_bo *bo, bool must_succeed,
                    uint64_t *paging_fence_value)
 {
    D3DKMT_HANDLE alloc = bo->allocation;
@@ -1199,7 +1199,8 @@ wddm_make_resident(const struct wddm_device *device,
       .AllocationList = &alloc,
       .PriorityList = NULL,
       .Flags = {
-          .MustSucceed = 1,
+          .CantTrimFurther = 1,
+          .MustSucceed = must_succeed,
       },
    };
 

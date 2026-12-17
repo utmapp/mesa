@@ -172,7 +172,7 @@ virtgpu_allocate_blob(struct virtgpu *gpu,
       return status;
 
    uint64_t paging_fence_value = 0;
-   status = wddm_make_resident(gpu->wddm, &gpu->paging, out_bo,
+   status = wddm_make_resident(gpu->wddm, &gpu->paging, out_bo, true,
                                &paging_fence_value);
    if (status == STATUS_PENDING) {
       status = wddm_wait_syncs_from_cpu(gpu->wddm, 1,
@@ -598,7 +598,7 @@ virtgpu_bo_create_from_handle(struct vn_renderer *renderer,
       goto fail;
 
    uint64_t paging_fence_value = 0;
-   status = wddm_make_resident(gpu->wddm, &gpu->paging, &wbo,
+   status = wddm_make_resident(gpu->wddm, &gpu->paging, &wbo, true,
                                &paging_fence_value);
    if (status == STATUS_PENDING) {
       status = wddm_wait_syncs_from_cpu(gpu->wddm, 1,

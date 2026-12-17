@@ -95,6 +95,35 @@ test_hw_queue(struct wddm_device *dev)
    CHECK(last_hw_queue.Flags.DisableGpuTimeout == 0);
 }
 
+/* residency */
+static D3DDDI_MAKERESIDENT last_resident;
+
+static HRESULT APIENTRY
+fake_make_resident(HANDLE device, D3DDDI_MAKERESIDENT *make_resident)
+{
+   (void)device;
+   last_resident = *make_resident;
+   make_resident->PagingFenceValue = 7;
+   return E_PENDING;
+}
+
+static void
+test_make_resident(struct wddm_device *dev)
+{
+   const struct wddm_paging_queue queue = { .handle = 0x50 };
+   const struct wddm_bo bo = { .allocation = 0x51 };
+   uint64_t value = 0;
+   CHECK(wddm_make_resident(dev, &queue, &bo, false, &value) ==
+         STATUS_PENDING);
+   CHECK(value == 7);
+   CHECK(last_resident.hPagingQueue == 0x50);
+   CHECK(last_resident.Flags.MustSucceed == 0);
+   CHECK(last_resident.Flags.CantTrimFurther == 1);
+   CHECK(wddm_make_resident(dev, &queue, &bo, true, &value) == STATUS_PENDING);
+   CHECK(last_resident.Flags.MustSucceed == 1);
+   CHECK(last_resident.Flags.CantTrimFurther == 1);
+}
+
 int
 main(void)
 {
@@ -104,6 +133,7 @@ main(void)
    memset(&cb, 0, sizeof(cb));
    cb.pfnEscapeCb = fake_escape;
    cb.pfnCreateHwQueueCb = fake_create_hw_queue;
+   cb.pfnMakeResidentCb = fake_make_resident;
 
    VkD3DDDICallbacksMESA callbacks = {
       .sType = VK_STRUCTURE_TYPE_D3DDDI_CALLBACKS_MESA,
@@ -120,6 +150,7 @@ main(void)
    test_hresults(dev);
    test_hw_queue(dev);
    CHECK(last_device == (HANDLE)(uintptr_t)0x20);
+   test_make_resident(dev);
 
    wddm_close_device(dev);
    if (failures)
