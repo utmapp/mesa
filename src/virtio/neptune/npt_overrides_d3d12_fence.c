@@ -28,6 +28,7 @@
 #include "npt_ring.h"
 #include "neptune-protocol/npt_protocol_transport.h"
 
+#include "neptune-protocol/npt_protocol_client_id3d12commandqueue.h"
 #include "neptune-protocol/npt_protocol_client_id3d12device.h"
 #include "neptune-protocol/npt_protocol_client_id3d12fence.h"
 #include "neptune-protocol/npt_protocol_defs.h"
@@ -37,19 +38,19 @@ static const GUID *const fence12_tiers[] = {
    &NPT_IID_ID3D12Fence, &NPT_IID_ID3D12Fence1, NULL,
 };
 
+enum {
+   FENCE12_IDLE,
+   FENCE12_SUBMITTING,
+   FENCE12_UNORDERED,
+};
+
 /* Slot layout shared with D3D11 (npt_d3d11_fence_feedback_slot). */
 struct npt_d3d12_fence_aux {
    struct npt_d3d11_feedback_aux base;
-   /* Highest value ever requested through Fence::Signal or
-    * CommandQueue::Signal; used to detect a rewind (D3D12 permits
-    * Signal to a lower value). */
-   _Atomic uint64_t signal_high;
-   /* Sticky once any Signal decreases below signal_high.  The feedback
-    * slot is a non-monotonic snapshot, so after a rewind it can read
-    * stale-high; a latching wait decision (SetEventOnCompletion) off
-    * that snapshot would fire early.  Rewound fences bypass the
-    * snapshot fast paths and use the host-authoritative arm / sync. */
-   _Atomic bool rewound;
+   /* Only the thread that claimed IDLE touches the last submission. */
+   _Atomic unsigned state;
+   uint64_t source;
+   uint64_t last_value;
 };
 
 static void npt_d3d12_fence_aux_destroy(void *aux_raw);
@@ -63,35 +64,14 @@ npt_d3d12_fence_aux_init(struct npt_com_base *com,
    aux->base.fb_shmem = NULL;
    aux->base.fb_offset = 0;
    aux->base.registered = false;
-   atomic_store_explicit(&aux->signal_high, 0, memory_order_relaxed);
-   atomic_store_explicit(&aux->rewound, false, memory_order_relaxed);
+   atomic_init(&aux->state, FENCE12_IDLE);
+   aux->source = 0;
    com->aux_destroy = npt_d3d12_fence_aux_destroy;
    /* Slot alloc + REGISTER happen post-Create (aux_init has no
     * InitialValue).  A fence opened from a shared handle stays
     * unregistered and takes the sync GetCompletedValue: another device
     * can signal it out of the guest's sight. */
    (void)dev; (void)host_id;
-}
-
-/* Record a requested Signal value and flag the fence non-monotonic on
- * any decrease.  Cross-TU: the queue's Signal override reaches the
- * fence aux through npt_d3d12_fence_note_signal below. */
-static void
-fence12_note_signal(struct npt_d3d12_fence_aux *aux, UINT64 value)
-{
-   if (!aux)
-      return;
-   uint64_t hi = atomic_load_explicit(&aux->signal_high, memory_order_relaxed);
-   for (;;) {
-      if (value < hi) {
-         atomic_store_explicit(&aux->rewound, true, memory_order_release);
-         return;
-      }
-      if (atomic_compare_exchange_weak_explicit(
-             &aux->signal_high, &hi, value, memory_order_relaxed,
-             memory_order_relaxed))
-         return;
-   }
 }
 
 static void
@@ -119,8 +99,7 @@ npt_d3d12_fence_finalize_create(struct npt_device *dev, void *wrapper,
    if (!aux || aux->base.registered)
       return;
 
-   atomic_store_explicit(&aux->signal_high, initial_value,
-                         memory_order_relaxed);
+   aux->last_value = initial_value;
 
    uint32_t fb_offset = 0;
    struct npt_renderer_shmem *shmem =
@@ -158,7 +137,8 @@ fence12_aux(void *self)
 static struct npt_d3d11_fence_feedback_slot *
 fence12_slot(struct npt_d3d12_fence_aux *aux)
 {
-   if (!aux || !aux->base.fb_shmem)
+   if (!aux || !aux->base.fb_shmem || !aux->base.registered ||
+       atomic_load_explicit(&aux->state, memory_order_acquire) != FENCE12_IDLE)
       return NULL;
    return (struct npt_d3d11_fence_feedback_slot *)
       ((uint8_t *)aux->base.fb_shmem->mmap_ptr + aux->base.fb_offset);
@@ -169,14 +149,8 @@ fence12_GetCompletedValue_override(void *self)
 {
    struct npt_d3d12_fence_aux *aux = fence12_aux(self);
    struct npt_d3d11_fence_feedback_slot *slot = fence12_slot(aux);
-   if (!slot || !aux->base.registered ||
-       atomic_load_explicit(&aux->rewound, memory_order_acquire)) {
-      /* Env opt-out, pool OOM, a fence not made by CreateFence, or a
-       * rewound fence
-       * whose snapshot can read stale-high -- take the authoritative
-       * sync read. */
+   if (!slot)
       return npt_id3d12fence_default_GetCompletedValue(self);
-   }
    /* Acquire pairs with the host's release store.  Monotonic fence:
     * the snapshot is a valid lower bound, matching the API contract. */
    return atomic_load_explicit(&slot->completed_value,
@@ -186,16 +160,7 @@ fence12_GetCompletedValue_override(void *self)
 static bool
 fence12_reached(void *self, uint64_t value)
 {
-   struct npt_d3d12_fence_aux *aux = fence12_aux(self);
-   struct npt_d3d11_fence_feedback_slot *slot = fence12_slot(aux);
-   if (slot && aux->base.registered &&
-       !atomic_load_explicit(&aux->rewound, memory_order_acquire)) {
-      return atomic_load_explicit(&slot->completed_value,
-                                  memory_order_acquire) >= value;
-   }
-   /* Rewound fence (snapshot can read stale-high) or no slot: take the
-    * authoritative sync read. */
-   return npt_id3d12fence_default_GetCompletedValue(self) >= value;
+   return fence12_GetCompletedValue_override(self) >= value;
 }
 
 static bool
@@ -233,19 +198,11 @@ fence12_SetEventOnCompletion_override(void *self, UINT64 Value, HANDLE hEvent)
       return NPT_S_OK;
    }
 
-   /* Fast path: the host publishes completed values to the feedback
-    * slot; if the fence already reached Value, signal the event right
-    * here and skip the wire arm entirely, which pacing waits hit
-    * often.  A stale-low slot only means we
-    * fall through to the normal arm -- conservative.  Skipped for a
-    * rewound fence: its snapshot can read stale-high, which would latch
-    * the event early with no way to un-signal. */
+   /* Only an ordered snapshot can safely latch the event without a host arm. */
    struct npt_d3d12_fence_aux *aux = fence12_aux(self);
    struct npt_d3d11_fence_feedback_slot *slot = fence12_slot(aux);
-   if (slot && aux->base.registered &&
-       !atomic_load_explicit(&aux->rewound, memory_order_acquire) &&
-       atomic_load_explicit(&slot->completed_value,
-                            memory_order_acquire) >= Value) {
+   if (slot && atomic_load_explicit(&slot->completed_value,
+                                    memory_order_acquire) >= Value) {
       SetEvent(hEvent);
       return NPT_S_OK;
    }
@@ -266,21 +223,52 @@ fence12_SetEventOnCompletion_override(void *self, UINT64 Value, HANDLE hEvent)
    return NPT_S_OK;
 }
 
+static HRESULT
+fence12_signal(void *queue, ID3D12Fence *fence, UINT64 value)
+{
+   struct npt_d3d12_fence_aux *aux = fence12_aux(fence);
+   unsigned state = FENCE12_IDLE;
+   const bool owner = aux && aux->base.registered &&
+      atomic_compare_exchange_strong_explicit(&aux->state, &state,
+                                              FENCE12_SUBMITTING,
+                                              memory_order_acq_rel,
+                                              memory_order_relaxed);
+   /* Overlapping calls can reach the ring in either order. Never wait
+    * for the other submitter or let it re-enable the slot. */
+   if (!owner && state == FENCE12_SUBMITTING)
+      atomic_store_explicit(&aux->state, FENCE12_UNORDERED, memory_order_release);
+
+   HRESULT hr = queue ? npt_id3d12commandqueue_default_Signal(queue, fence, value)
+                      : npt_id3d12fence_default_Signal(fence, value);
+   if (owner) {
+      /* Only one producer guarantees completion in submission order.
+       * The fence's own id denotes a CPU signal. */
+      unsigned next = FENCE12_IDLE;
+      if (NPT_SUCCEEDED(hr)) {
+         const uint64_t source = npt_com_self_id(queue ? queue : fence);
+         if ((aux->source && aux->source != source) || value < aux->last_value)
+            next = FENCE12_UNORDERED;
+         aux->source = source;
+         aux->last_value = value;
+      }
+      state = FENCE12_SUBMITTING;
+      atomic_compare_exchange_strong_explicit(&aux->state, &state, next,
+                                              memory_order_release,
+                                              memory_order_relaxed);
+   }
+   return hr;
+}
+
 static HRESULT NPT_STDMETHODCALLTYPE
 fence12_Signal_override(void *self, UINT64 Value)
 {
-   fence12_note_signal(fence12_aux(self), Value);
-   return npt_id3d12fence_default_Signal(self, Value);
+   return fence12_signal(NULL, self, Value);
 }
 
-/* Cross-TU (npt_overrides_d3d12_queue.c): a CommandQueue::Signal
- * requests a fence value too, and can rewind it. */
-void npt_d3d12_fence_note_signal(void *fence_wrapper, UINT64 value);
-
-void
-npt_d3d12_fence_note_signal(void *fence_wrapper, UINT64 value)
+static HRESULT NPT_STDMETHODCALLTYPE
+queue12_Signal_override(void *self, ID3D12Fence *pFence, UINT64 Value)
 {
-   fence12_note_signal(fence12_aux(fence_wrapper), value);
+   return fence12_signal(self, pFence, Value);
 }
 
 static HRESULT NPT_STDMETHODCALLTYPE
@@ -330,6 +318,7 @@ npt_overrides_d3d12_fence_init(void)
    NPT_REGISTER_OVERRIDE(id3d12fence, GetCompletedValue,
                                      fence12_GetCompletedValue_override);
    NPT_REGISTER_OVERRIDE(id3d12fence, Signal, fence12_Signal_override);
+   NPT_REGISTER_OVERRIDE(id3d12commandqueue, Signal, queue12_Signal_override);
    NPT_REGISTER_OVERRIDE(id3d12device, CreateFence,
                                           dev12_CreateFence_override);
    npt_com_register_family(fence12_tiers,

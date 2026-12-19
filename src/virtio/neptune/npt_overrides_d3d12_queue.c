@@ -32,11 +32,6 @@
  * ahead of the ExecuteCommandLists submitted below. */
 void npt_d3d12_sync_maps_flush(struct npt_ring *queue_ring);
 
-/* npt_overrides_d3d12_fence.c: record a queued Signal value so a rewind
- * (Signal below the fence's high-water mark) disables the snapshot
- * fast paths. */
-void npt_d3d12_fence_note_signal(void *fence_wrapper, UINT64 value);
-
 static void NPT_STDMETHODCALLTYPE
 queue12_ExecuteCommandLists_override(void *self, UINT NumCommandLists,
                                      ID3D12CommandList **ppCommandLists)
@@ -65,19 +60,9 @@ queue12_ExecuteCommandLists_override(void *self, UINT NumCommandLists,
                                    submit.seqno);
 }
 
-static HRESULT NPT_STDMETHODCALLTYPE
-queue12_Signal_override(void *self, ID3D12Fence *pFence, UINT64 Value)
-{
-   if (pFence)
-      npt_d3d12_fence_note_signal(pFence, Value);
-   return npt_id3d12commandqueue_default_Signal(self, pFence, Value);
-}
-
 void
 npt_overrides_d3d12_queue_init(void)
 {
    NPT_REGISTER_OVERRIDE(id3d12commandqueue, ExecuteCommandLists,
                          queue12_ExecuteCommandLists_override);
-   NPT_REGISTER_OVERRIDE(id3d12commandqueue, Signal,
-                         queue12_Signal_override);
 }
