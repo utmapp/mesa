@@ -30,7 +30,7 @@ static tss_t npt_tls_key;
 /* 0=uninit, 1=initing, 2=done, 3=failed-stay-off */
 static _Atomic int npt_tls_init_state;
 
-static void
+static void NPT_TSS_DTOR
 npt_tls_free(void *data)
 {
    struct npt_tls *tls = data;

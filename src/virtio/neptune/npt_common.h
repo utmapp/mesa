@@ -48,9 +48,10 @@ static inline int cnd_wait(cnd_t *c, mtx_t *m) {
 /* FLS rather than TLS so the destructor fires on thread exit, matching
  * C11 tss_create(dtor). */
 typedef DWORD tss_t;
-typedef void (*tss_dtor_t)(void *);
+#define NPT_TSS_DTOR CALLBACK
+typedef PFLS_CALLBACK_FUNCTION tss_dtor_t;
 static inline int tss_create(tss_t *key, tss_dtor_t dtor) {
-   *key = FlsAlloc((PFLS_CALLBACK_FUNCTION)dtor);
+   *key = FlsAlloc(dtor);
    return (*key == FLS_OUT_OF_INDEXES) ? thrd_error : thrd_success;
 }
 static inline void *tss_get(tss_t key) { return FlsGetValue(key); }
@@ -110,6 +111,7 @@ static inline void npt_relax_sleep_us(unsigned us) {
 }
 #else
 #include "c11/threads.h"
+#define NPT_TSS_DTOR
 #include "util/macros.h"
 #include "util/os_misc.h"
 #include "util/u_math.h"

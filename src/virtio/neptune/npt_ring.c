@@ -326,7 +326,7 @@ npt_ring_submit_locked(struct npt_ring *ring, const void *data,
 
 /* Thread exit: publish what the thread still holds and hand the stage
  * over for adoption -- or free it, when the ring went first. */
-static void
+static void NPT_TSS_DTOR
 npt_ring_stage_thread_exit(void *data)
 {
    struct npt_ring_stage *stage = data;
