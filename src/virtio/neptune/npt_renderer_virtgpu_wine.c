@@ -262,7 +262,6 @@ npt_vgw_create_host_blob(struct npt_renderer *r,
    uint32_t bo_handle, res_handle;
    if (unixlib_virtgpu_create_blob(gpu->drm_fd,
                                    VIRTGPU_BLOB_MEM_HOST3D,
-                                   VIRTGPU_BLOB_FLAG_USE_MAPPABLE |
                                    VIRTGPU_BLOB_FLAG_USE_SHAREABLE,
                                    size, blob_id,
                                    &bo_handle, &res_handle)) {
