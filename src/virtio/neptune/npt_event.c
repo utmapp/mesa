@@ -206,6 +206,16 @@ close_fd(int fd)
 }
 #endif
 
+static void
+event_pending_free(struct event_pending *p)
+{
+#if defined(__WINE__)
+   CloseHandle(p->handle);
+#endif
+   close_fd(p->sync_fd);
+   free(p);
+}
+
 #if defined(_WIN32) || defined(__WINE__)
 /* See npt_event.h.  Deliberately never closed: a late-firing arm from a
  * previous wait must SetEvent a handle we still own -- CloseHandle
@@ -358,12 +368,11 @@ static void *event_waiter_thread(void *arg)
                     p->pop_us - p->push_us, done_us - p->pop_us,
                     p->pop_depth, p->handle);
       }
-      close_fd(p->sync_fd);
       atomic_fetch_sub(&st->app_arms[p->ring_idx - st->ring_base], 1);
       /* Single-use proxy: release after completion (the host firing
        * necessarily preceded the KMD signal we just consumed). */
       npt_dispatch_event_release_ring(npt_device_method_ring(dev), p->token);
-      free(p);
+      event_pending_free(p);
    }
 #if defined(_WIN32)
    return 0;
@@ -446,8 +455,7 @@ npt_event_fini(struct npt_device *dev)
    while (st->pending_head) {
       struct event_pending *p = st->pending_head;
       st->pending_head = p->next;
-      close_fd(p->sync_fd);
-      free(p);
+      event_pending_free(p);
    }
    st->pending_tail  = NULL;
    st->pending_count = 0;
@@ -496,6 +504,23 @@ npt_event_arm(struct npt_device *dev, void *hEvent)
     * after the KMD-signalled completion, which the host firing
     * necessarily precedes. */
    uint64_t token = npt_com_allocate_next_id();
+   if (!token)
+      return 0;
+
+   struct event_pending *p = calloc(1, sizeof(*p));
+   if (!p)
+      return 0;
+#if defined(__WINE__)
+   /* A timed-out caller may close and reuse its handle before the waiter signals it. */
+   if (!DuplicateHandle(GetCurrentProcess(), hEvent, GetCurrentProcess(),
+                        &p->handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+      free(p);
+      return 0;
+   }
+#else
+   p->handle = hEvent;
+#endif
+
    npt_dispatch_event_register_ring(npt_device_method_ring(dev), token);
 
    const uint32_t ring_idx = event_pick_ring(st);
@@ -507,32 +532,18 @@ npt_event_arm(struct npt_device *dev, void *hEvent)
    mtx_lock(&st->arm_mutex);
    bool arm_ok = npt_dispatch_event_arm_fence(npt_device_method_ring(dev),
                                               token, ring_idx);
-   if (!arm_ok) {
-      mtx_unlock(&st->arm_mutex);
-      return event_arm_abort(dev, st, ring_idx, token);
-   }
-   /* Hand the app's own event to the transport so the KMD can
-    * KeSetEvent it straight from the completion DPC; the waiter then
-    * only does token bookkeeping for that arm. */
-   bool direct_ok = false;
-   int sync_fd = npt_renderer_submit_present_fence_direct(dev->renderer,
-                                                          ring_idx, hEvent,
-                                                          &direct_ok);
+   p->sync_fd = arm_ok
+      ? npt_renderer_submit_present_fence_direct(dev->renderer, ring_idx,
+                                                  p->handle, &p->direct)
+      : -1;
    mtx_unlock(&st->arm_mutex);
 
-   if (sync_fd < 0)
-      return event_arm_abort(dev, st, ring_idx, token);
-
-   struct event_pending *p = calloc(1, sizeof(*p));
-   if (!p) {
-      close_fd(sync_fd);
+   if (p->sync_fd < 0) {
+      event_pending_free(p);
       return event_arm_abort(dev, st, ring_idx, token);
    }
-   p->sync_fd = sync_fd;
-   p->handle  = hEvent;
    p->token   = token;
    p->ring_idx = ring_idx;
-   p->direct  = direct_ok;
    if (npt_env.event_waiter_trace_ms)
       p->push_us = event_now_us();
 
