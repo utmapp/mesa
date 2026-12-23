@@ -356,6 +356,8 @@ typedef struct TRITON12_LIST
      * the submission which executes it; from Reset to the next Reset. */
     TRITON12_WRITTEN             Written[TRITON12_WRITTEN_MAX];
     UINT                         cWritten;
+    /* The runtime executes the list, then queues a kernel blt present. */
+    BOOL                         BltFollows;
 } TRITON12_LIST, *PTRITON12_LIST;
 
 /* tritonDescriptor12.c */

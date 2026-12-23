@@ -374,6 +374,10 @@ t12DestroyCommandQueue(D3D12DDI_HDEVICE hDevice, D3D12DDI_HCOMMANDQUEUE hQueue)
         ID3D12Fence_Release(q->km.pStartFence);
         q->km.pStartFence = NULL;
     }
+    if (q->km.OrderFence.handle) {
+        wddm_destroy_sync(p->km.Km.pWddm, &q->km.OrderFence);
+        q->km.OrderFence.handle = 0;
+    }
     if (q->core.pQueue) {
         ID3D12CommandQueue_Release(q->core.pQueue);
         q->core.pQueue = NULL;
@@ -390,7 +394,8 @@ static void
 t12BatchNotSubmitted(PTRITON12_QUEUE q)
 {
     PTRITON12_DEVICE p = q->core.pDev;
-    npt_log("d3d12: a batch of queue %llu was not submitted; the device is lost",
+    npt_log("d3d12: a batch of queue %llu was not submitted, or not ordered "
+            "with a present; the device is lost",
             (unsigned long long)q->km.Serial);
     npt_device_set_lost(p->km.pNptDevice);
     triton12ReportLost(p);
@@ -458,6 +463,82 @@ t12HwQueueSubmitCb(void *data, uint32_t ring_idx, const void *cmd, size_t size)
                                        &g->id));
 }
 
+/* Has the hardware queue finish what it was given before it goes on.
+ * Under SubmitLock.  FALSE when the kernel refused it: without the order a
+ * present shows an unfinished frame, so the caller loses the device, as for
+ * a batch that was not submitted. */
+static BOOL
+t12HwQueueOrder(PTRITON12_QUEUE q)
+{
+    struct wddm_device *wddm = q->core.pDev->km.Km.pWddm;
+    NTSTATUS status = 0;
+    if (!q->km.OrderFence.handle)
+        status = wddm_create_sync(wddm, 0, false, &q->km.OrderFence);
+    if (NT_SUCCESS(status)) {
+        const uint64_t value = ++q->km.OrderValue;
+        status = wddm_submit_signal_syncs_to_hw_queue(
+            wddm, &q->km.HwQueue.hw, 1, &q->km.OrderFence.handle, &value,
+            false, false);
+        if (NT_SUCCESS(status))
+            status = wddm_submit_wait_syncs_to_hw_queue(
+                wddm, &q->km.HwQueue.hw, 1, &q->km.OrderFence.handle, &value);
+    }
+    if (!NT_SUCCESS(status))
+        npt_log("d3d12: a blt present of queue %llu is not ordered (0x%08lx)",
+                (unsigned long long)q->km.Serial, (unsigned long)status);
+    return NT_SUCCESS(status);
+}
+
+/* Behind the last batch before a blt.  Under SubmitLock. */
+static BOOL
+t12HwQueueOrderBlt(PTRITON12_QUEUE q)
+{
+    const DWORD thread = GetCurrentThreadId();
+    UINT i = 0;
+    while (i < q->km.BltThreadCount && i < ARRAYSIZE(q->km.BltThreads) &&
+           q->km.BltThreads[i] != thread)
+        i++;
+    if (i == q->km.BltThreadCount) {
+        if (i < ARRAYSIZE(q->km.BltThreads))
+            q->km.BltThreads[i] = thread;
+        q->km.BltThreadCount++;
+    }
+    return t12HwQueueOrder(q);
+}
+
+/* Before a batch.  Under SubmitLock. */
+static BOOL
+t12HwQueueOrderAfterBlt(PTRITON12_QUEUE q)
+{
+    const UINT n = q->km.BltThreadCount;
+    if (!n)
+        return TRUE;
+    if (n <= ARRAYSIZE(q->km.BltThreads)) {
+        const DWORD thread = GetCurrentThreadId();
+        for (UINT i = 0; i < n; i++) {
+            if (q->km.BltThreads[i] == thread) {
+                q->km.BltThreads[i] = q->km.BltThreads[n - 1];
+                q->km.BltThreadCount--;
+                break;
+            }
+        }
+    }
+    return t12HwQueueOrder(q);
+}
+
+BOOL
+triton12QueueBltFollows(PTRITON12_QUEUE q, PTRITON12_LIST pList)
+{
+    if (pList) {
+        pList->BltFollows = TRUE;
+        return TRUE;
+    }
+    AcquireSRWLockExclusive(&q->km.SubmitLock);
+    const BOOL ok = t12HwQueueOrderBlt(q);
+    ReleaseSRWLockExclusive(&q->km.SubmitLock);
+    return ok;
+}
+
 /* Under SubmitLock.  *pDrain (optional): the drain value the batch ends
  * with, set only when the batch was submitted.  pPrimaries: the allocations of the surfaces the batch wrote which
  * the kernel can show. */
@@ -466,7 +547,10 @@ t12HwQueueSubmit(PTRITON12_QUEUE q, UINT64 startValue, UINT64 *pDrain,
                  const D3DKMT_HANDLE *pPrimaries, UINT cPrimaries)
 {
     UINT64 v = 0;
+    const BOOL ordered = t12HwQueueOrderAfterBlt(q);
     HRESULT hr = t12DrainSignal(q, &v);
+    if (!ordered)
+        hr = E_FAIL;
     struct t12_hwq_submit sub = { .q = q, .primaries = pPrimaries,
                                   .primary_count = cPrimaries };
     if (SUCCEEDED(hr) &&
@@ -583,8 +667,13 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
     ID3D12CommandList *lists[64];
     D3DKMT_HANDLE written[TRITON12_WRITTEN_MAX];
     UINT n = 0, total = 0, cWritten = 0;
+    BOOL blt = FALSE;
     for (UINT i = 0; i < Count; i++) {
         PTRITON12_LIST l = (PTRITON12_LIST)pCommandLists[i].pDrvPrivate;
+        if (l && l->BltFollows) {
+            l->BltFollows = FALSE;
+            blt = TRUE;
+        }
         if (l && l->pList) {
             lists[n++] = (ID3D12CommandList *)l->pList;
             t12NameWritten(l, written, &cWritten);
@@ -603,6 +692,8 @@ t12ExecuteCommandLists(D3D12DDI_HCOMMANDQUEUE hQueue, UINT Count,
     BOOL ok = TRUE;
     if (total)
         ok = t12HwQueueSubmit(q, start, NULL, written, cWritten);
+    if (blt)
+        ok &= t12HwQueueOrderBlt(q);
     ReleaseSRWLockExclusive(&q->km.SubmitLock);
     if (!ok)
         t12BatchNotSubmitted(q);

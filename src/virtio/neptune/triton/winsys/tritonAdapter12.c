@@ -161,6 +161,8 @@ triton12CalcPrivateDeviceSize(D3D12DDI_HADAPTER hAdapter,
 static const struct triton_required_callback kTriton12KTCallbacks[] = {
     KT(pfnEscapeCb),                                  /* base */
     KT(pfnDestroyContextCb),
+    KT(pfnDestroySynchronizationObjectCb),
+    KT(pfnCreateSynchronizationObject2Cb),            /* WDDM 1.1 */
     KT(pfnCreateContextVirtualCb),                    /* WDDM 2.0 */
     KT(pfnCreatePagingQueueCb),
     KT(pfnDestroyPagingQueueCb),
@@ -170,6 +172,8 @@ static const struct triton_required_callback kTriton12KTCallbacks[] = {
     KT(pfnCreateHwQueueCb),                           /* WDDM 2.2 */
     KT(pfnDestroyHwQueueCb),
     KT(pfnSubmitCommandToHwQueueCb),
+    KT(pfnSubmitWaitForSyncObjectsToHwQueueCb),
+    KT(pfnSubmitSignalSyncObjectsToHwQueueCb),
 };
 #undef KT
 

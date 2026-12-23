@@ -340,8 +340,8 @@ t12RecordCompanionFill(ID3D12GraphicsCommandList10 *list,
  * mechanism for this: the runtime executes that list only after
  * pfnPresent returns, which is after the arm -- the copy would land
  * outside the gate.  A blt present does use it (t12Present); its kernel
- * packet is ordered by the queue gate the list's ExecuteCommandLists
- * submits instead.
+ * packet is ordered behind the list's batch by the queue's order fence
+ * (triton12QueueBltFollows).
  *
  * The copy relies on implicit state promotion with no barriers: the source
  * sits in PRESENT (== COMMON), is promoted to COPY_SOURCE and decays back
@@ -585,19 +585,21 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
             pOut->AddedGpuWork = TRUE;
         } else if (q->core.pQueue) {
             /* A blt present's copy goes to the host queue directly, as a
-             * batch of the hardware queue, which is a submission with its
-             * own gate: the kernel present is queued behind that. */
+             * batch of the hardware queue, and the kernel present is
+             * ordered behind that (triton12QueueBltFollows). */
             t12PresentCompanionCopy(q, src, pOut);
         }
     }
+    if (blt &&
+        !triton12QueueBltFollows(q, l && l->pList && !l->AwaitingReset ? l : NULL))
+        t12PresentUngated(q, pOut, "blt");
 
     /* The runtime submits the kernel present on the queue's kernel context
      * (pOut->hContext) when this returns.
      *
-     * A blt present needs nothing more here: the frame's last writes sit in
-     * the open list the runtime executes between this DDI and the kernel
-     * present, and that ExecuteCommandLists submits a gate behind which
-     * the present is queued.
+     * A blt present is ordered above: the frame's last writes sit in the
+     * open list the runtime executes between this DDI and the kernel
+     * present.
      *
      * A flip present gets a gate of its own, so that the scheduler
      * holds the flip, and the frame-ready signal DWM acts on for a

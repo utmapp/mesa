@@ -261,6 +261,21 @@ typedef struct TRITON12_QUEUE_KM {
     UINT                         CopyAllocCount;
     ID3D12GraphicsCommandList10   *pCopyList;
     BOOL                         CopyRigDead; /* build failed; don't retry */
+    /* The host runs the blt of a kernel present on another ring than the
+     * queue's batches, so the scheduler has to order them: the hardware
+     * queue waits for everything before the blt, and for the blt before
+     * the next batch (t12HwQueueOrder).  Under SubmitLock.
+     *
+     * The runtime queues the kernel present on the thread that presents,
+     * in a separate call after the driver returned to it.  So only that
+     * thread's next batch is known to follow the blt.  Until every thread in
+     * BltThreads has submitted one, all batches are ordered: a thread that
+     * renders beside one that presents loses the overlap of its batches for
+     * that long. */
+    struct wddm_sync             OrderFence;
+    UINT64                       OrderValue;
+    DWORD                        BltThreads[8];
+    UINT                         BltThreadCount; /* more than fit: always order */
 } TRITON12_QUEUE_KM;
 
 typedef struct TRITON12_QUEUE {
@@ -311,6 +326,9 @@ triton12ReportLost(PTRITON12_DEVICE p)
     return TRUE;
 }
 void triton12SerialBatchesOn(PTRITON12_DEVICE p);
+/* A blt present follows: behind the batch which has pList, or, without a
+ * list, behind what the queue was given so far. */
+BOOL triton12QueueBltFollows(PTRITON12_QUEUE q, PTRITON12_LIST pList);
 UINT64 triton12HwQueueBatchBegin(PTRITON12_QUEUE q);
 void triton12SettleUngated(TRITON12_DEVICE_CORE *pCore);
 UINT64 triton12HwQueueBatchEnd(PTRITON12_QUEUE q, UINT64 start,
