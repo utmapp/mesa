@@ -167,13 +167,41 @@ vn_wsi_can_present_on_device(VkPhysicalDevice physicalDevice, int fd)
 #endif
 }
 
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+/* The D3D11 path of the common WSI allocates the swapchain images as textures
+ * of a D3D11 device and imports them.  A renderer can support external memory
+ * for export only: one on a host without dma-bufs emulates the export.
+ */
+static bool
+vn_wsi_can_import_d3d11_textures(struct vn_physical_device *physical_dev)
+{
+   const struct vk_device_extension_table *exts =
+      &physical_dev->base.vk.supported_extensions;
+   if (!exts->KHR_win32_keyed_mutex || !exts->KHR_external_memory_win32)
+      return false;
+
+   const VkPhysicalDeviceExternalBufferInfo info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+   };
+   VkExternalBufferProperties props = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES,
+   };
+   vn_GetPhysicalDeviceExternalBufferProperties(
+      vn_physical_device_to_handle(physical_dev), &info, &props);
+
+   return props.externalMemoryProperties.externalMemoryFeatures &
+          VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+}
+#endif
+
 VkResult
 vn_wsi_init(struct vn_physical_device *physical_dev)
 {
    const bool use_sw_device =
 #ifdef VK_USE_PLATFORM_WIN32_KHR
-      !physical_dev->base.vk.supported_extensions.KHR_win32_keyed_mutex ||
-      !physical_dev->base.vk.supported_extensions.KHR_external_memory_win32 ||
+      !vn_wsi_can_import_d3d11_textures(physical_dev) ||
 #else
       !physical_dev->base.vk.supported_extensions
           .EXT_external_memory_dma_buf ||
