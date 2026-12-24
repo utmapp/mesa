@@ -362,7 +362,11 @@ vn_image_init_memory_requirements(struct vn_image *img,
          &img->requirements[0].memory);
 
       /* AHB and D3D backed image require dedicated allocation */
-      if (img->deferred || img->base.vk.d3d_deferred_create_info) {
+      bool dedicated = img->deferred;
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+      dedicated |= img->base.vk.d3d_deferred_create_info != NULL;
+#endif
+      if (dedicated) {
          img->requirements[0].dedicated.prefersDedicatedAllocation = VK_TRUE;
          img->requirements[0].dedicated.requiresDedicatedAllocation = VK_TRUE;
       }

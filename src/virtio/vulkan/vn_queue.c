@@ -25,7 +25,9 @@ struct vn_queue_submission_pnext {
    /* intercepted structs */
    VkDeviceGroupSubmitInfo group;
    VkTimelineSemaphoreSubmitInfo timeline;
+#ifdef VK_USE_PLATFORM_WIN32_KHR
    VkWin32KeyedMutexAcquireReleaseInfoKHR keyed_mutex;
+#endif
    VkFrameBoundaryEXT frame_boundary;
 
    /* forwarded structs */
@@ -324,6 +326,7 @@ vn_get_signal_semaphore_counter(struct vn_queue_submission *submit,
    }
 }
 
+#ifdef VK_USE_PLATFORM_WIN32_KHR
 static const VkWin32KeyedMutexAcquireReleaseInfoKHR *
 vn_get_keyed_mutex(struct vn_queue_submission *submit)
 {
@@ -338,6 +341,17 @@ vn_get_keyed_mutex(struct vn_queue_submission *submit)
    default:
       UNREACHABLE("unexpected batch type");
    }
+}
+#endif
+
+static bool
+vn_has_keyed_mutex(struct vn_queue_submission *submit)
+{
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+   return vn_get_keyed_mutex(submit) != NULL;
+#else
+   return false;
+#endif
 }
 
 #if DETECT_OS_WINDOWS
@@ -377,7 +391,7 @@ vn_is_batch_empty(struct vn_queue_submission *submit)
    }
 
    return !vn_get_wait_semaphore_count(submit) && !vn_get_cmd_count(submit) &&
-          !vn_get_signal_semaphore_count(submit) && !vn_get_keyed_mutex(submit);
+          !vn_get_signal_semaphore_count(submit) && !vn_has_keyed_mutex(submit);
 }
 
 static void
@@ -521,10 +535,12 @@ vn_queue_submission_init_pnext(struct vn_queue_submission *submit)
 
          break;
       }
+#ifdef VK_USE_PLATFORM_WIN32_KHR
       case VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR:
          memcpy(&pnext->keyed_mutex, src, sizeof(pnext->keyed_mutex));
          /* handled by venus inside guest */
          break;
+#endif
       case VK_STRUCTURE_TYPE_FRAME_BOUNDARY_EXT:
          memcpy(&pnext->frame_boundary, src, sizeof(pnext->frame_boundary));
          /* handled by venus inside guest */
@@ -1463,9 +1479,12 @@ vn_queue_submit_2_to_1(struct vn_device *dev,
    VkProtectedSubmitInfo _protected;
    VkDeviceGroupSubmitInfo _group;
    VkTimelineSemaphoreSubmitInfo _timeline;
+#ifdef VK_USE_PLATFORM_WIN32_KHR
    VkWin32KeyedMutexAcquireReleaseInfoKHR _keyed_mutex;
+#endif
    VkFrameBoundaryEXT _frame_boundary;
 
+#ifdef VK_USE_PLATFORM_WIN32_KHR
    const VkWin32KeyedMutexAcquireReleaseInfoKHR *keyed_mutex =
       vk_find_struct_const(submit->pNext,
                            WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR);
@@ -1475,6 +1494,7 @@ vn_queue_submit_2_to_1(struct vn_device *dev,
       _keyed_mutex.pNext = pnext;
       pnext = &_keyed_mutex;
    }
+#endif
 
    const VkFrameBoundaryEXT *frame_boundary =
       vk_find_struct_const(submit->pNext, FRAME_BOUNDARY_EXT);

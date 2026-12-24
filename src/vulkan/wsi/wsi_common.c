@@ -2401,10 +2401,14 @@ wsi_queue_submit2_unordered(const struct wsi_device *wsi,
                             uint32_t fence_count,
                             const VkFence *fences)
 {
-   const VkWin32KeyedMutexAcquireReleaseInfoKHR *keyed_mutex_info =
-      vk_find_struct_const(info->pNext, WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR);
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+   const bool keyed_mutex =
+      vk_find_struct_const(info->pNext, WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR) != NULL;
+#else
+   const bool keyed_mutex = false;
+#endif
 
-   if (!wsi->disable_unordered_submits && keyed_mutex_info == NULL &&
+   if (!wsi->disable_unordered_submits && !keyed_mutex &&
        info->commandBufferInfoCount == 0 &&
        queue->base.device->copy_sync_payloads != NULL) {
       /* This helper is unordered so if there are no command buffers, we can
@@ -2810,6 +2814,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
 
       const void *pnext = NULL;
 
+#ifdef VK_USE_PLATFORM_WIN32_KHR
       VkWin32KeyedMutexAcquireReleaseInfoKHR keyed_mutex = {
          .sType = VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR,
          .releaseCount = release_count,
@@ -2819,6 +2824,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
 
       if (release_count > 0)
          pnext = &keyed_mutex;
+#endif
 
       const VkSubmitInfo2 submit_info = {
          .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
