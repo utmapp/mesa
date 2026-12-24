@@ -1012,12 +1012,14 @@ vn_AcquireNextImage2KHR(VkDevice device,
    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
       return vn_error(dev->instance, result);
 
+#ifdef VK_USE_PLATFORM_WIN32_KHR
    /* FIXME: we shouldn't need scrubbing semaphore/fence for HW WSI
     * because it'll be signalled by wsi_win32_acquire_next_image_d3d11,
     * but this might also be SW WSI...
     */
    if (!dev->physical_device->wsi_device.sw)
       return vn_result(dev->instance, result);
+#endif
 
    int sync_fd = -1;
    if (!dev->renderer->info.has_implicit_fencing) {
