@@ -26,6 +26,13 @@ triton_workaround_src = files(
   'workaround/triton_wa_caps.c',
 )
 
+triton_winsys_src = files(
+  'winsys/triton_adapter_info.c',
+  'winsys/triton_host_caps_list.c',
+  'winsys/triton_log.c',
+  'winsys/triton_km.c',
+)
+
 # The entry points which only convert their arguments and call the host API,
 # with the conversions and the unwrapping of handles they use.  The generator
 # reads the DDI from the kit's headers with clang, which this tree is compiled
@@ -84,4 +91,19 @@ libtriton_workaround = static_library(
   dependencies : [idep_mesautil, dep_dxbc_spv_bytecode],
   c_args : triton_layer_args,
   cpp_args : triton_layer_args,
+)
+
+triton_incs = [
+  npt_incs,
+  inc_winddk,
+  include_directories('include', 'translate', 'workaround', 'winsys'),
+  include_directories('..'),
+]
+
+libtriton_winsys = static_library(
+  'triton_winsys',
+  [triton_winsys_src, triton_gen_headers],
+  include_directories : triton_incs,
+  dependencies : [npt_deps, dep_dxbc_spv_bytecode],
+  c_args : npt_c_args + ['/guard:cf'],
 )
