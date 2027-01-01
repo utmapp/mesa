@@ -1,0 +1,62 @@
+/*
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+ *
+ * Queries and fences share a host-written feedback slot. Embed
+ * npt_d3d11_feedback_aux first so the slot management code can use either
+ * wrapper.
+ */
+
+#ifndef NPT_OVERRIDES_D3D11_FEEDBACK_H
+#define NPT_OVERRIDES_D3D11_FEEDBACK_H
+
+#include "npt_common.h"
+
+struct npt_com_base;
+struct npt_renderer_shmem;
+
+struct npt_d3d11_feedback_aux {
+   struct npt_com_base *com;
+
+   /* NULL shmem = registration skipped (env opt-out, pool OOM, or a
+    * wrapper not made by its Create); the
+    * type-specific path falls back to the sync wire round-trip. */
+   struct npt_renderer_shmem *fb_shmem;
+   uint32_t fb_offset;
+
+   /* Cleared on aux_destroy so UNREGISTER fires exactly once. */
+   bool registered;
+};
+
+struct npt_d3d11_query_aux {
+   /* Must be first so generic helpers can downcast. */
+   struct npt_d3d11_feedback_aux base;
+
+   /* Bytes for the host to memcpy each successful poll. */
+   uint32_t query_data_size;
+
+   /* A completed D3D11_QUERY_EVENT always returns TRUE. */
+   bool is_event;
+
+   /* Increment the End count before clearing the slot and submitting the
+    * command. */
+   _Atomic uint32_t local_version;
+
+   /* local_version for which a not-ready GetData without DONOTFLUSH has
+    * already sent the host its (reply-less) GetData, i.e. the flush the
+    * flag asks for.  One per End, however often the app polls. */
+   _Atomic uint32_t flushed_version;
+
+   /* An End was recorded on a deferred context: the host counts it each
+    * time the command list runs, which the guest's count cannot follow,
+    * so GetData asks the host from then on. */
+   _Atomic bool deferred_end;
+};
+
+/* Type-safe downcast from an ID3D11Asynchronous (or any tier in the
+ * query family: Query, Query1, Predicate, Counter) to its aux.
+ * Returns NULL if `async` is not a wrapper in the query family, which
+ * owns a query aux. */
+struct npt_d3d11_query_aux *npt_d3d11_query_aux_cast(void *async);
+
+#endif /* NPT_OVERRIDES_D3D11_FEEDBACK_H */
