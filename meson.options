@@ -221,6 +221,13 @@ option(
   description : 'List of options that apply to radv and radeonsi',
 )
 
+option(
+  'neptune',
+  type : 'boolean',
+  value : false,
+  description : 'Build the Neptune D3D11/D3D12 guest driver',
+)
+
 # Remove after 27.1 branchpoint
 option(
   'amdgpu-virtio',
