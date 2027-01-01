@@ -1,0 +1,812 @@
+/*
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "npt_device.h"
+#include "npt_com.h"
+#include "npt_dispatch.h"
+#include "npt_env.h"
+#include "npt_event.h"
+#include "npt_recorder.h"
+#include "npt_workaround.h"
+#include "npt_ring.h"
+
+#include <inttypes.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+#if defined(__WINE__)
+#include "nptunix/npt_unixlib.h"
+#endif
+
+/* A query feedback slot waiting for reuse (dev->feedback_free). */
+struct npt_feedback_free_slot {
+   struct list_head head;
+   struct npt_renderer_shmem *shmem;
+   uint32_t offset;
+   uint32_t slot_size;
+   uint32_t free_seqno;
+};
+
+static inline uint32_t
+npt_wrapper_cache_hash(uint64_t host_id)
+{
+   return (uint32_t)((host_id * 0x9E3779B97F4A7C15ull) >> 32) &
+          (NPT_WRAPPER_CACHE_BUCKETS - 1);
+}
+
+static void
+npt_wrapper_cache_init(struct npt_wrapper_cache *c)
+{
+   memset(c, 0, sizeof(*c));
+   mtx_init(&c->mutex, mtx_plain);
+}
+
+static void
+npt_wrapper_cache_fini(struct npt_wrapper_cache *c)
+{
+   /* The device-destroy drain should have emptied every chain; free
+    * defensively in case of a teardown race. */
+   for (uint32_t i = 0; i < NPT_WRAPPER_CACHE_BUCKETS; i++) {
+      struct npt_wrapper_cache_entry *e = c->buckets[i];
+      while (e) {
+         struct npt_wrapper_cache_entry *next = e->next;
+         free(e);
+         e = next;
+      }
+      c->buckets[i] = NULL;
+   }
+   c->count = 0;
+   mtx_destroy(&c->mutex);
+}
+
+/* A cached wrapper can have zero public references while a child or a pending
+ * Release still holds it. Acquire a private reference first, then add the
+ * public reference. On a zero-to-one transition that private reference
+ * becomes the wrapper's self-reference.
+ *
+ * Treat a zero or dying private count as a cache miss. The cache mutex
+ * prevents removal while checking the count. */
+static void *
+npt_wrapper_cache_try_acquire_locked(void *wrapper)
+{
+   struct npt_com_base *com = wrapper;
+   uint32_t pub = atomic_load(&com->base.pub_ref);
+   while (pub != 0) {
+      if (atomic_compare_exchange_weak(&com->base.pub_ref, &pub, pub + 1))
+         return com;
+   }
+   uint32_t priv = atomic_load(&com->base.priv_ref);
+   do {
+      if (priv == 0 || (priv & NPT_PRIV_REF_DYING))
+         return NULL;
+   } while (!atomic_compare_exchange_weak(&com->base.priv_ref, &priv,
+                                          priv + 1));
+   if (atomic_fetch_add(&com->base.pub_ref, 1) != 0) {
+      /* A concurrent 0->1 AddRef took the self hold, so this private
+       * hold is surplus.  That caller reached the wrapper through a
+       * child's hold on it, which keeps the count above zero here. */
+      atomic_fetch_sub(&com->base.priv_ref, 1);
+   }
+   return com;
+}
+
+void *
+npt_device_wrapper_cache_lookup(struct npt_device *dev, uint64_t host_id)
+{
+   if (!host_id)
+      return NULL;
+
+   struct npt_wrapper_cache *c = &dev->wrapper_cache;
+   const uint32_t h = npt_wrapper_cache_hash(host_id);
+   void *result = NULL;
+
+   /* The pub_ref bump must happen under the mutex; otherwise a
+    * concurrent destroyer could evict and free between unlock and
+    * bump. */
+   mtx_lock(&c->mutex);
+   for (struct npt_wrapper_cache_entry *e = c->buckets[h]; e; e = e->next) {
+      if (e->host_id == host_id) {
+         result = npt_wrapper_cache_try_acquire_locked(e->wrapper);
+         break;
+      }
+   }
+   mtx_unlock(&c->mutex);
+
+   return result;
+}
+
+void *
+npt_device_wrapper_cache_insert_if_absent(struct npt_device *dev,
+                                          uint64_t host_id,
+                                          void *new_wrapper,
+                                          enum npt_wrapper_cache_insert
+                                             *outcome)
+{
+   *outcome = NPT_WRAPPER_CACHE_FAILED;
+   if (!host_id || !new_wrapper)
+      return NULL;
+
+   struct npt_wrapper_cache *c = &dev->wrapper_cache;
+   const uint32_t h = npt_wrapper_cache_hash(host_id);
+   void *winner = NULL;
+
+   struct npt_wrapper_cache_entry *fresh = malloc(sizeof(*fresh));
+   if (!fresh) {
+      npt_log("wrapper_cache_insert_if_absent: OOM (host_id=0x%" PRIx64 ")",
+              host_id);
+      return NULL;
+   }
+
+   mtx_lock(&c->mutex);
+   struct npt_wrapper_cache_entry *existing = NULL;
+   for (struct npt_wrapper_cache_entry *e = c->buckets[h]; e; e = e->next) {
+      if (e->host_id == host_id) {
+         existing = e;
+         break;
+      }
+   }
+   bool inserted = false;
+   *outcome = NPT_WRAPPER_CACHE_PUBLISHED;
+   if (existing) {
+      if (existing->wrapper != new_wrapper) {
+         winner = npt_wrapper_cache_try_acquire_locked(existing->wrapper);
+         /* NULL = mid-destruction: don't overwrite, caller retries. */
+         *outcome = winner ? NPT_WRAPPER_CACHE_TAKEN
+                           : NPT_WRAPPER_CACHE_RETRY;
+      }
+   } else {
+      fresh->host_id = host_id;
+      fresh->wrapper = new_wrapper;
+      fresh->next = c->buckets[h];
+      c->buckets[h] = fresh;
+      c->count++;
+      inserted = true;
+   }
+   mtx_unlock(&c->mutex);
+
+   if (!inserted)
+      free(fresh);
+   return winner;
+}
+
+void
+npt_device_wrapper_cache_remove(struct npt_device *dev, uint64_t host_id)
+{
+   if (!host_id)
+      return;
+
+   struct npt_wrapper_cache *c = &dev->wrapper_cache;
+   const uint32_t h = npt_wrapper_cache_hash(host_id);
+   struct npt_wrapper_cache_entry *removed = NULL;
+
+   mtx_lock(&c->mutex);
+   for (struct npt_wrapper_cache_entry **link = &c->buckets[h]; *link;
+        link = &(*link)->next) {
+      if ((*link)->host_id == host_id) {
+         removed = *link;
+         *link = removed->next;
+         c->count--;
+         break;
+      }
+   }
+   mtx_unlock(&c->mutex);
+
+   free(removed);
+}
+
+bool
+npt_device_wrapper_cache_is_live(struct npt_device *dev,
+                                 uint64_t host_id, const void *wrapper)
+{
+   if (!dev || !host_id || !wrapper)
+      return false;
+   struct npt_wrapper_cache *c = &dev->wrapper_cache;
+   const uint32_t h = npt_wrapper_cache_hash(host_id);
+   bool live = false;
+   mtx_lock(&c->mutex);
+   for (struct npt_wrapper_cache_entry *e = c->buckets[h]; e; e = e->next) {
+      if (e->host_id == host_id && e->wrapper == wrapper) {
+         live = true;
+         break;
+      }
+   }
+   mtx_unlock(&c->mutex);
+   return live;
+}
+
+void
+npt_device_wrapper_cache_foreach(struct npt_device *dev,
+                                 npt_wrapper_cache_iter_fn cb,
+                                 void *user_data)
+{
+   if (!cb)
+      return;
+
+   struct npt_wrapper_cache *c = &dev->wrapper_cache;
+
+   /* Snapshot so the callback can safely call cache_remove without
+    * invalidating our iterator. */
+   mtx_lock(&c->mutex);
+   const uint32_t cap = c->count;
+   struct {
+      uint64_t host_id;
+      void *wrapper;
+   } *snapshot = cap ? malloc(sizeof(*snapshot) * cap) : NULL;
+   uint32_t n = 0;
+   if (snapshot) {
+      for (uint32_t i = 0; i < NPT_WRAPPER_CACHE_BUCKETS; i++) {
+         for (struct npt_wrapper_cache_entry *e = c->buckets[i];
+              e && n < cap; e = e->next) {
+            snapshot[n].host_id = e->host_id;
+            snapshot[n].wrapper = e->wrapper;
+            n++;
+         }
+      }
+   }
+   mtx_unlock(&c->mutex);
+
+   if (!snapshot)
+      return;
+   for (uint32_t i = 0; i < n; i++)
+      cb(snapshot[i].host_id, snapshot[i].wrapper, user_data);
+   free(snapshot);
+}
+
+#if !defined(__WINE__)
+static struct npt_device *g_npt_device;
+static mtx_t g_npt_device_mutex;
+static _Atomic int g_npt_device_mutex_inited;
+static uint32_t g_npt_device_use_count;  /* protected by g_npt_device_mutex */
+#endif
+
+/* The host back end's workaround flags (NPT_WA_*) as the host wrote them in
+ * the device's primary ring, which it does before it serves the ring's
+ * first reply: a device a caller has has them.  The host computes one word
+ * for its back-end library, which its capset publishes per API too
+ * (NPT_CAPSET_D3D_WORKAROUND_FLAGS). */
+uint32_t
+npt_device_workaround_flags(struct npt_device *dev)
+{
+   if (!dev || !dev->ring || !dev->ring->wa_word)
+      return 0;
+   const uint32_t w =
+      atomic_load_explicit(dev->ring->wa_word, memory_order_acquire);
+   return (w & NPT_WA_FLAGS_PRESENT) ? w & ~(uint32_t)NPT_WA_FLAGS_PRESENT : 0;
+}
+
+static void npt_device_destroy(struct npt_device *dev);
+
+static struct npt_device *
+npt_device_create_on(struct npt_renderer *renderer, bool is_private);
+
+struct npt_device *
+npt_device_create(void)
+{
+   struct npt_renderer *renderer = NULL;
+
+   /* virtgpu inside a VM, vtest otherwise.  NPT_DEBUG=force_vtest skips
+    * the virtgpu probe so the guest can be tested over a local
+    * virgl_test_server (Neptune capset) Unix socket even when a
+    * /dev/dri/renderDxxx is present. */
+   if (!NPT_DEBUG(FORCE_VTEST))
+      renderer = npt_renderer_create_virtgpu();
+   if (!renderer)
+      renderer = npt_renderer_create_vtest();
+   if (!renderer) {
+      npt_log("failed to create renderer");
+      return NULL;
+   }
+
+   return npt_device_create_on(renderer, false);
+}
+
+#if defined(_WIN32) && !defined(__WINE__)
+struct npt_device *
+npt_device_create_ddi(const struct npt_wddm_runtime *rt, bool frames)
+{
+   struct npt_renderer *renderer = npt_renderer_create_virtgpu_ddi(rt, frames);
+   if (!renderer) {
+      npt_log("failed to create renderer on the runtime's device");
+      return NULL;
+   }
+
+   return npt_device_create_on(renderer, true);
+}
+#endif
+
+/* Takes the renderer: destroys it on failure. */
+static struct npt_device *
+npt_device_create_on(struct npt_renderer *renderer, bool is_private)
+{
+   struct npt_device *dev = npt_alloc(sizeof(*dev));
+   if (!dev) {
+      npt_renderer_destroy(renderer);
+      return NULL;
+   }
+   dev->renderer = renderer;
+   dev->is_private = is_private;
+   atomic_store(&dev->private_refs, is_private ? 1 : 0);
+
+   atomic_store(&dev->next_ring_id, 1);
+   npt_wrapper_cache_init(&dev->wrapper_cache);
+
+   /* One ring per device: every wrapper's commands go through it, so ring
+    * FIFO orders creates before uses and writes before reads. */
+   struct npt_ring_layout layout;
+   npt_ring_get_layout(NPT_RING_BUFFER_SIZE, 0, &layout);
+
+   uint64_t ring_id = atomic_fetch_add(&dev->next_ring_id, 1);
+   dev->ring = npt_ring_create(dev, &layout, ring_id);
+   if (!dev->ring) {
+      npt_log("failed to create ring");
+      npt_wrapper_cache_fini(&dev->wrapper_cache);
+      npt_renderer_destroy(dev->renderer);
+      free(dev);
+      return NULL;
+   }
+   /* One ring for the device: recording threads stage into it
+    * (npt_ring.h, "Per-thread staging"). */
+   dev->ring->staging = true;
+
+   npt_shmem_pool_init(&dev->data_pool, NPT_DATA_SHMEM_MIN_ALLOC);
+   npt_shmem_pool_init(&dev->map_pool,  NPT_MAP_POOL_INITIAL_SIZE);
+
+   /* Feedback pool is brought up on first CreateQuery / CreateFence. */
+   mtx_init(&dev->feedback_pool_init_mutex, mtx_plain);
+   atomic_store_explicit(&dev->feedback_pool_inited, false,
+                         memory_order_relaxed);
+   mtx_init(&dev->feedback_free_mutex, mtx_plain);
+   list_inithead(&dev->feedback_free);
+   mtx_init(&dev->recorder_mutex, mtx_plain);
+   list_inithead(&dev->recorder_blobs);
+   list_inithead(&dev->recorder_free);
+   list_inithead(&dev->recorder_retired);
+   dev->feedback_free_count = 0;
+
+   npt_event_init(dev);
+
+   npt_log("Neptune device created successfully");
+   return dev;
+}
+
+/* Drain wrappers the app forgot to Release.  An earlier wrapper's
+ * aux_destroy may release sibling wrappers (e.g. swapchain's
+ * buffer_cache holds backbuffer surface wrappers); those siblings can
+ * already be destroyed by the time the foreach snapshot reaches them.
+ * Verify the wrapper is still live in the cache before touching it.
+ * The cache is the canonical liveness tracker -- npt_com_destroy
+ * removes the entry as its first step. */
+static void
+npt_device_destroy_drain_wrapper(uint64_t host_id, void *wrapper,
+                                 void *user_data)
+{
+   struct npt_device *dev = user_data;
+   struct npt_wrapper_cache *c = &dev->wrapper_cache;
+   const uint32_t h = npt_wrapper_cache_hash(host_id);
+
+   mtx_lock(&c->mutex);
+   bool live = false;
+   for (struct npt_wrapper_cache_entry *e = c->buckets[h]; e; e = e->next) {
+      if (e->host_id == host_id && e->wrapper == wrapper) {
+         live = true;
+         break;
+      }
+   }
+   mtx_unlock(&c->mutex);
+
+   if (!live)
+      return;
+
+   struct npt_com_base *com = wrapper;
+   uint32_t pub = atomic_load(&com->base.pub_ref);
+   npt_log("device_destroy: leaked wrapper host_id=0x%" PRIx64
+           " pub_ref=%u -- forcing destroy", host_id, pub);
+   npt_com_force_destroy(com);
+}
+
+bool
+npt_device_is_shutting_down(const struct npt_device *dev)
+{
+   return dev && atomic_load_explicit(
+                    &((struct npt_device *)dev)->shutting_down,
+                    memory_order_acquire);
+}
+
+static void
+npt_device_destroy(struct npt_device *dev)
+{
+   if (!dev)
+      return;
+
+   atomic_store_explicit(&dev->shutting_down, true, memory_order_release);
+
+   /* Order: drain leaked wrappers (needs a live ring for COM_RELEASE)
+    * -> stop event waiter -> data pool -> ring -> cache -> renderer. */
+   /* Not once the runtime device is gone: COM_RELEASE writes the ring,
+    * whose memory went with it, and the host context goes too. */
+   if (!npt_renderer_runtime_gone(dev->renderer))
+      npt_device_wrapper_cache_foreach(dev, npt_device_destroy_drain_wrapper,
+                                       dev);
+   npt_event_fini(dev);
+   npt_shmem_pool_fini(dev->renderer, &dev->data_pool);
+   npt_shmem_pool_fini(dev->renderer, &dev->map_pool);
+   list_for_each_entry_safe(struct npt_feedback_free_slot, f,
+                            &dev->feedback_free, head) {
+      npt_renderer_shmem_unref(dev->renderer, f->shmem);
+      free(f);
+   }
+   list_inithead(&dev->feedback_free);
+   mtx_destroy(&dev->feedback_free_mutex);
+   if (atomic_load_explicit(&dev->feedback_pool_inited,
+                            memory_order_acquire)) {
+      npt_shmem_pool_fini(dev->renderer, &dev->feedback_pool);
+   }
+   mtx_destroy(&dev->feedback_pool_init_mutex);
+
+   npt_ring_destroy(dev->ring);
+   /* After the ring: its references were the last readers of the chunks. */
+   npt_recorder_pool_fini(dev);
+   npt_wrapper_cache_fini(&dev->wrapper_cache);
+   /* The pools above handed their shmems to the reaper; retire the ones
+    * that name this renderer before it goes away. */
+   npt_renderer_shmem_reaper_drain(dev->renderer);
+   npt_renderer_destroy(dev->renderer);
+   free(dev);
+}
+
+#if defined(__WINE__)
+
+/* Wine PE build: the singleton state lives in the nptunix.so unixlib
+ * (loaded once per Wine process) so d3d11.dll and dxgi.dll share a
+ * single host context.  Without this every PE DLL would open its own
+ * vtest connection, get its own forked virgl_render_server, and any
+ * COM object created via dxgi.dll would be unknown to d3d11.dll's
+ * context when forwarded across (e.g. an IDXGIAdapter handed to
+ * D3D11CreateDevice). */
+
+struct npt_device *
+npt_device_acquire(void)
+{
+   if (npt_unixlib_ensure_init() != 0)
+      return NULL;
+
+   struct npt_unix_singleton_acquire_params ap = { 0 };
+   npt_wine_unix_call(npt_unix_singleton_acquire, &ap);
+
+   if (!ap.won_creation)
+      return (struct npt_device *)ap.device_out;
+
+   /* Elected to create.  Concurrent acquirers sleep until publish. */
+   struct npt_device *dev = npt_device_create();
+
+   struct npt_unix_singleton_publish_params pp = {
+      .device = dev,
+      .success = dev ? 1u : 0u,
+   };
+   npt_wine_unix_call(npt_unix_singleton_publish, &pp);
+
+   return dev;
+}
+
+void
+npt_device_release(void)
+{
+   if (npt_unixlib_ensure_init() != 0)
+      return;
+
+   struct npt_unix_singleton_release_params rp = { 0 };
+   npt_wine_unix_call(npt_unix_singleton_release, &rp);
+
+   /* Destroy outside the unixlib lock: device_destroy walks the cache
+    * and tears down threads. */
+   if (rp.device_out)
+      npt_device_destroy((struct npt_device *)rp.device_out);
+}
+
+#else /* !__WINE__ */
+
+struct npt_device *
+npt_device_acquire(void)
+{
+   NPT_CALL_ONCE(g_npt_device_mutex_inited,
+                 mtx_init(&g_npt_device_mutex, mtx_plain));
+
+   mtx_lock(&g_npt_device_mutex);
+   if (!g_npt_device) {
+      g_npt_device = npt_device_create();
+      if (!g_npt_device) {
+         mtx_unlock(&g_npt_device_mutex);
+         return NULL;
+      }
+   }
+   g_npt_device_use_count++;
+   struct npt_device *dev = g_npt_device;
+   mtx_unlock(&g_npt_device_mutex);
+   return dev;
+}
+
+void
+npt_device_release(void)
+{
+   /* An unmatched release indicates a reference counting error. */
+   if (atomic_load(&g_npt_device_mutex_inited) != 2)
+      return;
+
+   mtx_lock(&g_npt_device_mutex);
+   if (g_npt_device_use_count == 0) {
+      mtx_unlock(&g_npt_device_mutex);
+      return;
+   }
+   struct npt_device *to_destroy = NULL;
+   if (--g_npt_device_use_count == 0) {
+      to_destroy = g_npt_device;
+      g_npt_device = NULL;
+   }
+   mtx_unlock(&g_npt_device_mutex);
+
+   /* Destroy outside the singleton mutex: device_destroy walks the
+    * cache and tears down threads -- holding the mutex would deadlock
+    * a concurrent acquire mid-teardown. */
+   if (to_destroy)
+      npt_device_destroy(to_destroy);
+}
+
+#endif /* __WINE__ */
+
+void
+npt_device_ref(struct npt_device *dev)
+{
+   if (dev->is_private)
+      atomic_fetch_add_explicit(&dev->private_refs, 1, memory_order_relaxed);
+   else
+      npt_device_acquire();
+}
+
+bool
+npt_device_lost(struct npt_device *dev)
+{
+   return dev && dev->renderer && npt_renderer_is_lost(dev->renderer);
+}
+
+void
+npt_device_set_lost(struct npt_device *dev)
+{
+   if (dev && dev->renderer)
+      npt_renderer_set_lost(dev->renderer);
+}
+
+struct npt_device *
+npt_device_ref_of_wrapper(void *wrapper)
+{
+   struct npt_device *dev = wrapper ? npt_com_self_device(wrapper) : NULL;
+   if (dev)
+      npt_device_ref(dev);
+   return dev;
+}
+
+#if defined(_WIN32) && !defined(__WINE__)
+struct wddm_device *
+npt_device_wddm(struct npt_device *dev)
+{
+   return dev ? npt_renderer_virtgpu_wddm(dev->renderer) : NULL;
+}
+
+struct wddm_paging_queue *
+npt_device_paging_queue(struct npt_device *dev)
+{
+   return dev ? npt_renderer_virtgpu_paging_queue(dev->renderer) : NULL;
+}
+
+bool
+npt_device_set_order_context(struct npt_device *dev, HANDLE ctx)
+{
+   return dev && npt_renderer_set_order_context(dev->renderer, ctx);
+}
+
+bool
+npt_device_order_init(struct npt_device *dev, uint64_t context_id,
+                      void *fence)
+{
+   /* A CPU signal reaches the host on the frame queue. Require a frame gate
+    * and queued submissions so Flush and synchronous calls close the current
+    * segment. Otherwise the host could wait for GPU work that the same
+    * segment still holds. */
+   if (!dev || !dev->ring || !fence || !dev->renderer->ops.submit_gate ||
+       !npt_renderer_queued(dev->renderer) ||
+       !(dev->renderer->info.caps_flags & NPT_CAPSET_CAP_GATE_D3D11))
+      return false;
+   const HRESULT hr =
+      npt_dispatch_fence11_ask(dev->ring, npt_com_self_id(fence));
+   if (hr != NPT_S_OK) {
+      npt_log("order: host D3D11 fence signal failed (0x%08lx), "
+              "runtime waits cannot delay device work",
+              (unsigned long)hr);
+      return false;
+   }
+   return npt_ring_order_init(dev->ring, dev, context_id, fence);
+}
+
+void
+npt_device_order_fini(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_fini(dev->ring);
+}
+
+void
+npt_device_order_shared(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_shared(dev->ring);
+}
+
+void
+npt_device_order_acquire(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_acquire(dev->ring);
+}
+
+void
+npt_device_order_acquired(struct npt_device *dev)
+{
+   if (dev)
+      npt_ring_order_acquired(dev->ring);
+}
+#endif
+
+void
+npt_device_unref_runtime_destroyed(struct npt_device *dev)
+{
+   if (!dev)
+      return;
+   if (dev->is_private && dev->renderer &&
+       atomic_load_explicit(&dev->private_refs, memory_order_acquire) > 1) {
+      npt_log("device: wrappers outlive the runtime device; detaching them "
+              "from it");
+      npt_renderer_shmem_reaper_drain(dev->renderer);
+      atomic_store_explicit(&dev->renderer->runtime_gone, 1,
+                            memory_order_release);
+      npt_renderer_set_lost(dev->renderer);
+   }
+   npt_device_unref(dev);
+}
+
+void
+npt_device_unref(struct npt_device *dev)
+{
+   if (dev->is_private) {
+      if (atomic_fetch_sub_explicit(&dev->private_refs, 1,
+                                    memory_order_acq_rel) == 1)
+         npt_device_destroy(dev);
+   } else {
+      npt_device_release();
+   }
+}
+
+struct npt_renderer_shmem *
+npt_device_alloc_data(struct npt_device *dev, size_t size, size_t *out_offset)
+{
+   return npt_shmem_pool_alloc(dev->renderer, &dev->data_pool,
+                               size, out_offset);
+}
+
+/* Limit the number of shared memory references retained by the free list. */
+#define NPT_FEEDBACK_FREE_MAX 4096u
+
+void
+npt_device_free_feedback_slot(struct npt_device *dev,
+                              struct npt_renderer_shmem *shmem,
+                              uint32_t offset, uint32_t slot_size,
+                              uint32_t free_seqno)
+{
+   if (!dev || !shmem)
+      return;
+   slot_size = (slot_size + NPT_FEEDBACK_SLOT_ALIGN - 1u) &
+               ~(NPT_FEEDBACK_SLOT_ALIGN - 1u);
+   struct npt_feedback_free_slot *f = NULL;
+   if (!atomic_load_explicit(&dev->shutting_down, memory_order_acquire))
+      f = malloc(sizeof(*f));
+   if (!f) {
+      npt_renderer_shmem_unref(dev->renderer, shmem);
+      return;
+   }
+   f->shmem = shmem;
+   f->offset = offset;
+   f->slot_size = slot_size;
+   f->free_seqno = free_seqno;
+   mtx_lock(&dev->feedback_free_mutex);
+   if (dev->feedback_free_count >= NPT_FEEDBACK_FREE_MAX) {
+      mtx_unlock(&dev->feedback_free_mutex);
+      npt_renderer_shmem_unref(dev->renderer, shmem);
+      free(f);
+      return;
+   }
+   list_addtail(&f->head, &dev->feedback_free);
+   dev->feedback_free_count++;
+   mtx_unlock(&dev->feedback_free_mutex);
+}
+
+/* Return the oldest matching slot whose unregister command the host has
+ * consumed. */
+static struct npt_feedback_free_slot *
+npt_device_take_free_feedback_slot(struct npt_device *dev, uint32_t slot_size)
+{
+   struct npt_feedback_free_slot *found = NULL;
+   mtx_lock(&dev->feedback_free_mutex);
+   list_for_each_entry(struct npt_feedback_free_slot, f,
+                       &dev->feedback_free, head) {
+      if (f->slot_size != slot_size)
+         continue;
+      if (npt_ring_seqno_passed(dev->ring, f->free_seqno)) {
+         list_del(&f->head);
+         dev->feedback_free_count--;
+         found = f;
+      }
+      break;
+   }
+   mtx_unlock(&dev->feedback_free_mutex);
+   return found;
+}
+
+struct npt_renderer_shmem *
+npt_device_alloc_feedback_slot(struct npt_device *dev,
+                               uint32_t slot_size,
+                               uint32_t *out_offset)
+{
+   if (!slot_size)
+      return NULL;
+   slot_size = (slot_size + NPT_FEEDBACK_SLOT_ALIGN - 1u) &
+               ~(NPT_FEEDBACK_SLOT_ALIGN - 1u);
+
+   struct npt_feedback_free_slot *reuse =
+      npt_device_take_free_feedback_slot(dev, slot_size);
+   if (reuse) {
+      struct npt_renderer_shmem *shmem = reuse->shmem;
+      const uint32_t off = reuse->offset;
+      free(reuse);
+      /* Clear stale query results before reusing the registered memory. */
+      memset((uint8_t *)shmem->mmap_ptr + off, 0, slot_size);
+      if (out_offset)
+         *out_offset = off;
+      return shmem;
+   }
+
+   if (!atomic_load_explicit(&dev->feedback_pool_inited,
+                             memory_order_acquire)) {
+      mtx_lock(&dev->feedback_pool_init_mutex);
+      if (!atomic_load_explicit(&dev->feedback_pool_inited,
+                                memory_order_relaxed)) {
+         npt_shmem_pool_init(&dev->feedback_pool,
+                             NPT_FEEDBACK_POOL_INITIAL_SIZE);
+         atomic_store_explicit(&dev->feedback_pool_inited, true,
+                               memory_order_release);
+      }
+      mtx_unlock(&dev->feedback_pool_init_mutex);
+   }
+
+   size_t off = 0;
+   struct npt_renderer_shmem *shmem =
+      npt_shmem_pool_alloc(dev->renderer, &dev->feedback_pool,
+                           slot_size, &off);
+   if (!shmem)
+      return NULL;
+   /* The shmem pool returns whatever bytes were last written; zero
+    * before either side races a read. */
+   void *base = (uint8_t *)shmem->mmap_ptr + off;
+   memset(base, 0, slot_size);
+   if (out_offset)
+      *out_offset = (uint32_t)off;
+   return shmem;
+}
+
+struct npt_ring *
+npt_device_method_ring(struct npt_device *dev)
+{
+   return dev ? dev->ring : NULL;
+}
