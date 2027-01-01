@@ -15,6 +15,7 @@ npt_core_src = files(
   'npt_ring.c',
   'npt_shmem_pool.c',
   'npt_resource.c',
+  'npt_d3d12_heap.c',
   'npt_shared_texture.c',
   'npt_overrides_d3d11_buffer.c',
   'npt_overrides_d3d11_context.c',
@@ -22,6 +23,11 @@ npt_core_src = files(
   'npt_overrides_d3d11_fence.c',
   'npt_overrides_d3d11_query.c',
   'npt_overrides_d3d11_texture.c',
+  'npt_overrides_d3d12_device.c',
+  'npt_overrides_d3d12_fence.c',
+  'npt_overrides_d3d12_list.c',
+  'npt_overrides_d3d12_queue.c',
+  'npt_overrides_d3d12_resource.c',
   'npt_overrides_event_handles.c',
 )
 
@@ -169,6 +175,17 @@ if npt_is_windows
     install : true,
   )
 
+  libd3d12_npt = shared_library(
+    'd3d12',
+    [npt_common_src, files('npt_entry_d3d12.c', 'npt_dll_main.c')],
+    include_directories : npt_incs,
+    dependencies : npt_deps,
+    c_args : npt_c_args,
+    vs_module_defs : 'd3d12.def',
+    name_prefix : '',
+    gnu_symbol_visibility : 'hidden',
+    install : true,
+  )
 endif
 # Linux build only produces libnptunix above -- d3d11.dll/dxgi.dll are
 # Wine PE artifacts.

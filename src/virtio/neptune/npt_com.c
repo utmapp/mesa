@@ -944,7 +944,13 @@ npt_com_init_impl(void)
    npt_overrides_d3d11_fence_init();
    npt_overrides_d3d11_query_init();
 
+   npt_overrides_d3d12_device_init();
+   npt_overrides_d3d12_resource_init();
+   npt_overrides_d3d12_fence_init();
+   npt_overrides_d3d12_queue_init();
+   npt_overrides_d3d12_list_init();
    npt_overrides_event_handles_init();
+   npt_d3d12_heap_overrides_init();
 }
 
 void
