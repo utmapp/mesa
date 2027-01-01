@@ -31,8 +31,8 @@ npt_core_src = files(
   'npt_overrides_event_handles.c',
 )
 
-# Build guest DXGI support from swapchains, overrides and generated interface
-# families.
+# Include swapchains, overrides and generated DXGI families for standalone
+# DLLs.
 npt_dxgi_src = files(
   'npt_swapchain.c',
   'npt_swapchain12.c',
@@ -158,7 +158,11 @@ if not npt_is_windows or get_option('npt_wine')
   subdir('nptunix')
 endif
 
-if npt_is_windows
+if npt_is_windows and get_option('npt_umd') != 'off'
+  subdir('triton')
+endif
+
+if npt_is_windows and get_option('npt_umd') != 'ddi'
   # Windows: produce d3d11.dll and dxgi.dll as native DLLs for Wine
   # (MinGW cross-compile, installed to Wine prefix system32 like dxvk).
   # The nptunix.dll helper builtin provides unixlib access.

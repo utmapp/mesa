@@ -1,0 +1,15 @@
+BasedOnStyle: InheritParentConfig
+DisableFormat: false
+
+# The headers of the DDI have to be included in a fixed order.
+SortIncludes: Never
+
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 100
+
+AllowShortFunctionsOnASingleLine: Empty
+AlwaysBreakAfterReturnType: AllDefinitions
+BinPackParameters: false
+BreakBeforeBraces: Linux
+Cpp11BracedListStyle: false
