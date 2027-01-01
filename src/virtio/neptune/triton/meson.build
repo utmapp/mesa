@@ -18,6 +18,8 @@ triton_translate_src = files(
 )
 
 triton_workaround_src = files(
+  'workaround/triton_wa_draw.c',
+  'workaround/triton_wa_passes.cpp',
   'workaround/triton_wa_registry.c',
   'workaround/triton_wa_caps.c',
 )
