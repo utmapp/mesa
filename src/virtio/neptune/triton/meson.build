@@ -40,6 +40,7 @@ triton_workaround_src = files(
 triton_winsys_src = files(
   'winsys/triton_adapter.c',
   'winsys/triton_adapter_info.c',
+  'winsys/triton_adapter12.c',
   'winsys/triton_resource_km12.c',
   'winsys/triton_queue_km12.c',
   'winsys/triton_present12.c',
@@ -128,7 +129,7 @@ triton_incs = [
 
 libtriton_winsys = static_library(
   'triton_winsys',
-  [triton_winsys_src, triton_gen_headers, triton_ddi_gen[4]],
+  [triton_winsys_src, triton_gen_headers, triton_ddi_gen[4], triton_ddi_gen[9]],
   include_directories : triton_incs,
   dependencies : [npt_deps, dep_dxbc_spv_bytecode],
   c_args : npt_c_args + ['/guard:cf'],
