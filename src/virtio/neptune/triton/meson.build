@@ -1,6 +1,20 @@
 # Copyright 2026 Turing Software LLC
 # SPDX-License-Identifier: MIT
 
+# The driver in its three layers (translate/, workaround/, winsys/) and what
+# joins them to the Neptune client.
+triton_translate_src = files(
+  'translate/triton_error.c',
+  'translate/triton_format.c',
+  'translate/triton_caps.c',
+  'translate/triton_host_caps.c',
+)
+
+triton_workaround_src = files(
+  'workaround/triton_wa_registry.c',
+  'workaround/triton_wa_caps.c',
+)
+
 # The entry points which only convert their arguments and call the host API,
 # with the conversions and the unwrapping of handles they use.  The generator
 # reads the DDI from the kit's headers with clang, which this tree is compiled
@@ -20,4 +34,43 @@ triton_ddi_gen = custom_target(
   depend_files : files('gen/ddi_headers.py'),
   command : [prog_python, '@INPUT@', '--outdir', '@OUTDIR@', '--depfile', '@DEPFILE@',
              '--', cc.cmd_array(), pre_args],
+)
+
+# DXBC containers, signatures and shader code are read and written by
+# dxbc-spirv (subprojects/dxbc-spirv.wrap).
+dep_dxbc_spv_bytecode = dependency('dxbc-spirv-bytecode')
+
+# The translation and the workaround code are built with what they may
+# include: Mesa's util, the kit's headers, include/ and each other.  The
+# Neptune client's headers and winsys/ are not on their path, and the winsys
+# headers refuse TRITON_LAYER_NO_WINSYS.  A header of src/virtio would be found
+# through src/, which gen/check_layers.py refuses.
+triton_layer_incs = [
+  inc_include,
+  inc_src,
+  inc_winddk,
+  include_directories('include', 'translate', 'workaround'),
+]
+triton_layer_args = ['-DTRITON_LAYER_NO_WINSYS', '/guard:cf']
+
+# custom_target outputs by position: see triton_ddi_gen above.
+triton_gen_headers = [triton_ddi_gen[0], triton_ddi_gen[1], triton_ddi_gen[2],
+                      triton_ddi_gen[5], triton_ddi_gen[6], triton_ddi_gen[7]]
+
+libtriton_translate = static_library(
+  'triton_translate',
+  [triton_translate_src, triton_gen_headers, triton_ddi_gen[3]],
+  include_directories : triton_layer_incs,
+  dependencies : [idep_mesautil, dep_dxbc_spv_bytecode],
+  c_args : triton_layer_args,
+  cpp_args : triton_layer_args,
+)
+
+libtriton_workaround = static_library(
+  'triton_workaround',
+  [triton_workaround_src, triton_gen_headers],
+  include_directories : triton_layer_incs,
+  dependencies : [idep_mesautil, dep_dxbc_spv_bytecode],
+  c_args : triton_layer_args,
+  cpp_args : triton_layer_args,
 )
