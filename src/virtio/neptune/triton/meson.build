@@ -10,6 +10,7 @@ triton_translate_src = files(
   'translate/triton_descriptor12.c',
   'translate/triton_resource_desc12.c',
   'translate/triton_resource_layout12.c',
+  'translate/triton_list12.c',
   'translate/triton_pipeline12.c',
   'translate/triton_resource_ops.c',
   'translate/triton_error.c',
@@ -98,7 +99,7 @@ triton_gen_headers = [triton_ddi_gen[0], triton_ddi_gen[1], triton_ddi_gen[2],
 
 libtriton_translate = static_library(
   'triton_translate',
-  [triton_translate_src, triton_gen_headers, triton_ddi_gen[3]],
+  [triton_translate_src, triton_gen_headers, triton_ddi_gen[3], triton_ddi_gen[8]],
   include_directories : triton_layer_incs,
   dependencies : [idep_mesautil, dep_dxbc_spv_bytecode],
   c_args : triton_layer_args,
