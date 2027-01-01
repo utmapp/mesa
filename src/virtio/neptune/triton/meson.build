@@ -7,6 +7,8 @@ triton_translate_src = files(
   'translate/triton_format12.c',
   'translate/triton_caps12.c',
   'translate/triton_features12.c',
+  'translate/triton_resource_desc12.c',
+  'translate/triton_resource_layout12.c',
   'translate/triton_resource_ops.c',
   'translate/triton_error.c',
   'translate/triton_view.c',
