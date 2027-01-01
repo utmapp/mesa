@@ -9,7 +9,7 @@
 #ifndef TRITON_RESOURCE_NPT_H
 #define TRITON_RESOURCE_NPT_H
 
-#include "triton_device.h"
+#include "triton_device12.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,6 +21,10 @@ BOOL triton_npt_refuses_format(PTRITON_DEVICE dev, DXGI_FORMAT format);
 /* The description of the host texture a D3D11 display primary of r is
  * made of. */
 void triton_npt_primary_desc(const TRITON_RESOURCE_CORE *r, D3D11_TEXTURE2D_DESC *d);
+
+/* The heap flags of a D3D12 resource the host is to export, a presentable
+ * one or a companion. */
+D3D12_HEAP_FLAGS t12_npt_export_heap_flags(void);
 
 /* The private data of an allocation of the host texture behind
  * resource_wrapper (a Neptune COM wrapper), which it exports as its

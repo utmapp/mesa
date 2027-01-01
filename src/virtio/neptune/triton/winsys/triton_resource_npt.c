@@ -50,6 +50,18 @@ triton_npt_primary_desc(const TRITON_RESOURCE_CORE *r, D3D11_TEXTURE2D_DESC *d)
     d->MiscFlags        = D3D11_RESOURCE_MISC_SHARED | NPT_D3D11_MISC_LINEAR_EXPORT;
 }
 
+/* ---------- D3D12 ---------- */
+
+D3D12_HEAP_FLAGS
+t12_npt_export_heap_flags(void)
+{
+    /* SHARED so the host can CreateSharedHandle the resource for the blob
+     * export, plus the host's private EXPORT_LINEAR_DMABUF flag: without it
+     * the native shared descriptor build E_NOTIMPLs on OPTIMAL tiling. */
+    return D3D12_HEAP_FLAG_ALLOW_DISPLAY | D3D12_HEAP_FLAG_SHARED |
+           (D3D12_HEAP_FLAGS)NPT_D3D12_HEAP_FLAG_EXPORT_LINEAR_DMABUF;
+}
+
 /* ---------- the host's export as an allocation's private data ---------- */
 
 /* Export the host texture behind resource_wrapper (a Neptune COM wrapper) as
