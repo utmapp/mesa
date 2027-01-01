@@ -17,6 +17,7 @@ triton_translate_src = files(
   'translate/triton_dxgi.c',
   'translate/triton_dxbc.cpp',
   'translate/triton_container.cpp',
+  'translate/triton_dxil.c',
 )
 
 triton_workaround_src = files(
