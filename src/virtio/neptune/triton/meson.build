@@ -40,6 +40,7 @@ triton_workaround_src = files(
 triton_winsys_src = files(
   'winsys/triton_adapter.c',
   'winsys/triton_adapter_info.c',
+  'winsys/triton_queue_km12.c',
   'winsys/triton_resource_km.c',
   'winsys/triton_resource_npt.c',
   'winsys/triton_blt_ext.c',
