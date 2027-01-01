@@ -1,0 +1,221 @@
+/*
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+ *
+ * Each helper encodes one transport command and handles its reply when
+ * required.
+ */
+
+#ifndef NPT_DISPATCH_H
+#define NPT_DISPATCH_H
+
+#include "npt_common.h"
+
+#include "neptune-protocol/npt_protocol_directx_types.h"
+
+struct npt_renderer;
+struct npt_ring;
+
+/* ==========================================================================
+ * COM
+ * ========================================================================== */
+
+struct npt_wire_object_ref;
+
+/* Sync.  On S_OK `ref` names the id the interface is registered under
+ * (`guest_id` when the host did not already hold the object under one),
+ * the object's primary id and its type. */
+HRESULT npt_dispatch_com_query_interface(struct npt_ring *ring,
+                                         uint64_t src_id,
+                                         const GUID *iid,
+                                         uint64_t guest_id,
+                                         struct npt_wire_object_ref *ref);
+
+/* ==========================================================================
+ * EVENT
+ * ========================================================================== */
+
+/* Probe CPU signaling support for this D3D11 fence before queuing a GPU wait.
+ */
+HRESULT npt_dispatch_fence11_ask(struct npt_ring *ring, uint64_t fence_id);
+
+/* ==========================================================================
+ * RESOURCE
+ * ========================================================================== */
+
+HRESULT npt_dispatch_resource_map(struct npt_ring *ring,
+                                  uint64_t context_id,
+                                  uint64_t resource_id,
+                                  uint32_t subresource,
+                                  uint32_t access_flags,
+                                  uint32_t api_map_flags,
+                                  uint32_t shmem_res_id,
+                                  uint64_t byte_size,
+                                  uint32_t mip_rows,
+                                  uint32_t mip_depth,
+                                  uint32_t shmem_offset,
+                                  uint32_t *out_row_pitch,
+                                  uint32_t *out_depth_pitch,
+                                  uint32_t *out_external_cookie);
+
+HRESULT npt_dispatch_bind_d3d11_buffer_shmem(struct npt_ring *ring,
+                                             uint64_t buffer_id,
+                                             uint32_t shmem_res_id,
+                                             uint32_t cookie,
+                                             uint64_t byte_size);
+
+bool npt_dispatch_resource_unmap(struct npt_ring *ring,
+                                 uint64_t context_id,
+                                 uint64_t resource_id,
+                                 uint32_t subresource,
+                                 uint32_t shmem_res_id,
+                                 uint64_t byte_size,
+                                 uint32_t shmem_offset,
+                                 uint32_t access_flags);
+
+/* D3D12 sync Map/Unmap (context_id = 0 host-side).  Ranges use
+ * NPT_MAP_RANGE_NULL for a NULL D3D12_RANGE pointer.  Both are
+ * synchronous round-trips. */
+HRESULT npt_dispatch_resource_map12(struct npt_ring *ring,
+                                    uint64_t resource_id,
+                                    uint32_t subresource,
+                                    uint32_t access_flags,
+                                    uint32_t shmem_res_id,
+                                    uint64_t byte_size,
+                                    uint32_t shmem_offset,
+                                    uint64_t read_range_begin,
+                                    uint64_t read_range_end);
+
+HRESULT npt_dispatch_resource_unmap12(struct npt_ring *ring,
+                                      uint64_t resource_id,
+                                      uint32_t subresource,
+                                      uint32_t shmem_res_id,
+                                      uint64_t byte_size,
+                                      uint32_t shmem_offset,
+                                      uint64_t written_range_begin,
+                                      uint64_t written_range_end);
+
+/* Fire-and-forget flush pair (npt_d3d12_sync_maps_flush): no reply,
+ * ordering against the following ExecuteCommandLists comes from
+ * submitting on the ring the Execute rides.  unmap: NULL written
+ * range ("wrote everything"); map: WRITE-only, no READ prime. */
+void npt_dispatch_resource_unmap12_async(struct npt_ring *ring,
+                                         uint64_t resource_id,
+                                         uint32_t subresource,
+                                         uint32_t shmem_res_id,
+                                         uint64_t byte_size,
+                                         uint32_t shmem_offset);
+
+void npt_dispatch_resource_map12_async_write(struct npt_ring *ring,
+                                             uint64_t resource_id,
+                                             uint32_t subresource,
+                                             uint32_t shmem_res_id,
+                                             uint64_t byte_size,
+                                             uint32_t shmem_offset);
+
+bool npt_dispatch_resource_unmap_seqno(struct npt_ring *ring,
+                                       uint64_t context_id,
+                                       uint64_t resource_id,
+                                       uint32_t subresource,
+                                       uint32_t shmem_res_id,
+                                       uint64_t byte_size,
+                                       uint32_t shmem_offset,
+                                       uint32_t access_flags,
+                                       uint32_t *out_seqno);
+
+/* Sync: import the guest SHM blob window as an ID3D12Heap on
+ * device_id (VK_EXT_external_memory_host host-side) and register it
+ * under mint_heap_id.  Returns the host HRESULT. */
+HRESULT npt_dispatch_create_heap_from_shmem(struct npt_ring *ring,
+                                            uint64_t device_id,
+                                            uint64_t mint_heap_id,
+                                            uint32_t shmem_res_id,
+                                            uint32_t shmem_offset,
+                                            uint64_t size,
+                                            uint32_t heap_type,
+                                            uint32_t heap_flags);
+
+/* byte_size is reserved on the ring and is what the host may consume;
+ * copy_size (<= byte_size) is how much of `data` is actually read.
+ * context_id: the deferred D3D11 context to record the update on, 0 for
+ * the immediate context (and for D3D12). */
+bool npt_dispatch_resource_update(struct npt_ring *ring,
+                                  uint64_t context_id,
+                                  uint64_t resource_host_id,
+                                  uint32_t subresource,
+                                  uint32_t row_pitch,
+                                  uint32_t depth_pitch,
+                                  const D3D11_BOX *box,
+                                  const void *data,
+                                  uint32_t byte_size,
+                                  uint32_t copy_size);
+
+/* ==========================================================================
+ * SHARED
+ * ========================================================================== */
+
+struct npt_blob_export_info;
+struct npt_cmd_shared_open_res;
+
+/* Sync: stage texture_id's dmabuf export as this context's pending
+ * blob under blob_id; the host writes npt_blob_export_info into
+ * (data_res_id, data_off). */
+HRESULT npt_dispatch_shared_export_blob(struct npt_ring *ring,
+                                        uint64_t texture_id,
+                                        uint64_t blob_id,
+                                        uint32_t data_res_id,
+                                        uint32_t data_off);
+
+/* Sync: import the texture backed by virtio resource res_id on
+ * device_id and register it under mint_object_id.  desc/export info
+ * fields are caller-populated in *cmd (header fields are owned by the
+ * dispatcher). */
+HRESULT npt_dispatch_shared_open_res(struct npt_ring *ring,
+                                     uint64_t device_id,
+                                     struct npt_cmd_shared_open_res *cmd);
+
+/* ==========================================================================
+ * EVENT
+ * ========================================================================== */
+
+/* Send REGISTER_EVENT on the same ring as ARM_EVENT_FENCE. A present
+ * submission on the control queue can consume the arm reference immediately.
+ * The registration must already hold a reference or the proxy can disappear
+ * before SetEventOnCompletion uses it. */
+bool npt_dispatch_event_register_ring(struct npt_ring *ring,
+                                      uint64_t event_token);
+
+bool npt_dispatch_event_arm_fence(struct npt_ring *ring, uint64_t event_token,
+                                  uint32_t ring_idx);
+
+/* Ring-borne RELEASE_EVENT, the counterpart to npt_dispatch_event_register_ring.
+ * Riding the same method ring keeps a token's RELEASE strictly before the next
+ * REGISTER for that token (ring FIFO), so a stale RELEASE cannot unref a proxy
+ * that a subsequent re-arm just created for the reused HANDLE. */
+bool npt_dispatch_event_release_ring(struct npt_ring *ring,
+                                     uint64_t event_token);
+
+/* ==========================================================================
+ * FEEDBACK
+ * ========================================================================== */
+
+bool npt_dispatch_feedback_register_query(struct npt_ring *ring,
+                                          uint64_t query_id,
+                                          uint32_t fb_res_id,
+                                          uint32_t fb_offset,
+                                          uint32_t query_data_size);
+
+/* *out_seqno (may be NULL): the ring position the host head must pass
+ * for the unregister to have run (after it the host never writes the
+ * query's feedback slot again). */
+bool npt_dispatch_feedback_unregister_query(struct npt_ring *ring,
+                                            uint64_t query_id,
+                                            uint32_t *out_seqno);
+
+bool npt_dispatch_feedback_register_fence(struct npt_ring *ring,
+                                          uint64_t fence_id,
+                                          uint32_t fb_res_id,
+                                          uint32_t fb_offset,
+                                          uint32_t fence_api);
+
+#endif /* NPT_DISPATCH_H */
