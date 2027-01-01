@@ -48,6 +48,9 @@
 #  include <errno.h>
 #elif DETECT_OS_WINDOWS
 #  include <windows.h>
+#  ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#    define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#  endif
 #else
 #  error Unsupported OS
 #endif
@@ -93,6 +96,24 @@ os_time_sleep(int64_t usecs)
    DWORD dwMilliseconds = (DWORD) ((usecs + 999) / 1000);
    /* Avoid Sleep(O) as that would cause to sleep for an undetermined duration */
    if (dwMilliseconds) {
+      /* Sleep() waits for the next tick of the system timer,
+       * we can avoid that by using a high res timer
+       */
+      HANDLE timer = CreateWaitableTimerExW(NULL, NULL,
+                                            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                            SYNCHRONIZE | TIMER_MODIFY_STATE);
+      if (timer) {
+         LARGE_INTEGER due;
+         due.QuadPart = -usecs * 10;
+         bool slept = SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE) &&
+                      WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+         CloseHandle(timer);
+         if (slept)
+            return;
+      }
+      /* If Windows version doesn't support high res timer,
+       * defaults to the previous behaviour
+       */
       Sleep(dwMilliseconds);
    }
 #else
