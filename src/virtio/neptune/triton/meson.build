@@ -13,6 +13,8 @@ triton_translate_src = files(
   'translate/triton_caps.c',
   'translate/triton_host_caps.c',
   'translate/triton_shader.c',
+  'translate/triton_blt.c',
+  'translate/triton_dxgi.c',
   'translate/triton_dxbc.cpp',
   'translate/triton_container.cpp',
 )
