@@ -1,0 +1,9 @@
+[wrap-git]
+directory = dxbc-spirv
+url = https://github.com/utmapp/dxbc-spirv.git
+revision = 93668a022ce55dce7a8f14ae3c0d3b93922d5bbf
+depth = 1
+patch_directory = dxbc-spirv
+
+[provide]
+dependency_names = dxbc-spirv-bytecode
