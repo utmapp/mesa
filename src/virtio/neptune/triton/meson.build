@@ -135,6 +135,84 @@ libtriton_winsys = static_library(
   c_args : npt_c_args + ['/guard:cf'],
 )
 
+if with_tests
+  # Link the translation and workaround libraries with test-provided logging
+  # and workaround flags. Use d3dcompiler_47.dll as a reference for container
+  # digests and for reconstruction from token streams and signatures.
+  test(
+    'triton-dxbc',
+    executable(
+      'triton_dxbc_test',
+      [files('translate/tests/triton_dxbc_test.c'), triton_gen_headers],
+      include_directories : triton_layer_incs,
+      c_args : triton_layer_args,
+      link_with : [libtriton_translate, libtriton_workaround],
+      dependencies : dep_dxbc_spv_bytecode,
+      # Each C file which includes the SDK's d3d10umddi.h defines its
+      # constants, as the driver's link takes (neptune_umd below).
+      link_args : ['/FORCE:MULTIPLE', '/IGNORE:4006'],
+    ),
+    suite : ['neptune'],
+  )
+  # The DXIL input signature reader against DXC's reflection and the
+  # containers' ISG1 parts; loads dxcompiler.dll (beside the test or on
+  # PATH), dxilconv.dll and d3dcompiler_47.dll at run time.
+  test(
+    'triton-dxil',
+    executable(
+      'triton_dxil_test',
+      [files('translate/tests/triton_dxil_test.cpp'), triton_gen_headers],
+      include_directories : triton_layer_incs,
+      cpp_args : triton_layer_args,
+      link_with : [libtriton_translate, libtriton_workaround],
+      dependencies : dep_dxbc_spv_bytecode,
+      link_args : ['ole32.lib', '/FORCE:MULTIPLE', '/IGNORE:4006'],
+    ),
+    suite : ['neptune'],
+  )
+  # Link both libraries in full against a stub winsys. An unexpected driver
+  # dependency should fail the link. Exercise capability overrides,
+  # multisample queries, resource creation and opening, and blits to
+  # non-renderable destinations.
+  test(
+    'triton-stub-winsys',
+    executable(
+      'triton_stub_winsys',
+      [files('translate/tests/triton_stub_winsys.c'), triton_gen_headers],
+      include_directories : triton_layer_incs,
+      c_args : triton_layer_args,
+      link_whole : [libtriton_translate, libtriton_workaround],
+      dependencies : dep_dxbc_spv_bytecode,
+      link_args : ['dxguid.lib', '/FORCE:MULTIPLE', '/IGNORE:4006'],
+    ),
+    suite : ['neptune'],
+  )
+endif
+
+# Check source and generated includes for dependencies on the kernel driver or
+# Neptune client.
+test(
+  'triton-layers',
+  prog_python,
+  args : [files('gen/check_layers.py'), meson.current_source_dir(),
+          triton_ddi_gen[3], triton_ddi_gen[8]],
+  depends : triton_ddi_gen,
+  suite : ['neptune'],
+)
+
+# Reject unresolved Neptune symbols and Triton references outside the winsys
+# interface in gen/check_symbols.py.
+prog_dumpbin = find_program('dumpbin', required : false)
+if prog_dumpbin.found()
+  test(
+    'triton-generic',
+    prog_python,
+    args : [files('gen/check_symbols.py'), prog_dumpbin.full_path(),
+            libtriton_translate, libtriton_workaround],
+    suite : ['neptune'],
+  )
+endif
+
 umd_version = get_option('npt_umd_version')
 if umd_version.split('.').length() != 4
   error('npt_umd_version must be four dot-separated numbers, got "@0@"'.format(umd_version))
