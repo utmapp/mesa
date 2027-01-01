@@ -4,7 +4,11 @@
 # The driver in its three layers (translate/, workaround/, winsys/) and what
 # joins them to the Neptune client.
 triton_translate_src = files(
+  'translate/triton_resource_ops.c',
   'translate/triton_error.c',
+  'translate/triton_view.c',
+  'translate/triton_state.c',
+  'translate/triton_query.c',
   'translate/triton_format.c',
   'translate/triton_caps.c',
   'translate/triton_host_caps.c',
