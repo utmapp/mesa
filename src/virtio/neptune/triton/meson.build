@@ -10,6 +10,7 @@ triton_translate_src = files(
   'translate/triton_descriptor12.c',
   'translate/triton_resource_desc12.c',
   'translate/triton_resource_layout12.c',
+  'translate/triton_pipeline12.c',
   'translate/triton_resource_ops.c',
   'translate/triton_error.c',
   'translate/triton_view.c',
@@ -19,6 +20,7 @@ triton_translate_src = files(
   'translate/triton_caps.c',
   'translate/triton_host_caps.c',
   'translate/triton_shader.c',
+  'translate/triton_shader12.c',
   'translate/triton_blt.c',
   'translate/triton_dxgi.c',
   'translate/triton_dxbc.cpp',
@@ -27,6 +29,7 @@ triton_translate_src = files(
 )
 
 triton_workaround_src = files(
+  'workaround/triton_wa_shader12.c',
   'workaround/triton_wa_draw.c',
   'workaround/triton_wa_passes.cpp',
   'workaround/triton_wa_registry.c',
