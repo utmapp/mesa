@@ -27,10 +27,21 @@ triton_workaround_src = files(
 )
 
 triton_winsys_src = files(
+  'winsys/triton_adapter.c',
   'winsys/triton_adapter_info.c',
+  'winsys/triton_resource_km.c',
+  'winsys/triton_resource_npt.c',
+  'winsys/triton_blt_ext.c',
   'winsys/triton_host_caps_list.c',
   'winsys/triton_log.c',
+  'winsys/triton_present.c',
+  'winsys/triton_submit.c',
   'winsys/triton_km.c',
+)
+
+triton_src = files(
+  'triton.c',
+  'triton_neptune.c',
 )
 
 # The entry points which only convert their arguments and call the host API,
@@ -102,8 +113,48 @@ triton_incs = [
 
 libtriton_winsys = static_library(
   'triton_winsys',
-  [triton_winsys_src, triton_gen_headers],
+  [triton_winsys_src, triton_gen_headers, triton_ddi_gen[4]],
   include_directories : triton_incs,
   dependencies : [npt_deps, dep_dxbc_spv_bytecode],
   c_args : npt_c_args + ['/guard:cf'],
+)
+
+umd_version = get_option('npt_umd_version')
+if umd_version.split('.').length() != 4
+  error('npt_umd_version must be four dot-separated numbers, got "@0@"'.format(umd_version))
+endif
+umd_version_rc = import('windows').compile_resources(
+  files('neptune_umd.rc'),
+  args : ['/dVER=' + umd_version,
+          '/dVER_COMMA=' + ','.join(umd_version.split('.')),
+          '/dVER_GIT_SHA1_H'],
+  include_directories : inc_src,
+  depends : sha1_h,
+)
+
+libneptune_umd = shared_library(
+  'neptune_umd',
+  # The client without what makes it a DXGI implementation: the runtime
+  # above the driver is that.
+  [npt_core_src, triton_src, triton_gen_headers, umd_version_rc,
+   files('../npt_entry_d3d11.c', '../npt_entry_d3d12.c')],
+  include_directories : triton_incs,
+  dependencies : [npt_deps, dep_dxbc_spv_bytecode],
+  c_args : npt_c_args + ['/guard:cf', '-DNPT_CLIENT_NO_DXGI'],
+  cpp_args : ['/guard:cf'],
+  # Whole: the three refer to each other, and the runtime reaches the entry
+  # points through tables only.
+  link_whole : [libtriton_winsys, libtriton_translate, libtriton_workaround],
+  # d3d10umddi.h redeclares many D3D10_* numeric constants as file-scope
+  # `const UINT` variables on top of the #define forms in d3d10.h.  In C
+  # those have external linkage, so every TU that includes the umddi
+  # header emits an identical symbol and the linker raises LNK2005.
+  # Both definitions agree, so picking the first instance is safe.
+  # dxguid.lib provides the IID_ID3D11Device*/IID_ID3D11DeviceContext* GUIDs.
+  link_args : ['/FORCE:MULTIPLE', '/IGNORE:4006', 'dxguid.lib',
+               '/GUARD:CF'],
+  vs_module_defs : 'neptune_umd.def',
+  name_prefix : '',
+  gnu_symbol_visibility : 'hidden',
+  install : true,
 )
