@@ -129,22 +129,34 @@ if with_tests and npt_is_windows
   )
 endif
 
-# The transports of the Wine build, which go through the nptunix unixlib.
+# vtest + virtgpu backends.  The Windows build defaults to the Wine PE
+# pair (which routes through the nptunix unixlib bridge); flip
+# -Dnpt_wine=false to target native Windows.
 if npt_is_windows
-  npt_core_src += files(
-    'npt_renderer_vtest_wine.c',
-    'npt_renderer_vtest_protocol.c',
-    'npt_renderer_virtgpu_wine.c',
-    'npt_renderer_wine_common.c',
-    'npt_common_wine.c',
-    'npt_wait_win32.c',
-  )
-  npt_c_args += ['-D__WINE__']
+  npt_core_src += files('npt_wait_win32.c')
+  if get_option('npt_wine')
+    npt_core_src += files(
+      'npt_renderer_vtest_wine.c',
+      'npt_renderer_vtest_protocol.c',
+      'npt_renderer_virtgpu_wine.c',
+      'npt_renderer_wine_common.c',
+      'npt_common_wine.c',
+    )
+    npt_c_args += ['-D__WINE__']
+  else
+    npt_core_src += files(
+      'npt_renderer_vtest_protocol.c',
+      'npt_renderer_virtgpu_win32.c',
+    )
+    npt_deps += idep_wddm_virtgpu
+  endif
 endif
 
 npt_common_src = npt_core_src + npt_dxgi_src
 
-subdir('nptunix')
+if not npt_is_windows or get_option('npt_wine')
+  subdir('nptunix')
+endif
 
 if npt_is_windows
   # Windows: produce d3d11.dll and dxgi.dll as native DLLs for Wine

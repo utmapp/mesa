@@ -227,6 +227,12 @@ option(
   value : false,
   description : 'Build the Neptune D3D11/D3D12 guest driver',
 )
+option(
+  'npt_wine',
+  type : 'boolean',
+  value : true,
+  description : 'Target the Wine PE backend (uses the unixlib bridge); when false, target native Windows.',
+)
 
 # Remove after 27.1 branchpoint
 option(
